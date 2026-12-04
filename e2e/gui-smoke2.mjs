@@ -540,6 +540,7 @@ try {
   await step('5b. GUI: 誤ったコードで pair → 案内', async () => {
     const guard = guardWebDriver()
     if (guard !== undefined) return guard
+    host.silentWrongCode(true)
     const pairing = host.newPairing()
     const badUri = pairing.uri.replace(/([?&]code=)[^&]*/, '$1gui-stale-code')
     const png = join(work, 'stale-qr.png')
@@ -551,6 +552,9 @@ try {
       assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
       await driver.click(row)
       const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
+      if (progress === undefined) {
+        show('body', String(await driver.bodyText()).slice(0, 400))
+      }
       assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
       await screenshot('pair-progress')
       const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
@@ -560,6 +564,7 @@ try {
       return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
     } finally {
       clipboard.release?.()
+      host.silentWrongCode(false)
     }
   })
 

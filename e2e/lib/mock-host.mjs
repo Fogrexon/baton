@@ -50,6 +50,13 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
   const registry = new DeviceRegistry([], (devices) => log({ event: 'devices', paired: devices.length }))
   /** true の間はハンドシェイクに答えない（クライアントは無言でタイムアウトする）。 */
   const stall = { value: false }
+  /**
+   * true の間は「コードが合わない」ときに拒否フレームを返さずに黙る。
+   * 本番のリレー経由では、ホストが connect.accepted の後に出す connect.rejected が
+   * クライアントに届かず、クライアントは約 10 秒待ってタイムアウトする（W201 の実測）。
+   * ローカルの最小リレーはそのフレームも転送してしまうので、本番の見え方に合わせる。
+   */
+  const silent = { value: false }
 
   /** @type {Record<string, Array<{kind: string, text: string, time: number}>>} */
   const chats = Object.fromEntries(BOTS.map((bot) => [bot.id, []]))
@@ -149,6 +156,15 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
     name: 'mock-host',
     admits: (deviceId, identityKey) => registry.admits(deviceId, identityKey),
     authorize: (deviceId, identityKey, hello) => {
+      if (silent.value) {
+        const ok = registry.authorize(deviceId, identityKey, hello)
+        if (!ok) {
+          // 拒否もせず、切らず、黙って待たせる（本番のリレー越しの見え方）。
+          log({ event: 'host.silent-reject', device: String(deviceId).slice(0, 12) })
+          return new Promise(() => {})
+        }
+        return true
+      }
       if (stall.value) {
         // 拒否フレームを返さずに黙って待たせる。クライアント側は「時間切れ」になる。
         log({ event: 'host.stall', device: String(deviceId).slice(0, 12) })
@@ -185,6 +201,11 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
       }
     },
     sent: () => [...sentTexts],
+    /** 本番のリレー経由と同じ「拒否フレームが届かない」状況を作る。 */
+    silentWrongCode(on = true) {
+      silent.value = on !== false
+      log({ event: 'host.silent-mode', on: silent.value })
+    },
     /** 本物のホストが黙って切る状況を作る（案内文が pair 以外に出ないことの確認用）。 */
     stallHandshake(on = true) {
       stall.value = on !== false

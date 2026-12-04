@@ -301,20 +301,26 @@ try {
   // 本物の DS Bot は「受付中に誤ったコード」だと拒否フレームを返さずトンネルを切る。
   // 模擬ホストも同じ動き（link.js の authorize が false → dropTunnel）なので、そのまま再現できる。
   await step('8. 誤ったコードの pair は案内つきで失敗', async () => {
-    const pairing = host.newPairing()
-    const wrong = pairing.uri.replace(/([?&]code=)[^&]*/, '$1e2e-stale-code')
-    const configDir = freshConfig('stale')
-    const started = Date.now()
-    const run = await runCli(['pair', wrong], { configDir, timeoutMs: 60_000 })
-    const ms = Date.now() - started
-    show('stdout', run.stdout)
-    show('stderr', run.stderr)
-    const combined = `${run.stdout}\n${run.stderr}`
-    assert(run.code !== 0, '誤ったコードなのに成功してしまった')
-    assert(ms < 15_000, `15 秒以内に終わらない（${ms}ms）`)
-    assert(combined.includes('QR コードが古い'), '案内文（QR コードが古い…）が無い')
-    assert(combined.includes('設定 → Connect → Phone'), '案内文（設定 → Connect → Phone）が無い')
-    return { detail: `${ms}ms で失敗、案内つき` }
+    // 本番のリレー越しでは拒否フレームが届かず、ホストは黙る（W201 の実測）。
+    host.silentWrongCode(true)
+    try {
+      const pairing = host.newPairing()
+      const wrong = pairing.uri.replace(/([?&]code=)[^&]*/, '$1e2e-stale-code')
+      const configDir = freshConfig('stale')
+      const started = Date.now()
+      const run = await runCli(['pair', wrong], { configDir, timeoutMs: 60_000 })
+      const ms = Date.now() - started
+      show('stdout', run.stdout)
+      show('stderr', run.stderr)
+      const combined = `${run.stdout}\n${run.stderr}`
+      assert(run.code !== 0, '誤ったコードなのに成功してしまった')
+      assert(ms < 15_000, `15 秒以内に終わらない（${ms}ms）`)
+      assert(combined.includes('QR コードが古い'), '案内文（QR コードが古い…）が無い')
+      assert(combined.includes('設定 → Connect → Phone'), '案内文（設定 → Connect → Phone）が無い')
+      return { detail: `${ms}ms で失敗、案内つき` }
+    } finally {
+      host.silentWrongCode(false)
+    }
   })
 
   // ── 9. send の時間切れは従来の文言のまま（回帰） ─────────
