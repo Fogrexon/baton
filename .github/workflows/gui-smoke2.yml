@@ -1,13 +1,13 @@
 name: gui-smoke2
 
-# Tauri 版（v0.4.0〜）の GUI スモーク。Release の成果物を実際にインストールして起動する。
+# Tauri 版（v0.4.x）の GUI スモーク。Release の成果物を実際にインストールして起動する。
 # 参考ジョブ扱い（continue-on-error）。release の needs には入れていない。
 on:
   workflow_dispatch:
     inputs:
       release_tag:
         description: "対象の Release タグ"
-        default: "v0.4.0"
+        default: "v0.4.1"
         required: false
 
 permissions:
@@ -20,10 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE_TAG: ${{ inputs.release_tag || 'v0.4.0' }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'v0.4.1' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -47,8 +47,8 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --dir pkg
           ls -l pkg
 
-      - name: install tauri-driver (unix)
-        if: runner.os != 'Windows'
+      - name: install tauri-driver (linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -56,13 +56,6 @@ jobs:
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-          cargo install tauri-driver --locked
-
-      - name: install tauri-driver (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
           cargo install tauri-driver --locked
 
       # ── Windows: setup.exe を /S で入れて、WebView2 に合う msedgedriver を用意する ──
@@ -94,11 +87,7 @@ jobs:
             $exe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "win-dev") -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1
           }
-          if ($null -eq $exe) {
-            Write-Host "installed tree:"
-            Get-ChildItem -Path $env:LOCALAPPDATA -Directory | ForEach-Object { Write-Host "  $($_.Name)" }
-            throw "インストールされた win-dev.exe が見つからない"
-          }
+          if ($null -eq $exe) { throw "インストールされた win-dev-desktop.exe が見つからない" }
           Write-Host "app: $($exe.FullName)"
 
           $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -132,31 +121,29 @@ jobs:
       - name: run gui smoke (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          TAURI_NATIVE_DRIVER: ""
         run: |
           $ErrorActionPreference = "Stop"
           $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
           $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
           $env:WIN_DEV_CLI = (Resolve-Path "pkg\win-dev-windows-x86_64.exe").Path
+          # v0.4.2 未満は data-testid が無いので接続確認だけ（connect）。
+          if ($env:RELEASE_TAG -match '^v(0\.[0-3]|0\.4\.0|0\.4\.1)$') { $env:GUI_SMOKE_MODE = "connect" }
+          Write-Host "mode: $env:GUI_SMOKE_MODE"
           Write-Host "app: $env:WIN_DEV_BIN"
           Write-Host "cli: $env:WIN_DEV_CLI"
           Write-Host "driver: $env:TAURI_NATIVE_DRIVER"
           node e2e/gui-smoke2.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # ── Linux: .deb を入れて WebKitWebDriver で操作する ──
+      # ── Linux: .deb を入れて WebKitWebDriver で操作する（ubuntu-24.04 固定） ──
       - name: install the app and WebKitWebDriver (linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y xvfb
-          sudo add-apt-repository -y universe || true
           sudo apt-get update -qq
-          sudo apt-get install -y webkit2gtk-driver || apt-cache policy webkit2gtk-driver || true
-          command -v WebKitWebDriver || echo "WebKitWebDriver は入らなかった"
+          sudo apt-get install -y xvfb webkit2gtk-driver
+          command -v WebKitWebDriver
           ls -l pkg
           deb="$(realpath "$(ls pkg/*.deb | head -n1)")"
           echo "installing $deb"
@@ -172,6 +159,8 @@ jobs:
           set -euo pipefail
           export WIN_DEV_BIN="$(command -v win-dev-desktop || command -v win-dev)"
           export WIN_DEV_CLI="$PWD/pkg/win-dev-linux-x86_64"
+          if [[ "$RELEASE_TAG" == v0.4.0 || "$RELEASE_TAG" == v0.4.1 ]]; then export GUI_SMOKE_MODE=connect; fi
+          echo "mode: ${GUI_SMOKE_MODE:-full}"
           echo "app: $WIN_DEV_BIN"
           echo "cli: $WIN_DEV_CLI"
           xvfb-run -a -s "-screen 0 1280x800x24" node e2e/gui-smoke2.mjs
