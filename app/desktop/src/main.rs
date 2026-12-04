@@ -152,6 +152,19 @@ fn refresh(state: State<AppState>) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// 中身の高さに窓を合わせる（幅は固定）。
+#[tauri::command]
+fn resize_window(window: tauri::WebviewWindow, height: f64) {
+    let target = height.clamp(320.0, 560.0);
+    if let Ok(size) = window.inner_size() {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        if (size.height as f64 / scale - target).abs() < 2.0 {
+            return;
+        }
+    }
+    let _ = window.set_size(tauri::LogicalSize::new(800.0, target));
+}
+
 #[tauri::command]
 fn hide_window(app: AppHandle) {
     hide_main(&app);
@@ -275,6 +288,7 @@ pub fn main() {
             refresh,
             hide_window,
             show_window,
+            resize_window,
             get_settings,
             save_settings,
             pair_from_clipboard,
