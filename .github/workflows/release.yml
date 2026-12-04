@@ -129,9 +129,106 @@ jobs:
           if ($out -ne $expected) { throw "output mismatch: expected '$expected', got '$out'" }
           Write-Host "WINDOWS RUN OK"
 
+  e2e:
+    name: e2e (${{ matrix.os }})
+    needs: [build-cross, build-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: install e2e dependencies
+        working-directory: e2e
+        shell: bash
+        run: npm ci --no-audit --no-fund
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: pick this OS binary (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          cp artifacts/dist-linux-windows/win-dev-linux-x86_64 bin/win-dev
+          chmod +x bin/win-dev
+          ./bin/win-dev --version
+
+      - name: pick this OS binary (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Copy-Item artifacts/dist-linux-windows/win-dev-windows-x86_64.exe bin/win-dev.exe
+          .\bin\win-dev.exe --version
+
+      - name: pick this OS binary (macos)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          case "$(uname -m)" in
+            arm64|aarch64) src=artifacts/dist-macos/win-dev-macos-aarch64 ;;
+            x86_64)        src=artifacts/dist-macos/win-dev-macos-x86_64 ;;
+            *) echo "::error::unknown arch $(uname -m)"; exit 1 ;;
+          esac
+          cp "$src" bin/win-dev
+          chmod +x bin/win-dev
+          ./bin/win-dev --version
+
+      # Linux のクリップボード段は X が要る。無い環境では xclip も入らないので、
+      # その場合は run-e2e が当該の段だけ skip として理由を出す（黙って緑にしない）。
+      - name: install clipboard tools (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xclip xvfb xauth
+
+      - name: run e2e (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          WIN_DEV_BIN: ${{ github.workspace }}/bin/win-dev
+        run: xvfb-run -a -s "-screen 0 1280x800x24" node e2e/run-e2e.mjs
+
+      - name: run e2e (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WIN_DEV_BIN: ${{ github.workspace }}\bin\win-dev.exe
+        run: node e2e/run-e2e.mjs
+
+      - name: run e2e (macos)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          WIN_DEV_BIN: ${{ github.workspace }}/bin/win-dev
+        run: node e2e/run-e2e.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-result-${{ matrix.os }}
+          path: e2e-result.json
+          if-no-files-found: warn
+
   release:
     name: publish GitHub Release
-    needs: [build-cross, build-macos, verify-windows]
+    needs: [build-cross, build-macos, verify-windows, e2e]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
