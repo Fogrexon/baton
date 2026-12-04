@@ -445,7 +445,8 @@ try {
     const reply = host.viewReplies().at(-1)
     show('view-reply', JSON.stringify(reply))
     await screenshot('form-sent')
-    const fields = reply?.values?.fields ?? {}
+    // view-reply の values は {フィールドid: 値} が直に入る（v0.4.2 実測）。
+    const fields = reply?.values?.fields ?? reply?.values ?? {}
     assert(fields.name === 'e2e から入力', `フォームの値が違う: ${JSON.stringify(fields)}`)
     const back = await driver.waitForElement(testid('detail-back'), { timeoutMs: 5_000 })
     if (back !== undefined) await driver.click(back)

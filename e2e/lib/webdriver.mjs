@@ -52,21 +52,22 @@ export class WebDriver {
   /**
    * tauri-driver にセッションを作る。application には実行ファイルのパスを渡す。
    */
-  async newSession(application, { args = [] } = {}) {
+  async newSession(application, { args = [], timeoutMs = 120_000 } = {}) {
+    // tauri-driver はセッション作成時に WebKitWebDriver の起動とアプリの起動を待つので長めに取る。
     const value = await this.request('POST', '/session', {
       capabilities: {
         alwaysMatch: {
           'tauri:options': { application, args },
         },
       },
-    })
+    }, { timeoutMs })
     this.sessionId = value?.sessionId
     if (typeof this.sessionId !== 'string') throw new WebDriverError('no sessionId in the response')
     return this.sessionId
   }
 
   /** 既に起動している WebView2 に msedgedriver で繋ぐ（tauri-driver に起動させない）。 */
-  async newEdgeSession(debuggerAddress) {
+  async newEdgeSession(debuggerAddress, { timeoutMs = 60_000 } = {}) {
     const value = await this.request('POST', '/session', {
       capabilities: {
         alwaysMatch: {
@@ -74,7 +75,7 @@ export class WebDriver {
           'ms:edgeOptions': { debuggerAddress },
         },
       },
-    })
+    }, { timeoutMs })
     this.sessionId = value?.sessionId
     if (typeof this.sessionId !== 'string') throw new WebDriverError('no sessionId in the response')
     return this.sessionId
