@@ -213,7 +213,9 @@ try {
       // macOS: tauri-driver 非対応。アプリを起動し、ホットキーで窓を出すところまで見る。
       legacyProcess = launchGui(appPath, { configDir: work })
       await sleep(9000)
-      assert(await legacy.alive(), 'GUI プロセスが起動していない')
+      // 実行ファイル名は win-dev-desktop など Tauri 側の名前になる。パスで引く。
+      const alive = await run('pgrep', ['-f', appPath], { timeoutMs: 15_000 })
+      assert(alive.code === 0, 'GUI プロセスが起動していない')
       const hotkey = await legacy.hotkey()
       await sleep(2500)
       await screenshot('started')
