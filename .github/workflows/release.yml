@@ -43,11 +43,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="Hello, Windows! (win-dev ${{ steps.ver.outputs.version }})"
-          out="$(./dist/win-dev-linux-x86_64)"
+          expected="win-dev ${{ steps.ver.outputs.version }}"
+          out="$(./dist/win-dev-linux-x86_64 --version)"
           echo "linux output: $out"
           echo "expected    : $expected"
-          [ "$out" = "$expected" ] || { echo "::error::linux output mismatch"; exit 1; }
+          [ "$out" = "$expected" ] || { echo "::error::linux version mismatch"; exit 1; }
+          ./dist/win-dev-linux-x86_64 --help > /dev/null
           echo "LINUX RUN OK"
 
       - uses: actions/upload-artifact@v4
@@ -77,7 +78,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="Hello, Windows! (win-dev ${{ steps.ver.outputs.version }})"
+          expected="win-dev ${{ steps.ver.outputs.version }}"
           mkdir -p dist
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             case "$t" in
@@ -86,7 +87,7 @@ jobs:
             esac
             cargo build --release --locked --manifest-path app/Cargo.toml --target "$t"
             cp -v "app/target/$t/release/win-dev" "$out"
-            got="$("$out")"
+            got="$("$out" --version)"
             echo "$t output: $got"
             [ "$got" = "$expected" ] || { echo "::error::macos output mismatch for $t"; exit 1; }
           done
@@ -118,8 +119,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           Write-Host "OS: $([Environment]::OSVersion.VersionString)"
           $version = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          $expected = "Hello, Windows! (win-dev $version)"
-          $out = & ".\dist\win-dev-windows-x86_64.exe"
+          $expected = "win-dev $version"
+          $out = & ".\dist\win-dev-windows-x86_64.exe" --version
           $code = $LASTEXITCODE
           Write-Host "windows output: $out"
           Write-Host "expected      : $expected"
