@@ -1,12 +1,12 @@
 {
-  "version": "0.4.0",
+  "version": "0.4.2",
   "description": "DS Bot remote launcher (Raycast-style GUI + CLI over the DS Bot relay link)",
   "homepage": "https://github.com/Fogrexon/win-dev",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Fogrexon/win-dev/releases/download/v0.4.0/win-dev_0.4.0_x64-setup.exe",
-      "hash": "ee1b2c746d92b3eb75737ae81ee9ecf33dfbd75245a9bd9c883797ea1525d906"
+      "url": "https://github.com/Fogrexon/win-dev/releases/download/v0.4.2/win-dev_0.4.2_x64-setup.exe",
+      "hash": "cfef2318345cf73e1047935b75945e000c58e13b2f491e2918d9468c8425c8d4"
     }
   },
   "installer": {
