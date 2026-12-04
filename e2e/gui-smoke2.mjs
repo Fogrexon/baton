@@ -572,6 +572,15 @@ try {
     const guard = guardWebDriver()
     if (guard !== undefined) return guard
     try {
+      // 段 6 で開いた設定ダイアログが残っているとパレットがモーダルの下になる。先に閉じる。
+      await driver.js(
+        `if (document.querySelector('[data-testid="settings-dialog"]')) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true } return false`,
+      )
+      const closed = await waitFor(
+        async () => (await driver.js(`return document.querySelector('[data-testid="settings-dialog"]') === null`)) === true,
+        { timeoutMs: 5_000, intervalMs: 200 },
+      )
+      assert(closed === true, '設定ダイアログを閉じられない')
       host.forgetDevices()
       host.silentWrongCode(true)
       const pairing = host.newPairing()
