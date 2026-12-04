@@ -201,6 +201,12 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
       }
     },
     sent: () => [...sentTexts],
+    /** 登録済みの端末を忘れる（未登録の端末 × 誤ったコードを作る）。 */
+    forgetDevices() {
+      registry.devices.clear()
+      registry.onChange?.(registry.list())
+      log({ event: 'host.forget', paired: 0 })
+    },
     /** 本番のリレー経由と同じ「拒否フレームが届かない」状況を作る。 */
     silentWrongCode(on = true) {
       silent.value = on !== false

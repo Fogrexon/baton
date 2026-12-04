@@ -565,43 +565,43 @@ try {
   })
   // ── 8. GUI: 誤ったコードで pair → 案内 ────────────────────
   // GUI の端末は段 1 の CLI と同じ設定ディレクトリ＝すでに mock-host にペアリング済み。
-  // 既知の端末はコードを見ずに通ってしまう（registry.authorize が matches で true）ので、
-  // 別のホスト（別の鍵）を立てて「未登録の端末 × 誤ったコード」を作る。
+  // 既知の端末はコードを見ずに通る（registry.authorize が matches で true）ので、
+  // ホストに端末を忘れさせて「未登録の端末 × 誤ったコード」を作る。
   // 本番のリレー越しでは拒否フレームが届かずホストは黙る（W201 の実測）ので、同じ見え方にする。
   await step('8. GUI: 誤ったコードで pair → 案内', async () => {
     const guard = guardWebDriver()
     if (guard !== undefined) return guard
-    const other = await startMockHost({ relayUrl: relay.url })
-    other.silentWrongCode(true)
-    const pairing = other.newPairing()
-    const badUri = pairing.uri.replace(/([?&]code=)[^&]*/, '$1gui-stale-code')
-    const png = join(work, 'stale-qr.png')
-    await writePairingQr(badUri, png)
-    const clipboard = await setClipboardImage(png)
-    if (clipboard.ok !== true) {
-      other.silentWrongCode(false)
-      await other.stop()
-      return { skip: true, reason: clipboard.reason }
-    }
     try {
-      const row = await driver.waitForElement(`${testid('cmd-row')}[data-id="pair"]`, { timeoutMs: 15_000 })
-      assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
-      await driver.click(row)
-      const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
-      if (progress === undefined) {
-        show('body', String(await driver.bodyText()).slice(0, 400))
+      host.forgetDevices()
+      host.silentWrongCode(true)
+      const pairing = host.newPairing()
+      const badUri = pairing.uri.replace(/([?&]code=)[^&]*/, '$1gui-stale-code')
+      const png = join(work, 'stale-qr.png')
+      await writePairingQr(badUri, png)
+      const clipboard = await setClipboardImage(png)
+      if (clipboard.ok !== true) return { skip: true, reason: clipboard.reason }
+      try {
+        const row = await driver.waitForElement(`${testid('cmd-row')}[data-id="pair"]`, { timeoutMs: 15_000 })
+        assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
+        await driver.click(row)
+        const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
+        if (progress === undefined) show('body', String(await driver.bodyText()).slice(0, 400))
+        assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
+        await screenshot('pair-progress')
+        const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
+        await screenshot('pair-guidance')
+        assert(text !== undefined, '案内文（QR コードが古い…）が出ない')
+        assert(text.includes('設定 → Connect → Phone'), '案内文に「設定 → Connect → Phone」が無い')
+        return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
+      } finally {
+        clipboard.release?.()
       }
-      assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
-      await screenshot('pair-progress')
-      const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
-      await screenshot('pair-guidance')
-      assert(text !== undefined, '案内文（QR コードが古い…）が出ない')
-      assert(text.includes('設定 → Connect → Phone'), '案内文に「設定 → Connect → Phone」が無い')
-      return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
+    } catch (error) {
+      // 空メッセージの失敗を残さない（原因が分かるようにする）。
+      show('error', String(error?.stack ?? error ?? '(no message)'))
+      throw error
     } finally {
-      clipboard.release?.()
-      other.silentWrongCode(false)
-      await other.stop()
+      host.silentWrongCode(false)
     }
   })
 
