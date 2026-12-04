@@ -8,11 +8,14 @@ mod config;
 mod error;
 mod fragment;
 mod frames;
+mod gui;
+mod launcher;
 mod link;
 mod noise;
 mod rpc;
 mod uri;
 mod util;
+mod worker;
 
 use anyhow::{bail, Context, Result};
 use bot::{BotClient, BotSummary};
@@ -24,12 +27,12 @@ use std::time::Duration;
 #[command(
     name = "win-dev",
     version,
-    about = "DS Bot をリモートから操作するクライアント（relay link protocol v1）",
-    long_about = None
+    about = "DS Bot をリモートから操作するランチャー（GUI + CLI, relay link protocol v1）",
+    long_about = "引数なしで起動すると GUI（Raycast 風ランチャー）。サブコマンド付きなら従来の CLI。"
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -66,14 +69,15 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Command::Pair { uri } => pair(&uri).await,
-        Command::Status => status().await,
-        Command::Send {
+        Some(Command::Pair { uri }) => pair(&uri).await,
+        Some(Command::Status) => status().await,
+        Some(Command::Send {
             to,
             no_wait,
             timeout,
             text,
-        } => send(&to, &text.join(" "), no_wait, Duration::from_secs(timeout)).await,
+        }) => send(&to, &text.join(" "), no_wait, Duration::from_secs(timeout)).await,
+        None => gui::run(),
     }
 }
 

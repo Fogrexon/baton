@@ -1,12 +1,47 @@
-# app — win-dev 0.1.0（DS Bot リモートクライアント）
+# app — win-dev 0.2.0（DS Bot ランチャー）
 
 DS Bot をリレーサーバー経由で操作するクライアント。純正スマホアプリと同じ
 リンクプロトコル（v1, Noise IK）を話し、ペアリングしたホストの任意の Bot に
-指示文を送って返信を受け取る。第 1 段は通信の中身と CLI（Raycast 風 GUI は第 2 段）。
+指示文を送って返信を受け取る。
+
+0.2.0 で Raycast 風ランチャー GUI を追加した。引数なしで起動すると GUI、
+サブコマンド付きなら従来どおりの CLI。
 
 プロトコルと設計の詳細は [PROTOCOL.md](PROTOCOL.md)。
 
-## 使い方
+## GUI（0.2.0）
+
+```
+win-dev            # GUI（常駐。グローバルホットキーで窓を出し入れ）
+```
+
+- 既定のホットキーは **Alt+Space**。`~/.config/win-dev/config.json` の `hotkey` で変更できる
+  （例 `"hotkey": "Ctrl+Shift+K"`。修飾キー + 1 キー）。
+- 表示: 画面中央の 720x480 の窓（1 行入力＋結果リスト）。**Esc** で隠す。**Ctrl+Q** で終了。
+- 入力の意味:
+
+| 入力 | 動作 |
+|---|---|
+| 素の文 | 既定の Bot「総指揮」へ送信 |
+| `@Bot名 文` | その Bot へ送信（`@` の直後に補完候補が出る） |
+| `status` | Bot 一覧と状態を表示 |
+| `pair <dsbot://...>` | ペアリング |
+
+- 送信すると結果リストに `→ Bot: 文` を出し、`chat` をポーリングして返信を表示する。
+  返信時に窓が隠れていれば OS 通知を出す（notify-rust）。
+
+### OS ごとの対応
+
+| 機能 | Linux (X11) | Windows | macOS |
+|---|---|---|---|
+| グローバルホットキー | ○（X11 のみ。Wayland 不可） | ○ | ○（アクセシビリティ許可が必要） |
+| トレイアイコン（表示/終了） | **×（未対応。CLI とホットキーで操作）** | ○ | ○ |
+| OS 通知 | ○（通知デーモンが必要） | ○ | ○ |
+
+Linux のトレイは `libappindicator` を要求し CI の構成を重くするため、0.2.0 では無効にしている
+（`Cargo.toml` の `tray-icon` を windows/macOS のターゲット依存にしている）。
+
+## CLI
 
 ```sh
 # 1. ペアリング（ホスト側で払い出した URI / QR）
@@ -41,7 +76,11 @@ connected
 app/
 ├─ Cargo.toml / Cargo.lock   # bin "win-dev" 0.1.0（依存は crates.io のみ）
 ├─ src/
-│  ├─ main.rs       # CLI（clap）: pair / status / send
+│  ├─ main.rs       # 入口（引数なし = GUI、サブコマンド = CLI）
+│  ├─ gui.rs        # Raycast 風ランチャー（eframe/egui, ホットキー, トレイ, 通知）
+│  ├─ launcher.rs   # 入力解釈（素の文 / @Bot / status / pair）とホットキー表記
+│  ├─ worker.rs     # GUI の裏で動く通信スレッド（送信・返信待ち・status）
+│  ├─ bot.rs        # `bot` RPC（state / send / chat）
 │  ├─ config.rs     # 端末鍵とペアリング情報（0600, dirs）
 │  ├─ uri.rs        # dsbot://pair?... の解析・生成
 │  ├─ frames.rs     # 制御フレーム / RPC メッセージ
@@ -49,7 +88,6 @@ app/
 │  ├─ noise.rs      # Noise IK（snow）
 │  ├─ link.rs       # リレー接続（tokio-tungstenite / rustls）
 │  ├─ rpc.rs        # RPC クライアント
-│  ├─ bot.rs        # `bot` RPC（state / send / chat）
 │  └─ error.rs      # code 付きリモートエラー
 ├─ PROTOCOL.md
 └─ dist/            # ビルド済み成果物（ローカル確認用、CI の配布物とは別）
@@ -63,7 +101,7 @@ app/
 ```sh
 cargo build --release --locked                                   # ホスト向け
 cargo build --release --locked --target x86_64-pc-windows-gnu    # Windows(gnu)
-cargo test --release                                             # 固定ベクトル含む
+cargo test --release                                             # 入力解釈・固定ベクトル含む
 ```
 
 ツールチェーン: rustc 1.100.1（edition 2021, rust-version 1.80）。

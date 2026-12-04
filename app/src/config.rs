@@ -34,6 +34,9 @@ pub struct Config {
     pub identity: Option<Identity>,
     pub host: Option<HostInfo>,
     pub paired_at: Option<u64>,
+    /// GUI のグローバルホットキー（例 "Alt+Space"）。未設定なら既定値。
+    #[serde(default)]
+    pub hotkey: Option<String>,
 }
 
 impl Default for Config {
@@ -43,6 +46,7 @@ impl Default for Config {
             identity: None,
             host: None,
             paired_at: None,
+            hotkey: None,
         }
     }
 }

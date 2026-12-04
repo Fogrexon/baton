@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- Raycast 風ランチャー GUI（引数なし起動）を追加。CLI はそのまま
+  - グローバルホットキー（既定 Alt+Space、`config.json` の `hotkey` で変更可）で画面中央に窓
+  - 入力解釈: 素の文 → 総指揮 / `@Bot名 文` → その Bot（補完候補あり）/ `status` / `pair <dsbot://...>`
+  - 送信後は `chat` をポーリングして返信を窓内に表示。窓が隠れていれば OS 通知
+  - トレイアイコン（表示/終了）は Windows / macOS のみ。Linux は未対応（README に明記）
+  - 日本語表示のため OS の CJK フォントを読み込む（見つからなければ既定フォント）
+- 依存追加: eframe/egui, global-hotkey, notify-rust, tray-icon（windows/macOS のみ）
+- 入力解釈とホットキー表記の固定ケースを cargo test に追加
+
 ## 0.1.0
 
 - DS Bot のリンクプロトコル v1 クライアントを実装（`pair` / `status` / `send`）
