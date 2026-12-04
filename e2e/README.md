@@ -77,3 +77,20 @@ WIN_DEV_BIN=/path/to/win-dev-desktop WIN_DEV_CLI=/path/to/win-dev \
 - Linux の窓マネージャ（openbox）はハーネスが起動する。openbox 既定の `A-Space` を外さないと
   アプリの global shortcut 登録が失敗する
 - ホットキー段（2b）は Linux のみ。xdotool で実際に Alt+Space を押して窓が出ることを見る
+
+## 本番リレー経路の疎通（prod-relay-check.mjs）
+
+ローカルのリレーではなく **本番のリレー**（`wss://relay.fogrex.work/<秘密>/v1/link` →
+Cloudflare Tunnel → dsh-gw の Caddy → dsh-relay）に模擬ホストを繋ぎ、CLI で pair → status →
+send まで通す。続けて、未ペア鍵（NOT_PAIRED）、秘密なし・誤った秘密の URL の拒否を確かめる。
+
+```sh
+WIN_DEV_PROD_RELAY_URL='wss://relay.fogrex.work/<秘密>/v1/link' \
+WIN_DEV_BIN=/path/to/win-dev-linux-x86_64 \
+OUT_DIR=/tmp/relay-prod node prod-relay-check.mjs
+```
+
+- 秘密は環境変数だけで受け取り、出力と JSON は `***` に伏せる（証跡に残さない）
+- 本物の DS Bot には繋がない。模擬ホストの鍵は実行のたびに生成する使い捨て
+- 使い捨て Pod で回す想定（例: `mvm create ... --profile lightweight` → 実行 → `mvm destroy`）
+- 実績: 2026-12-04 に pass=9 fail=0。証跡は `EVIDENCE/relay-prod.txt`
