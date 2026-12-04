@@ -33,7 +33,6 @@ permissions:
 jobs:
   gui-smoke2:
     name: gui-smoke2 (${{ matrix.os }})
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -118,10 +117,10 @@ jobs:
           Write-Host "installer exit: $($process.ExitCode)"
 
           $candidates = @(
-            (Join-Path $env:LOCALAPPDATA "win-dev\\win-dev-desktop.exe"),
-            (Join-Path $env:LOCALAPPDATA "win-dev\\win-dev.exe"),
-            (Join-Path $env:LOCALAPPDATA "Programs\\win-dev\\win-dev-desktop.exe"),
-            (Join-Path $env:ProgramFiles "win-dev\\win-dev-desktop.exe")
+            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev-desktop.exe"),
+            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\win-dev\win-dev-desktop.exe"),
+            (Join-Path $env:ProgramFiles "win-dev\win-dev-desktop.exe")
           )
           $exe = $null
           foreach ($path in $candidates) {
@@ -129,17 +128,17 @@ jobs:
             if (Test-Path $path) { $exe = Get-Item $path; break }
           }
           if ($null -eq $exe) {
-            Write-Host "fallback: recursive search under LOCALAPPDATA\\\\win-dev"
+            Write-Host "fallback: recursive search under LOCALAPPDATA\\win-dev"
             $exe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "win-dev") -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1
           }
           if ($null -eq $exe) { throw "インストールされた win-dev-desktop.exe が見つからない" }
           Write-Host "app: $($exe.FullName)"
 
-          $key = "HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           $ver = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
-          if ([string]::IsNullOrWhiteSpace($ver) -and (Test-Path "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")) {
-            $ver = (Get-Item "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe").VersionInfo.ProductVersion
+          if ([string]::IsNullOrWhiteSpace($ver) -and (Test-Path "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")) {
+            $ver = (Get-Item "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion
             Write-Host "WebView2: fell back to the Edge version"
           }
           Write-Host "WebView2 runtime: $ver"
@@ -151,7 +150,7 @@ jobs:
           try {
             Invoke-WebRequest -Uri $url -OutFile $zip -ErrorAction Stop
           } catch {
-            $major = ($ver -split '\\.')[0]
+            $major = ($ver -split '\.')[0]
             $stable = (Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/LATEST_RELEASE_$major" -UseBasicParsing).Content.Trim()
             Write-Host "fallback msedgedriver: $stable"
             Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$stable/edgedriver_win64.zip" -OutFile $zip
@@ -171,7 +170,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
           $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
-          $env:WIN_DEV_CLI = (Resolve-Path "pkg\\win-dev-windows-x86_64.exe").Path
+          $env:WIN_DEV_CLI = (Resolve-Path "pkg\win-dev-windows-x86_64.exe").Path
           # v0.4.2 未満は data-testid が無いので接続確認だけ（connect）。
           if ($env:RELEASE_TAG -match '^v(0\.[0-3]|0\.4\.0|0\.4\.1)$') { $env:GUI_SMOKE_MODE = "connect" }
           Write-Host "mode: $env:GUI_SMOKE_MODE"
