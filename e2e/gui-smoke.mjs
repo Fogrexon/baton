@@ -129,6 +129,19 @@ async function step(name, fn) {
   return record
 }
 
+
+/** 窓の中をクリックしてフォーカスを取る（SetForegroundWindow は前面ロックで失敗することがある）。 */
+async function focusByClick() {
+  const window = await gui.window()
+  if (window.ok !== true || window.rect === undefined) return false
+  const x = window.rect.left + Math.min(200, Math.max(40, window.rect.width / 4))
+  const y = window.rect.top + 60
+  const click = await gui.click(x, y)
+  if (click.ok !== true) return false
+  await sleep(500)
+  return true
+}
+
 /** GUI の窓の位置。取れなければ画面サイズから中央寄せで推定する。 */
 async function windowOrigin() {
   const window = await gui.window()
@@ -241,14 +254,27 @@ try {
       return { skip: true, reason: before.reason }
     }
     // 起動直後に見えている = ホットキーを登録できずに自分で出した可能性が高い。
-    // 一度 Escape で隠してから、ホットキーで出せるかを見る（隠す→出すの検証になる）。
+    // 1 度だけ起動し直して、隠れた状態で立ち上がるか（＝登録できたか）を見る。
     let recovered = false
     if (before.visible === true) {
+      show('launch', '起動直後から窓が見えている（ホットキー未登録の可能性）。1 度だけ起動し直す')
+      await gui.kill()
+      await sleep(2000)
+      guiProcess = launchGui(binPath, { configDir: work })
+      await sleep(12000)
+      if (!(await gui.alive())) throw new Error('GUI を起動し直せなかった')
+      before = await gui.window()
+      show('window after relaunch', JSON.stringify(before))
+      if (before.ok === false) return { skip: true, reason: before.reason }
+    }
+    if (before.visible === true) {
+      // それでも可視なら、フォーカスを取って Escape で隠せるかを見る。
+      await focusByClick()
       const escaped = await gui.key('escape')
       if (escaped.ok !== true) return { skip: true, reason: escaped.reason }
       await sleep(1500)
       if ((await gui.window()).visible === true) {
-        return { skip: true, reason: '起動直後から窓が見えていて、Escape でも隠れない（ホットキー経路を試せない）' }
+        return { skip: true, reason: '窓が可視のまま（ホットキーを登録できていない。Escape も効かない）' }
       }
       recovered = true
       show('note', '起動直後から見えていたので、Escape で隠してからホットキーを試す')
@@ -288,8 +314,11 @@ try {
       await sleep(12000)
       if (!(await gui.alive())) throw new Error('可視起動でも GUI が立ち上がらない')
     }
-    const focus = await gui.focus()
-    if (focus.ok !== true) return { skip: true, reason: focus.reason }
+    const clicked = await focusByClick()
+    if (clicked !== true) {
+      const focus = await gui.focus()
+      if (focus.ok !== true) return { skip: true, reason: focus.reason }
+    }
     await sleep(800)
     const typed = await gui.typeText(text)
     if (typed.ok !== true) return { skip: true, reason: typed.reason }

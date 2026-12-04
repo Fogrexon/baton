@@ -26,6 +26,7 @@ public class WinDevW {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
@@ -34,8 +35,7 @@ $hwnd = [WinDevW]::FindWindow($null, $Title)
 
 switch ($Action) {
   'screenSize' {
-    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    Write-Output "$($bounds.Width) $($bounds.Height)"
+    Write-Output "$([WinDevW]::GetSystemMetrics(0)) $([WinDevW]::GetSystemMetrics(1))"
   }
   'window' {
     # 隠れているとき MainWindowHandle は 0 になる（= 可視判定に使える）。
