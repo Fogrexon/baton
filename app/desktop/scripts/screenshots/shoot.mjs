@@ -29,6 +29,7 @@ const OUT = opt('out')
 const WORK = opt('work')
 const HERE = new URL('.', import.meta.url).pathname
 
+const CONFIG_DIR = join(process.env.HOME || '/root', '.config', 'win-dev')
 const env = { ...process.env, DISPLAY: process.env.DISPLAY || ':99' }
 const sh = (cmd, argv, opts = {}) =>
   execFileSync(cmd, argv, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })
@@ -85,11 +86,37 @@ async function windowId() {
   throw new Error('win-dev window not found')
 }
 
-async function capture(tag) {
+async function capture(driver, tag) {
   const path = join(OUT, `design-0.4.2-${tag}.png`)
-  sh('import', ['-window', await windowId(), path])
-  console.log('shot', tag)
-  return path
+  // 初回描画直後はスクショが失敗することがあるので数回試す。
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await driver.screenshot(path)
+      console.log('shot', tag)
+      return path
+    } catch {
+      await sleep(600)
+    }
+  }
+  try {
+    // 念のため X のウィンドウ取り込みにフォールバック。
+    // --onlyvisible で見つからない場合は、名前で拾って map してから撮る。
+    let id
+    try {
+      id = sh('xdotool', ['search', '--name', 'win-dev']).trim().split('\n').filter(Boolean)
+        .map((candidate) => candidate.trim())
+        .find((candidate) => sh('xdotool', ['getwindowname', candidate]).trim() === 'win-dev')
+    } catch {}
+    if (id === undefined) throw new Error('win-dev window not found')
+    try { sh('xdotool', ['windowmap', id]) } catch {}
+    try { sh('xdotool', ['windowraise', id]) } catch {}
+    await sleep(800)
+    sh('import', ['-window', id, path])
+    console.log('shot', tag)
+    return path
+  } catch (error) {
+    throw new Error(`screenshot failed: ${tag}: ${error.message}`)
+  }
 }
 
 /* ---------- 1 状態ぶんの操作 ---------- */
@@ -97,18 +124,60 @@ const INPUT = '[data-testid="cmd-input"]'
 const row = (kind, id) => `[data-testid="cmd-row"][data-kind="${kind}"]${id ? `[data-id="${id}"]` : ''}`
 
 async function bodyText(driver) {
-  return await driver.js('return document.body ? document.body.innerText : ""')
+  return (await driver.bodyText()) || ''
 }
 
 async function waitText(driver, needle, timeoutMs = 20_000) {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    const text = await bodyText(driver)
-    if (text.includes(needle)) return text
-    await sleep(300)
-  }
+  const text = await driver.waitForText(needle, { timeoutMs })
+  if (text !== undefined) return text
   const tail = (await bodyText(driver)).slice(0, 300)
   throw new Error(`text not found: ${needle} / body: ${tail}`)
+}
+
+/**
+ * 残骸を落とす。アプリ（single-instance が 2 本目を即終了させる）に加えて、
+ * tauri-driver / WebKitWebDriver も落とす。前回の失敗で driver が残っていると、
+ * 新しい tauri-driver が 4444 に bind できず、古い driver が応答して新規セッションが固まる。
+ */
+async function ensureNoInstance() {
+  // 注意: Linux の comm は 15 文字で切られる。'win-dev-desktop' は 16 文字なので
+  // `pkill -x win-dev-desktop` は一致しない（= この環境で最初に踏んだ罠）。
+  // 15 文字に切った名前で完全一致させる。自分（bash/node）は巻き込まない。
+  // リレーと模擬ホストはこのスクリプトが管理しているので、ここでは殺さない。
+  const exacts = ['win-dev-deskt', 'tauri-driver', 'WebKitWebDriver']
+  const patterns = []
+  for (let i = 0; i < 40; i += 1) {
+    for (const name of exacts) {
+      try { sh('pkill', ['-x', name]) } catch {}
+    }
+    for (const pattern of patterns) {
+      try { sh('pkill', ['-f', pattern]) } catch {}
+    }
+    let left = ''
+    for (const name of exacts) {
+      try { left += sh('pgrep', ['-x', name]).trim() } catch {}
+    }
+    for (const pattern of patterns) {
+      try { left += sh('pgrep', ['-f', pattern]).trim() } catch {}
+    }
+    if (left === '') return
+    await sleep(250)
+  }
+  throw new Error('前回のプロセスが終了しない')
+}
+
+/** セッションが中身のあるページを見ているかを出す（描画されない時の切り分け）。 */
+async function diagnose(driver, label) {
+  const info = await driver.js(`return {
+    readyState: document.readyState,
+    href: location.href,
+    title: document.title,
+    rootLength: (document.querySelector('#root') || {}).innerHTML ? document.querySelector('#root').innerHTML.length : -1,
+    hasInput: document.querySelector('[data-testid="cmd-input"]') !== null,
+    bodyTextLength: (document.body ? document.body.textContent : '').length,
+  }`)
+  console.log('[diagnose]', label, JSON.stringify(info))
+  return info
 }
 
 async function setInput(driver, text) {
@@ -118,67 +187,132 @@ async function setInput(driver, text) {
 }
 
 async function runStates(driver, tag) {
-  await driver.waitForElement(INPUT)
-  await capture(`${tag}-01-empty`)
+  // 1 状態が失敗しても次へ進む（最後にまとめてどれが駄目だったか出す）。
+  const failures = []
+  const step = async (name, fn) => {
+    try {
+      await fn()
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`)
+      console.log(`[state-failed] ${name}: ${error.message}`)
+    }
+  }
 
-  await setInput(driver, 'check the tally for today')
-  await sleep(400)
-  const value = await driver.js(`return document.querySelector('${INPUT}').value`)
-  if (value !== 'check the tally for today') throw new Error(`input value: ${value}`)
-  await capture(`${tag}-02-typing`)
+  await step('wait-input', () => driver.waitForElement(INPUT, { timeoutMs: 30_000 }))
 
-  await setInput(driver, '@')
-  await driver.waitForElement(row('bot'))
-  await capture(`${tag}-03-mention`)
+  await step('01-empty', async () => {
+    await capture(driver, `${tag}-01-empty`)
+  })
 
-  await setInput(driver, 'status')
-  await sleep(300)
-  await driver.click(await driver.waitForElement(row('action', 'status')))
-  await waitText(driver, 'revision')
-  await sleep(600)
-  await capture(`${tag}-04-status`)
+  await step('02-typing', async () => {
+    await setInput(driver, 'check the tally for today')
+    await sleep(400)
+    const value = await driver.js(`return document.querySelector('${INPUT}').value`)
+    if (value !== 'check the tally for today') throw new Error(`input value: ${value}`)
+    await capture(driver, `${tag}-02-typing`)
+  })
 
-  await setInput(driver, 'show the agenda')
-  await sleep(300)
-  await driver.click(await driver.waitForElement(row('action', 'send')))
-  await waitText(driver, '処理中', 8000)
-  await capture(`${tag}-05-waiting`)
+  await step('03-mention', async () => {
+    await setInput(driver, '@')
+    await driver.waitForElement(row('bot'), { timeoutMs: 15_000 })
+    await capture(driver, `${tag}-03-mention`)
+  })
 
-  const reply = await driver.waitForElement(row('reply'), { timeoutMs: 30_000 })
-  await driver.click(reply)
-  await driver.waitForElement('[data-testid="detail-back"]')
-  await waitText(driver, '返信')
-  await sleep(500)
-  await capture(`${tag}-06-reply`)
+  await step('04-status', async () => {
+    await setInput(driver, 'status')
+    await sleep(300)
+    await driver.click(await driver.waitForElement(row('action', 'status'), { timeoutMs: 15_000 }))
+    await waitText(driver, 'revision', 20_000)
+    await sleep(600)
+    await capture(driver, `${tag}-04-status`)
+  })
 
-  await driver.click(await driver.waitForElement('[data-testid="detail-back"]'))
-  await driver.waitForElement(row('card', 'question-multi'))
-  await sleep(500)
-  await capture(`${tag}-07-cards`)
+  await step('05-waiting', async () => {
+    await setInput(driver, 'show the agenda')
+    await sleep(300)
+    await driver.click(await driver.waitForElement(row('action', 'send'), { timeoutMs: 15_000 }))
+    await waitText(driver, '処理中', 10_000)
+    await capture(driver, `${tag}-05-waiting`)
+  })
 
-  await driver.click(await driver.waitForElement(row('card', 'question-multi')))
-  await driver.waitForElement('[data-testid="action-submit"]')
-  await driver.waitForElement('[data-testid="card-option"]')
-  await sleep(400)
-  await capture(`${tag}-08-card-multi`)
+  await step('06-reply', async () => {
+    const reply = await driver.waitForElement(row('reply'), { timeoutMs: 30_000 })
+    await driver.click(reply)
+    await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 })
+    await waitText(driver, '返信', 10_000)
+    await sleep(500)
+    await capture(driver, `${tag}-06-reply`)
+    await driver.click(await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 }))
+  })
 
-  await driver.click(await driver.waitForElement('[data-testid="detail-back"]'))
-  await driver.click(await driver.waitForElement(row('card', 'view-form')))
-  await driver.waitForElement('[data-testid="form-field-name"]')
-  await sleep(400)
-  await capture(`${tag}-09-card-form`)
+  await step('07-cards', async () => {
+    await driver.waitForElement(row('card', 'question-multi'), { timeoutMs: 20_000 })
+    await sleep(500)
+    await capture(driver, `${tag}-07-cards`)
+  })
 
-  await driver.click(await driver.waitForElement('[data-testid="detail-back"]'))
-  await driver.click(await driver.waitForElement('[data-testid="settings-button"]'))
-  await driver.waitForElement('[data-testid="settings-dialog"]')
-  await sleep(500)
-  await capture(`${tag}-10-settings`)
+  await step('08-card-multi', async () => {
+    await driver.click(await driver.waitForElement(row('card', 'question-multi'), { timeoutMs: 15_000 }))
+    await driver.waitForElement('[data-testid="action-submit"]', { timeoutMs: 10_000 })
+    await driver.waitForElement('[data-testid="card-option"]', { timeoutMs: 10_000 })
+    await sleep(400)
+    await capture(driver, `${tag}-08-card-multi`)
+    await driver.click(await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 }))
+  })
+
+  await step('09-card-form', async () => {
+    await driver.click(await driver.waitForElement(row('card', 'view-form'), { timeoutMs: 15_000 }))
+    await driver.waitForElement('[data-testid="form-field-name"]', { timeoutMs: 10_000 })
+    await sleep(400)
+    await capture(driver, `${tag}-09-card-form`)
+    await driver.click(await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 }))
+  })
+
+  await step('10-settings', async () => {
+    await driver.click(await driver.waitForElement('[data-testid="settings-button"]', { timeoutMs: 10_000 }))
+    await driver.waitForElement('[data-testid="settings-dialog"]', { timeoutMs: 10_000 })
+    await sleep(500)
+    await capture(driver, `${tag}-10-settings`)
+    await driver.js('window.__TAURI_INTERNALS__.invoke; return true')
+  })
+
+  if (failures.length > 0) {
+    writeFileSync(join(OUT, `design-0.4.2-${tag}-failures.txt`), failures.join('\n') + '\n')
+    console.log(`[states] ${tag}: ${failures.length} 件失敗`)
+  } else {
+    console.log(`[states] ${tag}: all ok`)
+  }
+  return failures
 }
 
 /* ---------- テーマごとの実行 ---------- */
+async function openSession(tag) {
+  await ensureNoInstance()
+  const port = 4500 + Math.floor(Math.random() * 400)
+  const started = await startTauriDriver({ port, log: () => {} })
+  const driver = started.driver
+  await driver.newSession(APP)
+  // フロントの描画完了を待つ（readyState=interactive の時点ではまだ空）。
+  const ready = await driver.waitForElement(INPUT, { timeoutMs: 60_000 })
+  if (ready === undefined) throw new Error('UI が描画されない（cmd-input が現れない）')
+  await sleep(3000) // React の初回描画とウィンドウ生成を待つ
+  const info = await diagnose(driver, tag)
+  if (info.readyState === 'loading') {
+    await sleep(1200)
+    await diagnose(driver, `${tag}-after-wait`)
+  }
+  // 窓は visible:false で作られる。同じプロセスに show_window を送って出す。
+  // invoke は Promise を返す。execute/sync に Promise を返すと
+  // "Could not parse script result" になるので、投げっぱなしにして true を返す。
+  await driver.js('window.__TAURI_INTERNALS__.invoke("show_window"); return true')
+  await sleep(800)
+  return started
+}
+
 async function runTheme(theme) {
   const uri = await startHost()
-  const cfg = join(WORK, `cfg-${theme}`)
+  // アプリと CLI の両方が同じ既定ディレクトリを見る（env 依存を無くす）。
+  const cfg = CONFIG_DIR
   rmSync(cfg, { recursive: true, force: true })
   mkdirSync(cfg, { recursive: true })
   writeFileSync(
@@ -188,14 +322,35 @@ async function runTheme(theme) {
       watch_bot: '総指揮', autostart: false, accent: 'blue', theme,
     }),
   )
-  sh(CLI, ['pair', uri], { env: { ...env, WIN_DEV_CONFIG_DIR: cfg } })
+  // ホストがリレーに繋がる前に pair すると HOST_OFFLINE になるので、少し粘る。
+  let paired = false
+  let lastError
+  for (let attempt = 0; attempt < 10 && !paired; attempt += 1) {
+    try {
+      sh(CLI, ['pair', uri], { env })
+      paired = true
+    } catch (error) {
+      lastError = error
+      await sleep(1000)
+    }
+  }
+  if (!paired) throw lastError
 
-  // 11: ペアリング画面（空の設定 + クリップボードの QR）
-  const pairCfg = join(WORK, `cfg-${theme}-pair`)
-  rmSync(pairCfg, { recursive: true, force: true })
-  mkdirSync(pairCfg, { recursive: true })
+  const driver = await openSession(theme)
+  try {
+    await runStates(driver.driver, theme)
+  } finally {
+    await driver.driver.deleteSession()
+    await driver.stop()
+    try { sh('pkill', ['-x', 'win-dev-desktop']) } catch {}
+    await sleep(800)
+  }
+
+  // 11: ペアリング画面（未ペアリングの設定で起動し直す）
+  rmSync(cfg, { recursive: true, force: true })
+  mkdirSync(cfg, { recursive: true })
   writeFileSync(
-    join(pairCfg, 'config.json'),
+    join(cfg, 'config.json'),
     JSON.stringify({
       version: 1, identity: null, host: null, paired_at: null, hotkey: 'Alt+Space',
       watch_bot: '総指揮', autostart: false, accent: 'blue', theme,
@@ -207,36 +362,21 @@ async function runTheme(theme) {
   })
   xclip.unref()
   await sleep(800)
-
-  process.env.WIN_DEV_CONFIG_DIR = pairCfg
   process.env.WIN_DEV_NO_AUTOHIDE = '1'
-  const pairDriver = await startTauriDriver({ port: 4444, log: () => {} })
+  const pairDriver = await openSession(`${theme}-pair`)
   try {
-    await pairDriver.driver.newSession(APP, { args: ['--show'] })
     await pairDriver.driver.waitForElement(INPUT)
     await setInput(pairDriver.driver, 'pair')
     await sleep(300)
     await pairDriver.driver.click(await pairDriver.driver.waitForElement(row('action', 'send')))
     await waitText(pairDriver.driver, 'paired')
     await sleep(1500)
-    await capture(`${theme}-11-pair`)
+    await capture(pairDriver.driver, `${theme}-11-pair`)
   } finally {
     await pairDriver.driver.deleteSession()
     await pairDriver.stop()
     try { sh('pkill', ['-x', 'win-dev-desktop']) } catch {}
     try { sh('pkill', ['-x', 'xclip']) } catch {}
-    await sleep(800)
-  }
-
-  process.env.WIN_DEV_CONFIG_DIR = cfg
-  const driver = await startTauriDriver({ port: 4444, log: () => {} })
-  try {
-    await driver.driver.newSession(APP, { args: ['--show'] })
-    await runStates(driver.driver, theme)
-  } finally {
-    await driver.driver.deleteSession()
-    await driver.stop()
-    try { sh('pkill', ['-x', 'win-dev-desktop']) } catch {}
     await sleep(800)
   }
 }

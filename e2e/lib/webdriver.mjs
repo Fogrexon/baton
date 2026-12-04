@@ -24,11 +24,13 @@ export class WebDriver {
     this.sessionId = undefined
   }
 
-  async request(method, path, body) {
+  async request(method, path, body, { timeoutMs = 20_000 } = {}) {
+    // WebDriver が無応答のときに永久に待たない（execute/sync が詰まると撮影が固まる）。
     const response = await fetch(`${this.base}${path}`, {
       method,
       headers: { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const text = await response.text()
     let payload
@@ -140,9 +142,42 @@ export class WebDriver {
     return this.request('GET', this.path(`/element/${elementId}/displayed`))
   }
 
+  /** 表示中のテキスト（innerText と textContent の長い方）。WebKitGTK は innerText が空のことがある。 */
+  async bodyText() {
+    return this.js(
+      'const body = document.body; if (!body) return ""; ' +
+        'const a = body.innerText || ""; const b = body.textContent || ""; ' +
+        'return b.length > a.length ? b : a;',
+    )
+  }
+
+  /** 指定セレクタの textContent（要素が無ければ null）。 */
+  async textContent(selector) {
+    return this.js(
+      'const el = document.querySelector(arguments[0]); return el === null ? null : el.textContent;',
+      [selector],
+    )
+  }
+
+  /** 文字が出るまで待つ（CDP の待機に頼らず DOM を読む）。 */
+  async waitForText(needle, { timeoutMs = 20_000, intervalMs = 300 } = {}) {
+    const started = Date.now()
+    for (;;) {
+      const text = await this.bodyText()
+      if (typeof text === 'string' && text.includes(needle)) return text
+      if (Date.now() - started > timeoutMs) return undefined
+      await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    }
+  }
+
   /** JS を実行して値を返す。 */
   async js(script, args = []) {
     return this.request('POST', this.path('/execute/sync'), { script, args })
+  }
+
+  /** 非同期 JS（Promise を待つ）。execute/async を使う。 */
+  async jsAsync(script, args = []) {
+    return this.request('POST', this.path('/execute/async'), { script, args })
   }
 
   async source() {

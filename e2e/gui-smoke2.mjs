@@ -170,6 +170,12 @@ async function connectWindows() {
 
 /** Linux: tauri-driver にアプリを起動させて繋ぐ。 */
 async function connectLinux() {
+  // Linux の comm は 15 文字で切られる（win-dev-desktop → win-dev-deskt）。
+  // 残骸があると single-instance で 2 本目が即終了し、空の窓を見る事故になる。
+  for (const name of ['win-dev-deskt', 'tauri-driver', 'WebKitWebDriver']) {
+    await run('pkill', ['-x', name], { timeoutMs: 10_000 })
+  }
+  await sleep(800)
   tauriDriver = await startTauriDriver({
     nativeDriver: process.env.TAURI_NATIVE_DRIVER || undefined,
     log: (entry) => console.log(JSON.stringify(entry)),
