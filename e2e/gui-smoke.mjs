@@ -11,11 +11,12 @@
 // 使い方: WIN_DEV_BIN=/path/to/win-dev node e2e/gui-smoke.mjs
 // 終了コード: 0 = fail なし（skip は許す）/ 1 = fail あり
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { run } from './lib/proc.mjs'
 import { startRelay } from './lib/relay.mjs'
 import { startMockHost } from './lib/mock-host.mjs'
 import { runCli, sleep, waitFor } from './lib/proc.mjs'
@@ -72,6 +73,35 @@ async function screenshot(label) {
   show('screenshot', path)
   if (current !== null) current.screenshots.push(path)
   return path
+}
+
+
+// Windows の runner には OpenGL 2.0 が無い（GDI の software GL は 1.1）ので、
+// egui_glow が起動できない。テスト環境だけの回避策として、Mesa の llvmpipe を
+// 実行ファイルの隣に置く（Windows の DLL 探索は exe のディレクトリが最優先）。
+const MESA_VERSION = '26.3.1'
+const MESA_URL = `https://github.com/pal1000/mesa-dist-win/releases/download/${MESA_VERSION}/mesa3d-${MESA_VERSION}-release-msvc.7z`
+
+async function installSoftwareGl() {
+  if (process.platform !== 'win32') return { ok: false, reason: 'Windows 以外' }
+  const target = dirname(binPath)
+  const archive = join(tmpdir(), `mesa-${MESA_VERSION}.7z`)
+  const extracted = join(tmpdir(), `mesa-${MESA_VERSION}`)
+  try {
+    const response = await fetch(MESA_URL)
+    if (!response.ok) return { ok: false, reason: `Mesa を取得できない: HTTP ${response.status}` }
+    writeFileSync(archive, Buffer.from(await response.arrayBuffer()))
+    const sevenZip = 'C:\\Program Files\\7-Zip\\7z.exe'
+    const unzip = await run(sevenZip, ['x', archive, `-o${extracted}`, 'x64\\*.dll', '-y'], { timeoutMs: 180_000 })
+    if (unzip.code !== 0) return { ok: false, reason: `7z で展開できない: ${unzip.stderr.trim()}` }
+    const from = join(extracted, 'x64')
+    const dlls = readdirSync(from).filter((name) => name.toLowerCase().endsWith('.dll'))
+    if (dlls.length === 0) return { ok: false, reason: 'Mesa の DLL が見つからない' }
+    for (const name of dlls) copyFileSync(join(from, name), join(target, name))
+    return { ok: true, dlls }
+  } catch (error) {
+    return { ok: false, reason: `Mesa の導入で例外: ${error.message}` }
+  }
 }
 
 async function step(name, fn) {
@@ -185,10 +215,24 @@ try {
     await sleep(6000)
     if (!(await gui.alive())) {
       const logs = `${guiProcess.captured.stdout}${guiProcess.captured.stderr}`.trim()
-      throw new Error(
-        `GUI プロセスが起動していない（exit=${String(guiProcess.child.exitCode)} signal=${String(guiProcess.child.signalCode)}）: ` +
-          (logs === '' ? '(標準出力・標準エラーは空)' : logs.slice(-1500)),
-      )
+      // Windows runner は OpenGL 1.1 しか無い。Mesa(llvmpipe) を隣に置いて 1 度だけ再試行する。
+      if (/opengl/i.test(logs)) {
+        show('launch failed', logs.split('\n').slice(-2).join(' '))
+        const mesa = await installSoftwareGl()
+        if (mesa.ok === true) {
+          show('mesa', `${MESA_VERSION} の DLL を実行ファイルの隣に置いた: ${mesa.dlls.join(', ')}`)
+          guiProcess = launchGui(binPath, { configDir: work })
+          await sleep(6000)
+        } else {
+          show('mesa', mesa.reason)
+        }
+      }
+      if (!(await gui.alive())) {
+        throw new Error(
+          `GUI プロセスが起動していない（exit=${String(guiProcess.child.exitCode)} signal=${String(guiProcess.child.signalCode)}）: ` +
+            (logs === '' ? '(標準出力・標準エラーは空)' : logs.slice(-1500)),
+        )
+      }
     }
     let before = await gui.window()
     show('window before hotkey', JSON.stringify(before))
@@ -227,6 +271,7 @@ try {
     const text = 'e2e gui ping'
     const focus = await gui.focus()
     if (focus.ok !== true) return { skip: true, reason: focus.reason }
+    await sleep(800)
     const typed = await gui.typeText(text)
     if (typed.ok !== true) return { skip: true, reason: typed.reason }
     const entered = await gui.key('enter')

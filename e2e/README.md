@@ -82,6 +82,11 @@ WIN_DEV_BIN=/path/to/win-dev node gui-smoke.mjs
 権限などでその環境では操作できない段は skip にして理由を残す（例: macOS のアクセシビリティ権限）。
 「操作できたのに結果が違う」は fail。
 
+Windows runner には OpenGL 2.0 が無く（GDI の software GL は 1.1）、egui_glow が窓を作れない。
+そのため起動が `opengl` のエラーで落ちたときだけ、Mesa（llvmpipe, 版は定数で固定）の
+`opengl32.dll` 一式を実行ファイルの隣に置いて 1 度だけ再試行する。テスト環境専用の回避策で、
+配布物には入れない。
+
 ## 同梱物
 
 `vendor/link.js` は DS Bot 本体の `link.js`（Apache-2.0）を無改変で同梱している。
