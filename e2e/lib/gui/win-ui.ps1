@@ -27,6 +27,8 @@ public class WinDevW {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
@@ -105,6 +107,14 @@ switch ($Action) {
     $graphics.Dispose()
     $bitmap.Dispose()
     Write-Output 'ok'
+  }
+  'foreground' {
+    $fg = [WinDevW]::GetForegroundWindow()
+    if ($fg -eq [IntPtr]::Zero) { Write-Output 'none'; break }
+    $pid2 = 0
+    [void][WinDevW]::GetWindowThreadProcessId($fg, [ref]$pid2)
+    $proc2 = Get-Process -Id $pid2 -ErrorAction SilentlyContinue
+    if ($null -eq $proc2) { Write-Output 'none' } else { Write-Output $proc2.ProcessName }
   }
   'alive' {
     $process = Get-Process -Name win-dev -ErrorAction SilentlyContinue

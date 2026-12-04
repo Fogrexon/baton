@@ -83,6 +83,12 @@ const windows = {
     return result.code === 0 ? { ok: true } : failure(`クリックできない: ${result.stderr.trim()}`)
   },
 
+  async foreground() {
+    const result = await powershell('foreground')
+    const name = lines(result.stdout)[0]
+    return result.code === 0 && typeof name === 'string' ? name : undefined
+  },
+
   async screenshot(path) {
     const result = await powershell('shot', ['-Path', path])
     return result.code === 0 ? { ok: true } : failure(`スクショを撮れない: ${result.stderr.trim()}`)

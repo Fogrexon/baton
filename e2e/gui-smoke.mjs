@@ -130,16 +130,24 @@ async function step(name, fn) {
 }
 
 
-/** 窓の中をクリックしてフォーカスを取る（SetForegroundWindow は前面ロックで失敗することがある）。 */
+/**
+ * 窓をクリックしてフォーカスを取る（SetForegroundWindow は前面ロックで失敗することがある）。
+ * 前面に来たことを確認できるまで数回試す。確認手段が無い OS では 1 回で true。
+ */
 async function focusByClick() {
-  const window = await gui.window()
-  if (window.ok !== true || window.rect === undefined) return false
-  const x = window.rect.left + Math.min(200, Math.max(40, window.rect.width / 4))
-  const y = window.rect.top + 60
-  const click = await gui.click(x, y)
-  if (click.ok !== true) return false
-  await sleep(500)
-  return true
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const window = await gui.window()
+    if (window.ok !== true || window.rect === undefined) return false
+    const x = window.rect.left + Math.min(200, Math.max(40, window.rect.width / 4))
+    const y = window.rect.top + (attempt % 2 === 0 ? 60 : 20)
+    const click = await gui.click(x, y)
+    if (click.ok !== true) return false
+    await sleep(700)
+    if (gui.foreground === undefined) return true
+    const front = await gui.foreground()
+    if (front === 'win-dev') return true
+  }
+  return false
 }
 
 /** GUI の窓の位置。取れなければ画面サイズから中央寄せで推定する。 */
