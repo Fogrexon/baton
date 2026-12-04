@@ -27,7 +27,7 @@ jobs:
       - name: read version
         id: ver
         shell: bash
-        run: echo "version=$(sed -n 's/^version = \"\(.*\)\"/\1/p' app/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
 
       - name: build linux x86_64
         shell: bash
@@ -73,7 +73,7 @@ jobs:
       - name: read version
         id: ver
         shell: bash
-        run: echo "version=$(sed -n 's/^version = \"\(.*\)\"/\1/p' app/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
 
       - name: add rust targets
         shell: bash
@@ -317,22 +317,110 @@ jobs:
         with:
           path: artifacts
 
-      - name: collect artifacts and build SHA256SUMS
+      # 配布物は「許可した名前だけ」を集める（allowlist）。
+      # 以前は `win-dev-*` の glob で集めていたため、macOS の .app 内にある
+      # win-dev-desktop（GUI の素のバイナリ）が Release に混ざっていた。
+      # 想定外のファイルがあれば黙って捨てずに job を落とす。
+      - name: collect release artifacts (allowlist)
         shell: bash
         run: |
           set -euo pipefail
+
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
+          [ -n "$ver" ] || { echo "::error::cannot read version from app/Cargo.toml"; exit 1; }
+          echo "release version: $ver"
+
+          allowed=(
+            "win-dev-linux-x86_64"
+            "win-dev-macos-aarch64"
+            "win-dev-macos-x86_64"
+            "win-dev-windows-x86_64.exe"
+            "win-dev_${ver}_x64-setup.exe"
+            "win-dev_${ver}_universal.dmg"
+            "win-dev_${ver}_amd64.AppImage"
+            "win-dev_${ver}_amd64.deb"
+          )
+          printf 'allowlist:\n'; printf '  %s\n' "${allowed[@]}"
+
           mkdir -p dist
-          find artifacts -type f -name 'win-dev-*' ! -name '*.png' -exec cp -v {} dist/ \;
-          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \) ! -name 'linuxdeploy*' -exec cp -v {} dist/ \;
+          problems=0
+          for name in "${allowed[@]}"; do
+            mapfile -t hits < <(find artifacts -type f -name "$name" ! -path '*.app/*' | sort)
+            if [ "${#hits[@]}" -eq 0 ]; then
+              echo "::error::missing release artifact: $name"
+              problems=1
+              continue
+            fi
+            if [ "${#hits[@]}" -gt 1 ]; then
+              echo "::error::duplicated release artifact: $name (${#hits[@]} copies)"
+              printf '  %s\n' "${hits[@]}"
+              problems=1
+              continue
+            fi
+            cp -v "${hits[0]}" "dist/$name"
+          done
+          [ "$problems" -eq 0 ] || { echo "::error::the 8 allowed artifacts are not all present exactly once"; exit 1; }
+
+          # 想定外のファイル。成果物らしい名前・拡張子のものが artifacts に残っていたら落とす。
+          # macOS の .app の中身（Contents/MacOS/win-dev-desktop 等）は配布物ではないので対象外。
+          unexpected=()
+          ignored=()
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            case "$file" in
+              *".app/"*) ignored+=("$file"); continue ;;
+            esac
+            base="$(basename "$file")"
+            is_allowed=0
+            for name in "${allowed[@]}"; do
+              if [ "$base" = "$name" ]; then is_allowed=1; break; fi
+            done
+            [ "$is_allowed" -eq 1 ] && continue
+            case "$base" in
+              win-dev*|*.deb|*.dmg|*.AppImage|*.exe|*.msi|*.rpm|*.tar.gz|*.tar.xz|*.zip)
+                unexpected+=("$file") ;;
+              *)
+                ignored+=("$file") ;;
+            esac
+          done < <(find artifacts -type f | sort)
+
+          if [ "${#unexpected[@]}" -gt 0 ]; then
+            echo "::error::unexpected file(s) in the build artifacts (not in the allowlist):"
+            printf '  %s\n' "${unexpected[@]}"
+            echo "::error::refusing to publish an unreviewed file; fix the sources or the allowlist"
+            exit 1
+          fi
+
+          if [ "${#ignored[@]}" -gt 0 ]; then
+            echo "ignored ${#ignored[@]} file(s) that are not release artifacts:" \
+                 "(screenshots / logs / bundle internals)"
+            printf '  %s\n' "${ignored[@]}" | head -n 40
+          fi
+
+          count="$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          echo "collected: $count file(s) in dist/"
+          if [ "$count" -ne 8 ]; then
+            echo "::error::expected exactly 8 artifacts in dist/, got $count"
+            ls -l dist
+            exit 1
+          fi
+
           cd dist
           sha256sum * | tee SHA256SUMS
           ls -l
+          total="$(find . -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          if [ "$total" -ne 9 ]; then
+            echo "::error::expected 8 artifacts + SHA256SUMS (9 files), got $total"
+            exit 1
+          fi
+          echo "OK: exactly 8 artifacts + SHA256SUMS"
 
       - name: dry run notice
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         run: |
           echo "dry run: Release は作りません（dist/ と SHA256SUMS まで）"
+          echo "--- dist ---"
           ls -l dist
 
       - uses: softprops/action-gh-release@v2
