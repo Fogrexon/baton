@@ -58,6 +58,7 @@ import type {
 } from "@/lib/types"
 
 const DEFAULT_TARGET = "総指揮"
+const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
 
 type Detail =
   | { kind: "question"; card: Question }
@@ -728,7 +729,7 @@ function DetailScreen({
         </span>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4" style={{ maxHeight: 440 }}>
         {detail.kind === "question" && (
           <QuestionBody
             question={detail.card}
@@ -776,7 +777,7 @@ function DetailScreen({
           >
             {submitLabel}
             <span className="ml-1 flex items-center gap-0.5 opacity-80">
-              <Kbd>⌘</Kbd>
+              <Kbd>{IS_MAC ? "⌘" : "Ctrl"}</Kbd>
               <Kbd>↵</Kbd>
             </span>
           </Button>
