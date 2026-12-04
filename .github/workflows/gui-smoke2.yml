@@ -79,9 +79,10 @@ jobs:
           Write-Host "installer exit: $($process.ExitCode)"
 
           $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev-desktop.exe"),
             (Join-Path $env:LOCALAPPDATA "win-dev\win-dev.exe"),
-            (Join-Path $env:LOCALAPPDATA "Programs\win-dev\win-dev.exe"),
-            (Join-Path $env:ProgramFiles "win-dev\win-dev.exe")
+            (Join-Path $env:LOCALAPPDATA "Programs\win-dev\win-dev-desktop.exe"),
+            (Join-Path $env:ProgramFiles "win-dev\win-dev-desktop.exe")
           )
           $exe = $null
           foreach ($path in $candidates) {
@@ -89,8 +90,8 @@ jobs:
             if (Test-Path $path) { $exe = Get-Item $path; break }
           }
           if ($null -eq $exe) {
-            Write-Host "fallback: recursive search under LOCALAPPDATA"
-            $exe = Get-ChildItem -Path $env:LOCALAPPDATA -Filter "win-dev.exe" -Recurse -ErrorAction SilentlyContinue |
+            Write-Host "fallback: recursive search under LOCALAPPDATA\\win-dev"
+            $exe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "win-dev") -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1
           }
           if ($null -eq $exe) {
@@ -150,19 +151,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          sudo add-apt-repository -y universe || true
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb
-          # Ubuntu では WebKitWebDriver のパッケージ名が揺れるので候補を順に試す
-          for pkg in webkit2gtk-driver webkit2gtk-4.1-driver libwebkit2gtk-4.1-0; do
-            echo "try: $pkg"
-            sudo apt-get install -y -qq "$pkg" && break || true
-          done
+          sudo apt-get install -y webkit2gtk-driver || apt-cache policy webkit2gtk-driver || true
           command -v WebKitWebDriver || echo "WebKitWebDriver は入らなかった"
           ls -l pkg
-          deb="$(ls pkg/*.deb | head -n1)"
+          deb="$(realpath "$(ls pkg/*.deb | head -n1)")"
           echo "installing $deb"
           sudo apt-get install -y "$deb"
-          command -v win-dev
+          command -v win-dev-desktop || command -v win-dev || ls -l /usr/bin | grep -i win-dev
           chmod +x pkg/win-dev-linux-x86_64
           pkg/win-dev-linux-x86_64 --version
 
@@ -171,7 +170,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export WIN_DEV_BIN="$(command -v win-dev)"
+          export WIN_DEV_BIN="$(command -v win-dev-desktop || command -v win-dev)"
           export WIN_DEV_CLI="$PWD/pkg/win-dev-linux-x86_64"
           echo "app: $WIN_DEV_BIN"
           echo "cli: $WIN_DEV_CLI"
