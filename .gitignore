@@ -1,0 +1,13 @@
+# build outputs
+/target/
+/app/target/
+/app/dist/
+
+# internal ops files (not part of the public repo)
+/README.md
+/COMMANDS.md
+/router.sh
+/EVIDENCE/
+/INBOX/
+/release/
+/test/

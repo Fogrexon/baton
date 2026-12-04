@@ -1,0 +1,16 @@
+[package]
+name = "win-dev"
+version = "0.0.3"
+edition = "2021"
+description = "win-dev minimal console app (hello level)"
+license = "MIT"
+
+[[bin]]
+name = "win-dev"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
