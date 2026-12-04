@@ -15,6 +15,7 @@ pub mod history;
 pub mod launcher;
 pub mod link;
 pub mod markdown;
+pub mod messages;
 pub mod noise;
 pub mod qr;
 pub mod rpc;

@@ -393,15 +393,20 @@ async fn pair(source: Option<String>, session: &Session, tx: &Sender<Event>) {
         Ok(client) => client,
         Err(error) => {
             let text = format!("{error}");
-            let hint = if text.contains("NOT_PAIRED") {
-                "（コードが違うか、5 分の有効期限が切れています。QR を出し直してください）"
-            } else {
-                ""
-            };
             session.reset().await;
-            let _ = tx.send(Event::Error(format!(
-                "ペアリングに失敗しました: {text}{hint}"
-            )));
+            if crate::messages::is_timeout(&text) {
+                // 期限切れ・使用済みコードだと DS Bot は拒否フレームを返さず黙って切る。
+                let _ = tx.send(Event::Error(crate::messages::describe(&text, true)));
+            } else {
+                let hint = if text.contains("NOT_PAIRED") {
+                    "（コードが違うか、5 分の有効期限が切れています。QR を出し直してください）"
+                } else {
+                    ""
+                };
+                let _ = tx.send(Event::Error(format!(
+                    "ペアリングに失敗しました: {text}{hint}"
+                )));
+            }
             return;
         }
     };

@@ -119,9 +119,19 @@ pub async fn pair(uri: Option<String>, qr_path: Option<std::path::PathBuf>, clip
     trial.host = Some(host.clone());
     trial.paired_at = None;
 
-    let client = BotClient::connect(&trial, Some(&offer.code), Duration::from_secs(30))
-        .await
-        .with_context(|| "pairing failed")?;
+    let client = match BotClient::connect(&trial, Some(&offer.code), Duration::from_secs(30)).await {
+        Ok(client) => client,
+        Err(error) => {
+            // 期限切れ・使用済みコードでは DS Bot が拒否を返さずトンネルを切るため、
+            // 「時間切れ」を分かりやすい案内に置き換える。
+            let text = format!("{error:#}");
+            if crate::messages::is_timeout(&text) {
+                crate::messages::print_pairing_timeout();
+                bail!("pairing failed (no answer from DS Bot)");
+            }
+            return Err(error).with_context(|| "pairing failed");
+        }
+    };
     let state = client
         .state()
         .await

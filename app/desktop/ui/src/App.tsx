@@ -46,6 +46,7 @@ import {
 } from "@/components/ui"
 import { cn } from "@/lib/utils"
 import { normalizeEvent } from "@/lib/events"
+import { describeError } from "@/lib/messages"
 import type {
   CardAction,
   Cards,
@@ -79,6 +80,8 @@ export default function App() {
   const [detail, setDetail] = React.useState<Detail | null>(null)
   const [settings, setSettings] = React.useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [pairing, setPairing] = React.useState(false)
+  const pairingRef = React.useRef(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
@@ -125,13 +128,19 @@ export default function App() {
         case "cards":
           setCards(event.data)
           break
-        case "error":
-          setStatus(event.data)
-          toast.error(event.data)
+        case "error": {
+          const message = describeError(event.data, pairingRef.current ? "pair" : "other")
+          setStatus(message)
+          toast.error(message)
           setBusy(false)
+          pairingRef.current = false
+          setPairing(false)
           break
+        }
         case "done":
           setBusy(false)
+          pairingRef.current = false
+          setPairing(false)
           break
       }
     })
@@ -339,6 +348,15 @@ export default function App() {
               </div>
 
               <div className="relative min-h-0">
+              {pairing && (
+                <div
+                  data-testid="pairing-progress"
+                  className="mx-2 mt-2 flex items-center gap-2.5 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-[13px] text-muted-foreground"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  DS Bot の応答を待っています…
+                </div>
+              )}
               <Command.List className="overflow-y-auto px-2 py-2" style={{ maxHeight: 418 }}>
                 <Command.Empty className="px-3 py-8 text-center text-[14px] text-muted-foreground">
                   該当なし
