@@ -13,7 +13,8 @@
 //   WIN_DEV_BIN=... WIN_DEV_CLI=... TAURI_NATIVE_DRIVER=... node e2e/gui-smoke2.mjs
 //   GUI_SMOKE_MODE=connect ...  # 接続確認だけ（data-testid が無い版向け）
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -57,6 +58,7 @@ let nativeDriver
 let tauriDriver
 let appProcess
 let legacyProcess
+let windowManager
 let cleaned = false
 
 const paint = (text, color) => {
@@ -220,6 +222,34 @@ async function connectWindows() {
 }
 
 /** Linux: tauri-driver にアプリを起動させて繋ぐ。 */
+/** Linux: 窓マネージャを 1 枚だけ動かす。openbox の Alt+Space は外す（アプリの global shortcut と衝突する）。 */
+async function startWindowManager() {
+  if (process.platform !== 'linux') return
+  const probe = await run('sh', ['-c', 'command -v openbox || true'], { timeoutMs: 10_000 })
+  if (probe.stdout.trim() === '') {
+    show('window manager', 'openbox が無い（窓マネージャ無しで続行）')
+    return
+  }
+  let rc = ''
+  try {
+    rc = readFileSync('/etc/xdg/openbox/rc.xml', 'utf8')
+  } catch {
+    show('window manager', '/etc/xdg/openbox/rc.xml が読めない（既定設定で起動）')
+  }
+  if (rc !== '') {
+    // <keybind key="A-Space"> ... </keybind> を丸ごと落とす。
+    rc = rc.replace(/\s*<keybind key="[Aa]-([Ss]pace|space)">[\s\S]*?<\/keybind>\s*/g, '\n')
+    const path = join(work, 'openbox-rc.xml')
+    writeFileSync(path, rc)
+    windowManager = spawn('openbox', ['--config-file', path], { stdio: 'ignore' })
+    show('window manager', 'openbox 起動（Alt+Space の割り当てを除去）')
+  } else {
+    windowManager = spawn('openbox', [], { stdio: 'ignore' })
+    show('window manager', 'openbox 起動（既定設定）')
+  }
+  await sleep(1200)
+}
+
 async function connectLinux() {
   // Linux の comm は 15 文字で切られる（win-dev-desktop → win-dev-deskt）。
   // 残骸があると single-instance で 2 本目が即終了し、空の窓を見る事故になる。
@@ -227,6 +257,7 @@ async function connectLinux() {
     await run('pkill', ['-x', name], { timeoutMs: 10_000 })
   }
   await sleep(800)
+  await startWindowManager()
   tauriDriver = await startTauriDriver({
     nativeDriver: process.env.TAURI_NATIVE_DRIVER || undefined,
     log: (entry) => console.log(JSON.stringify(entry)),
@@ -250,6 +281,11 @@ async function cleanup() {
   }
   try {
     await tauriDriver?.stop()
+  } catch {
+    /* 同上 */
+  }
+  try {
+    windowManager?.kill('SIGKILL')
   } catch {
     /* 同上 */
   }
@@ -367,6 +403,48 @@ try {
     show('global shortcut', failed ? '登録に失敗（アプリのログ）' : '登録できた（失敗ログなし）')
     assert(after === 'visible', `show_window の後も visibilityState=${String(after)}`)
     return { detail: `before=${String(before)} → after=${String(after)} / hotkey=${failed ? '未登録' : '登録済み'}` }
+  })
+
+  // ── 2b. ホットキー（Linux） ─────────────────────────────────
+  // アプリの global shortcut を実キーで叩く。openbox の Alt+Space は startWindowManager で外してある。
+  await step('2b. ホットキー（Alt+Space で窓が出る / Linux）', async () => {
+    if (process.platform !== 'linux') {
+      return {
+        skip: true,
+        reason: '合成キーでのホットキー確認は Linux ランナーのみ（Windows は合成入力が不安定、macOS は WebDriver 無し）',
+      }
+    }
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const probe = await run('sh', ['-c', 'command -v xdotool || true'], { timeoutMs: 10_000 })
+    if (probe.stdout.trim() === '') return { skip: true, reason: 'xdotool が入っていない' }
+    await invoke('hide_window')
+    const hidden = await waitFor(
+      async () => {
+        const value = await driver.js('return document.visibilityState')
+        return value === 'hidden' ? value : undefined
+      },
+      { timeoutMs: 10_000, intervalMs: 250 },
+    )
+    if (hidden !== 'hidden') {
+      const now = await driver.js('return document.visibilityState')
+      return { skip: true, reason: `hide_window で窓が隠れない（visibilityState=${String(now)}）` }
+    }
+    const pressed = await run('xdotool', ['key', '--clearmodifiers', 'alt+space'], { timeoutMs: 20_000 })
+    assert(pressed.code === 0, `xdotool で Alt+Space を送れない: ${pressed.stderr.trim()}`)
+    const shown = await waitFor(
+      async () => {
+        const value = await driver.js('return document.visibilityState')
+        return value === 'visible' ? value : undefined
+      },
+      { timeoutMs: 15_000, intervalMs: 300 },
+    )
+    await screenshot('hotkey-shown')
+    assert(
+      shown === 'visible',
+      'Alt+Space を押しても窓が visible に戻らない（ホットキー経由の show が届いていない）',
+    )
+    return { detail: 'hide → xdotool で Alt+Space → visible' }
   })
 
   // ── 3. 入力して送信 ─────────────────────────────────────────
