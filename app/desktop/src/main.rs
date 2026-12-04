@@ -5,13 +5,12 @@ use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 use win_dev::cards::Cards;
-use win_dev::config::{self, Config};
+use win_dev::config;
 use win_dev::launcher::{self, Action};
 use win_dev::worker::{self, Event, Request};
 
@@ -247,14 +246,7 @@ pub fn main() {
     let tx = worker.tx.clone();
     let events = worker.rx;
 
-    let mut builder = tauri::Builder::default();
-
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.activation_policy(tauri::ActivationPolicy::Accessory);
-    }
-
-    builder
+    tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main(app);
         }))
@@ -290,6 +282,10 @@ pub fn main() {
             quit_app
         ])
         .setup(move |app| {
+            // macOS: Dock に出さない（常駐ランチャー）。
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             let handle = app.handle().clone();
 
             // トレイ（表示 / 終了）。
