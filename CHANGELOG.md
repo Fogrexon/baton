@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2
+
+- アプリの挙動は変更なし（版だけ上げる）
+- CI: 3 OS 実機（ubuntu-latest / windows-latest / macos-latest）の相互接続 E2E を追加し、
+  Release の前提にした。模擬ホスト（DS Bot 本体 link.js の HostLink）+ ローカル専用リレーで
+  pair → status（Bot 3 体一致）→ send（固定返信）→ 未ペア鍵の NOT_PAIRED 拒否 →
+  QR（pair --qr）→ クリップボード（pair --clipboard）を通す
+- その環境で原理的に試せない段（例: runner でクリップボードに画像を置けない）は、
+  その段だけ skip と理由を残す（黙って緑にしない）
+
 ## 0.2.1
 
 - ペアリングを QR コードから行えるようにした（DS Bot 純正 GUI は phone 用を QR でしか出さない）
