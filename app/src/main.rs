@@ -12,6 +12,7 @@ mod gui;
 mod launcher;
 mod link;
 mod noise;
+mod qr;
 mod rpc;
 mod uri;
 mod util;
@@ -39,8 +40,14 @@ struct Cli {
 enum Command {
     /// ペアリング URI でこの端末をホストに登録する
     Pair {
-        /// dsbot://pair?... の URI
-        uri: String,
+        /// dsbot://pair?... の URI（--qr / --clipboard を使うときは省略）
+        uri: Option<String>,
+        /// QR コード画像のパスから読み取る
+        #[arg(long, value_name = "PATH")]
+        qr: Option<std::path::PathBuf>,
+        /// クリップボードの画像から読み取る
+        #[arg(long)]
+        clipboard: bool,
     },
     /// 接続して Bot 一覧と状態を表示する
     Status,
@@ -69,7 +76,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
-        Some(Command::Pair { uri }) => pair(&uri).await,
+        Some(Command::Pair { uri, qr, clipboard }) => pair(uri, qr, clipboard).await,
         Some(Command::Status) => status().await,
         Some(Command::Send {
             to,
@@ -81,8 +88,27 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn pair(uri: &str) -> Result<()> {
-    let offer = uri::parse_pairing_uri(uri)?;
+async fn pair(
+    uri: Option<String>,
+    qr_path: Option<std::path::PathBuf>,
+    clipboard: bool,
+) -> Result<()> {
+    let resolved = if let Some(path) = qr_path {
+        println!("QR を読み取ります: {}", path.display());
+        qr::uri_from_file(&path)?
+    } else if clipboard {
+        println!("クリップボードの QR を読み取ります");
+        qr::uri_from_clipboard()?
+    } else if let Some(text) = uri {
+        if text.starts_with("dsbot:") {
+            text
+        } else {
+            bail!("ペアリング URI が dsbot://pair?... ではありません: {text}");
+        }
+    } else {
+        bail!("pair には URI、--qr <画像パス>、--clipboard のいずれかを渡してください");
+    };
+    let offer = uri::parse_pairing_uri(&resolved)?;
     let mut stored = config::load()?;
     config::ensure_identity(&mut stored)?;
 

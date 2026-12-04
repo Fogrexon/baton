@@ -112,7 +112,7 @@ async fn refresh(tx: &Sender<Event>) {
 async fn run_action(action: Action, tx: &Sender<Event>) {
     match action {
         Action::Empty => {}
-        Action::Pair { uri } => pair(&uri, tx).await,
+        Action::Pair { uri } => pair(uri, tx).await,
         Action::Status => status(tx).await,
         Action::Send { target, text } => send(target, text, tx).await,
     }
@@ -238,8 +238,24 @@ async fn send(target: Option<String>, text: String, tx: &Sender<Event>) {
     }
 }
 
-async fn pair(uri: &str, tx: &Sender<Event>) {
-    let offer = match uri::parse_pairing_uri(uri) {
+async fn pair(source: Option<String>, tx: &Sender<Event>) {
+    let text = match source {
+        Some(text) if text.starts_with("dsbot:") => text,
+        _ => {
+            let _ = tx.send(Event::Status("クリップボードの QR を読み取っています…".into()));
+            match crate::qr::uri_from_clipboard() {
+                Ok(text) => {
+                    let _ = tx.send(Event::Line(format!("QR から URI を読み取りました（code は伏せます）")));
+                    text
+                }
+                Err(error) => {
+                    let _ = tx.send(Event::Error(format!("QR を読めません: {error}")));
+                    return;
+                }
+            }
+        }
+    };
+    let offer = match uri::parse_pairing_uri(&text) {
         Ok(offer) => offer,
         Err(error) => {
             let _ = tx.send(Event::Error(format!("ペアリング URI が不正です: {error}")));
@@ -271,7 +287,13 @@ async fn pair(uri: &str, tx: &Sender<Event>) {
     let client = match BotClient::connect(&trial, Some(&offer.code), CONNECT_TIMEOUT).await {
         Ok(client) => client,
         Err(error) => {
-            let _ = tx.send(Event::Error(format!("ペアリングに失敗しました: {error}")));
+            let text = format!("{error}");
+            let hint = if text.contains("NOT_PAIRED") {
+                "（コードが違うか、5 分の有効期限が切れています。QR を出し直してください）"
+            } else {
+                ""
+            };
+            let _ = tx.send(Event::Error(format!("ペアリングに失敗しました: {text}{hint}")));
             return;
         }
     };

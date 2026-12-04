@@ -267,7 +267,7 @@ impl eframe::App for LauncherApp {
             let response = ui.add_sized(
                 [ui.available_width(), 42.0],
                 eframe::egui::TextEdit::singleline(&mut self.input)
-                    .hint_text("指示を入力（@Bot名 / status / pair dsbot://…）")
+                    .hint_text("指示を入力（@Bot名 / status / pair で QR ペアリング）")
                     .font(eframe::egui::FontId::proportional(20.0)),
             );
             // 入力欄が唯一の入力先。フォーカスが外れたら（ウィンドウの再アクティブ化など）

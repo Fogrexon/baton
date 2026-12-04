@@ -1,4 +1,4 @@
-# app — win-dev 0.2.0（DS Bot ランチャー）
+# app — win-dev 0.2.1（DS Bot ランチャー）
 
 DS Bot をリレーサーバー経由で操作するクライアント。純正スマホアプリと同じ
 リンクプロトコル（v1, Noise IK）を話し、ペアリングしたホストの任意の Bot に
@@ -25,10 +25,24 @@ win-dev            # GUI（常駐。グローバルホットキーで窓を出�
 | 素の文 | 既定の Bot「総指揮」へ送信 |
 | `@Bot名 文` | その Bot へ送信（`@` の直後に補完候補が出る） |
 | `status` | Bot 一覧と状態を表示 |
-| `pair <dsbot://...>` | ペアリング |
+| `pair <dsbot://...>` | ペアリング（URI を直接指定） |
+| `pair` | **クリップボードの画像から QR を読み取って**ペアリング |
 
 - 送信すると結果リストに `→ Bot: 文` を出し、`chat` をポーリングして返信を表示する。
   返信時に窓が隠れていれば OS 通知を出す（notify-rust）。
+
+### QR によるペアリング（0.2.1）
+
+DS Bot 純正 GUI（設定 → Connect → Phone → Show QR code）は phone 用の情報を **QR でしか出さない**
+（コードの有効期限は 5 分）。win-dev 側で QR を読めるようにしてある。
+
+1. 純正 GUI の QR をスクリーンショットしてクリップボードにコピーする
+2. win-dev の入力欄に `pair` とだけ打って Enter
+3. クリップボードの画像を QR として読み、`dsbot://pair?...` を取り出してそのままペアリングする
+
+- `dsbot://` 以外の文字列が `pair` に続く場合も、クリップボードの QR を読む。
+- 失敗理由（画像なし / QR なし / dsbot URI でない / コード違い・5 分超過）は窓内に出る。
+- **browser 種別の QR は拒否する**（state/send が制限されるため。phone 用の QR を使う）。
 
 ### OS ごとの対応
 
@@ -79,6 +93,7 @@ app/
 │  ├─ main.rs       # 入口（引数なし = GUI、サブコマンド = CLI）
 │  ├─ gui.rs        # Raycast 風ランチャー（eframe/egui, ホットキー, トレイ, 通知）
 │  ├─ launcher.rs   # 入力解釈（素の文 / @Bot / status / pair）とホットキー表記
+│  ├─ qr.rs         # QR 画像（クリップボード / ファイル）→ dsbot://pair URI
 │  ├─ worker.rs     # GUI の裏で動く通信スレッド（送信・返信待ち・status）
 │  ├─ bot.rs        # `bot` RPC（state / send / chat）
 │  ├─ config.rs     # 端末鍵とペアリング情報（0600, dirs）

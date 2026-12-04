@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+- ペアリングを QR コードから行えるようにした（DS Bot 純正 GUI は phone 用を QR でしか出さない）
+  - GUI: 入力欄に `pair` とだけ打つと、クリップボードの画像（arboard）を rqrr でデコードして
+    `dsbot://pair?...` を取り出し、そのままペアリングする
+  - CLI: `win-dev pair --qr <画像パス>` / `win-dev pair --clipboard` を追加
+  - browser 種別の QR は拒否（state/send が制限されるため）。phone 用の QR を使う
+  - 失敗理由（画像なし / QR なし / dsbot URI でない / コード違い・5 分超過）を窓に表示
+- cargo test に QR 画像 → URI 抽出の固定ケースを追加（`tests/data/pair-qr.png` を同梱）
+- 依存追加: arboard, rqrr, image(png/jpeg)
+
 ## 0.2.0
 
 - Raycast 風ランチャー GUI（引数なし起動）を追加。CLI はそのまま

@@ -41,6 +41,14 @@ pub fn parse_pairing_uri(uri: &str) -> Result<PairingOffer> {
     let host_device_id = field("host")?;
     let host_key = field("key")?;
     let code = field("code")?;
+    match params.get("device").map(String::as_str) {
+        None | Some("") => {}
+        Some("browser") => bail!(
+            "browser 種別のペアリング QR は使えません（state/send が制限されます。phone 用の QR を読み取ってください）"
+        ),
+        Some("phone") => {}
+        Some(_) => bail!("the pairing device is invalid"),
+    }
     let name: String = params
         .get("name")
         .map(|value| value.chars().take(MAX_NAME).collect())

@@ -16,8 +16,8 @@ pub enum Action {
     Send { target: Option<String>, text: String },
     /// Bot 一覧と状態を出す。
     Status,
-    /// ペアリング URI を取り込む。
-    Pair { uri: String },
+    /// ペアリング。`uri` が `None` ならクリップボードの QR から読む。
+    Pair { uri: Option<String> },
 }
 
 pub const DEFAULT_BOT: &str = "総指揮";
@@ -30,13 +30,19 @@ pub fn parse_action(input: &str) -> Action {
     if trimmed == "status" {
         return Action::Status;
     }
+    // `pair` 単体、または dsbot:// 以外が続く場合はクリップボードの QR を読む
+    // （DS Bot 純正 GUI は phone 用の情報を QR でしか出さない）。
+    if trimmed == "pair" {
+        return Action::Pair { uri: None };
+    }
     if let Some(rest) = trimmed.strip_prefix("pair ") {
-        let uri = rest.trim();
-        if !uri.is_empty() {
+        let text = rest.trim();
+        if text.starts_with("dsbot:") {
             return Action::Pair {
-                uri: uri.to_string(),
+                uri: Some(text.to_string()),
             };
         }
+        return Action::Pair { uri: None };
     }
     if let Some(rest) = trimmed.strip_prefix('@') {
         let mut parts = rest.splitn(2, char::is_whitespace);
@@ -206,16 +212,15 @@ mod tests {
         assert_eq!(
             parse_action("pair dsbot://pair?v=1&server=wss%3A%2F%2Frelay%2Fv1%2Flink&host=d-x&key=k&code=c"),
             Action::Pair {
-                uri: "dsbot://pair?v=1&server=wss%3A%2F%2Frelay%2Fv1%2Flink&host=d-x&key=k&code=c".into()
+                uri: Some("dsbot://pair?v=1&server=wss%3A%2F%2Frelay%2Fv1%2Flink&host=d-x&key=k&code=c".into())
             }
         );
-        // "pair" だけ、あるいは本文なしの pair は素の文として扱う。
+        // "pair" 単体はクリップボードの QR を読む。
+        assert_eq!(parse_action("pair"), Action::Pair { uri: None });
+        // dsbot:// 以外が続く場合もクリップボードの QR を読む。
         assert_eq!(
-            parse_action("pair"),
-            Action::Send {
-                target: None,
-                text: "pair".into()
-            }
+            parse_action("pair クリップボードから"),
+            Action::Pair { uri: None }
         );
     }
 
