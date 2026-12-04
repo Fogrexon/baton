@@ -356,7 +356,9 @@ async function runTheme(theme) {
       watch_bot: '総指揮', autostart: false, accent: 'blue', theme,
     }),
   )
-  sh('qrencode', ['-o', join(WORK, 'pair.png'), '-s', '8', '-m', '4', '-l', 'M', uri])
+  // ペアリングは host のコードが使い切りなので、QR の前に新しいコードを出す。
+  const pairUri = await startHost()
+  sh('qrencode', ['-o', join(WORK, 'pair.png'), '-s', '8', '-m', '4', '-l', 'M', pairUri])
   const xclip = spawn('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-i', join(WORK, 'pair.png')], {
     env, stdio: 'ignore', detached: true,
   })
@@ -369,7 +371,13 @@ async function runTheme(theme) {
     await setInput(pairDriver.driver, 'pair')
     await sleep(300)
     await pairDriver.driver.click(await pairDriver.driver.waitForElement(row('action', 'send')))
-    await waitText(pairDriver.driver, 'paired')
+    await sleep(1500)
+    const errors = await pairDriver.driver.js('return window.__winDevErrors || []')
+    console.log('[pair-errors]', JSON.stringify(errors).slice(0, 2000))
+    const after = await pairDriver.driver.js('return { text: (document.body||{}).textContent || "", root: (document.querySelector("#root")||{}).innerHTML ? document.querySelector("#root").innerHTML.length : -1 }')
+    console.log('[pair-after]', JSON.stringify(after).slice(0, 600))
+    await waitText(pairDriver.driver, 'paired:')
+    await waitText(pairDriver.driver, 'host:')
     await sleep(1500)
     await capture(pairDriver.driver, `${theme}-11-pair`)
   } finally {

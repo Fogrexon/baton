@@ -18,3 +18,4 @@
 # e2e harness deps
 /e2e/node_modules/
 /e2e/e2e-result.json
+app/desktop/ui/tsconfig.tsbuildinfo

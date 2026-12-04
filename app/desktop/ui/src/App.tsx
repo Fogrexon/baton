@@ -45,6 +45,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui"
 import { cn } from "@/lib/utils"
+import { normalizeEvent } from "@/lib/events"
 import type {
   CardAction,
   Cards,
@@ -99,7 +100,8 @@ export default function App() {
     invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
     invoke("refresh").catch(() => undefined)
     const unlisten = listen<WorkerEvent>("worker-event", (payload) => {
-      const event = payload.payload
+      const event = normalizeEvent(payload.payload)
+      if (event === null) return
       switch (event.kind) {
         case "status":
           setStatus(event.data)
