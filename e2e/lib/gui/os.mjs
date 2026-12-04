@@ -1,4 +1,7 @@
-// GUI を OS の外側から操作するアダプタ。
+// GUI を OS の外側から操作するアダプタ（macOS 用）。
+//
+// gui-smoke2 は Windows / Linux を WebDriver で操作するので、ここに残すのは
+// WebDriver が使えない macOS の osascript 経路と、GUI プロセスの起動だけ。
 //
 // 返り値の約束:
 //   {ok: true, ...}   その操作ができた
@@ -7,12 +10,9 @@
 // 「操作できたのに期待した結果にならない」は skip ではなく fail（run 側で判定する）。
 
 import { spawn } from 'node:child_process'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import { run } from '../proc.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url))
 const WIN_KILLER = 'win-dev'
 const APPLESCRIPT = 'osascript'
 
@@ -23,10 +23,6 @@ function lines(text) {
     .filter((line) => line !== '')
 }
 
-async function powershell(action, extra = []) {
-  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'win-ui.ps1'), '-Action', action, ...extra], { timeoutMs: 60_000 })
-}
-
 async function osascript(script, { timeoutMs = 60_000 } = {}) {
   return run(APPLESCRIPT, ['-e', script], { timeoutMs })
 }
@@ -34,77 +30,6 @@ async function osascript(script, { timeoutMs = 60_000 } = {}) {
 function failure(reason) {
   return { ok: false, reason }
 }
-
-// ───────────────────────────── Windows ─────────────────────────────
-
-const windows = {
-  name: 'windows',
-
-  async screenSize() {
-    const result = await powershell('screenSize')
-    const value = lines(result.stdout)[0] ?? ''
-    const [width, height] = value.split(/\s+/).map(Number)
-    if (result.code !== 0 || !Number.isFinite(width) || !Number.isFinite(height)) {
-      return failure(`画面サイズを取れない: ${result.stderr.trim()}`)
-    }
-    return { ok: true, width, height }
-  },
-
-  async window() {
-    const result = await powershell('window')
-    const value = lines(result.stdout)[0] ?? 'none'
-    if (value === 'none') return { ok: true, visible: false, rect: undefined }
-    const [left, top, width, height, visible] = value.split(/\s+/).map(Number)
-    return { ok: true, visible: visible === 1, rect: { left, top, width, height } }
-  },
-
-  async focus() {
-    const result = await powershell('focus')
-    return result.code === 0 ? { ok: true } : failure(`フォーカスできない: ${result.stderr.trim()}`)
-  },
-
-  async hotkey() {
-    const result = await powershell('hotkey')
-    return result.code === 0 ? { ok: true } : failure(`Alt+Space を送れない: ${result.stderr.trim()}`)
-  },
-
-  async typeText(text) {
-    const result = await powershell('type', ['-Text', text])
-    return result.code === 0 ? { ok: true } : failure(`文字を送れない: ${result.stderr.trim()}`)
-  },
-
-  async key(name) {
-    const result = await powershell('key', ['-Key', name])
-    return result.code === 0 ? { ok: true } : failure(`${name} を送れない: ${result.stderr.trim()}`)
-  },
-
-  async click(x, y) {
-    const result = await powershell('click', ['-X', String(Math.round(x)), '-Y', String(Math.round(y))])
-    return result.code === 0 ? { ok: true } : failure(`クリックできない: ${result.stderr.trim()}`)
-  },
-
-  async foreground() {
-    const result = await powershell('foreground')
-    const name = lines(result.stdout)[0]
-    return result.code === 0 && typeof name === 'string' ? name : undefined
-  },
-
-  async screenshot(path) {
-    const result = await powershell('shot', ['-Path', path])
-    return result.code === 0 ? { ok: true } : failure(`スクショを撮れない: ${result.stderr.trim()}`)
-  },
-
-  async alive() {
-    const result = await powershell('alive')
-    return lines(result.stdout)[0] === 'yes'
-  },
-
-  async kill() {
-    await powershell('kill')
-  },
-}
-
-// ───────────────────────────── macOS ─────────────────────────────
 
 const macos = {
   name: 'macos',
@@ -261,19 +186,10 @@ const linux = {
 }
 
 export function platformGui() {
-  switch (process.platform) {
-    case 'win32':
-      return windows
-    case 'darwin':
-      return macos
-    case 'linux':
-      return linux
-    default:
-      return undefined
-  }
+  return process.platform === 'darwin' ? macos : undefined
 }
 
-/** GUI を引数なしで起動する（detached）。 */
+/** GUI を起動する（detached）。 */
 export function launchGui(binPath, { configDir, env = {}, args = [] }) {
   const child = spawn(binPath, args, {
     env: { ...process.env, WIN_DEV_CONFIG_DIR: configDir, ...env },
