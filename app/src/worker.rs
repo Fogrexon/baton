@@ -1,15 +1,21 @@
 //! GUI の裏で通信するワーカースレッド。
 //!
-//! GUI スレッドは描画だけを行い、接続・送信・返信待ちはここで 1 件ずつ処理する。
+//! GUI スレッドは描画だけを行い、接続・送信・返信待ち・カード回答・常駐監視はここで行う。
 //! 進捗は `Event` で GUI に流す。
+//!
+//! リレーは同じ端末 ID で 2 本目が来ると 1 本目を切る（`replaced`）。
+//! そのため接続は 1 本を共有し（`Session`）、監視と操作が同じトンネルを使う。
 
 use crate::bot::{self, BotClient, BotSummary};
+use crate::cards::Cards;
 use crate::config;
 use crate::launcher::{Action, DEFAULT_BOT};
 use crate::uri;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Mutex;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -18,20 +24,40 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 pub enum Request {
     /// 入力 1 行の実行。
     Action(Action),
-    /// Bot 一覧だけ取り直す（補完候補用）。
+    /// Bot 一覧と回答待ちカードを取り直す。
     Refresh,
+    /// ask_user の回答。
+    AnswerQuestion {
+        session_id: String,
+        question_id: String,
+        selected: Vec<String>,
+        custom: String,
+    },
+    /// show_view の回答。
+    AnswerView {
+        session_id: String,
+        view_id: String,
+        action: String,
+        values: Value,
+    },
 }
 
 #[derive(Debug)]
 pub enum Event {
     /// 画面下の状態行。
     Status(String),
+    /// 常駐監視の状態（画面下に小さく出す）。
+    WatchStatus(String),
     /// 補完候補（Bot 名）。
     Bots(Vec<String>),
     /// 結果リストに 1 行足す。
     Line(String),
     /// 返信が来た。
     Reply { bot: String, text: String },
+    /// 監視中に見つけた Bot の新着（自分が送っていない発言）。
+    Incoming { bot: String, text: String },
+    /// 回答待ちカードの一覧（毎回まるごと置き換える）。
+    Cards(Cards),
     /// エラー。
     Error(String),
     /// 一連の処理が終わった。
@@ -43,6 +69,72 @@ pub struct Worker {
     pub rx: Receiver<Event>,
 }
 
+/// ホストへの 1 本の接続を使い回す。切れたら次の `get` で張り直す。
+pub struct Session {
+    client: Mutex<Option<Arc<BotClient>>>,
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self {
+            client: Mutex::new(None),
+        }
+    }
+
+    pub async fn get(&self, tx: &Sender<Event>, quiet: bool) -> Option<Arc<BotClient>> {
+        let mut guard = self.client.lock().await;
+        if let Some(client) = guard.as_ref() {
+            return Some(client.clone());
+        }
+        let config = match config::load() {
+            Ok(config) => config,
+            Err(error) => {
+                if !quiet {
+                    let _ = tx.send(Event::Error(format!("設定を読めません: {error}")));
+                }
+                return None;
+            }
+        };
+        if config.host.is_none() {
+            if !quiet {
+                let _ = tx.send(Event::Error(
+                    "未ペアリングです。`pair` で QR を読むか `pair <dsbot://...>` を実行してください"
+                        .into(),
+                ));
+            }
+            return None;
+        }
+        if !quiet {
+            let _ = tx.send(Event::Status("接続しています…".into()));
+        }
+        match BotClient::connect(&config, None, CONNECT_TIMEOUT).await {
+            Ok(client) => {
+                let client = Arc::new(client);
+                *guard = Some(client.clone());
+                Some(client)
+            }
+            Err(error) => {
+                if !quiet {
+                    let _ = tx.send(Event::Error(format!("接続に失敗しました: {error}")));
+                }
+                None
+            }
+        }
+    }
+
+    /// 接続を捨てる（次の `get` で張り直す）。
+    pub async fn reset(&self) {
+        let mut guard = self.client.lock().await;
+        *guard = None;
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// ワーカースレッドを起動する。GUI 終了時にチャネルが切れるとスレッドも終わる。
 pub fn spawn() -> Worker {
     let (req_tx, req_rx) = channel::<Request>();
@@ -51,26 +143,33 @@ pub fn spawn() -> Worker {
     std::thread::Builder::new()
         .name("win-dev-worker".into())
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread()
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
             {
                 Ok(runtime) => runtime,
                 Err(error) => {
-                    let _ = evt_tx.send(Event::Error(format!("cannot start the network thread: {error}")));
+                    let _ = evt_tx.send(Event::Error(format!(
+                        "cannot start the network thread: {error}"
+                    )));
                     return;
                 }
             };
+            let session = Arc::new(Session::new());
+            runtime.spawn(crate::watcher::watch_loop(
+                Arc::clone(&session),
+                evt_tx.clone(),
+            ));
             while let Ok(request) = req_rx.recv() {
                 let tx = evt_tx.clone();
-                runtime.block_on(async move {
-                    match request {
-                        Request::Action(action) => run_action(action, &tx).await,
-                        Request::Refresh => refresh(&tx).await,
-                    }
+                let session = Arc::clone(&session);
+                runtime.spawn(async move {
+                    handle(request, &session, &tx).await;
                     let _ = tx.send(Event::Done);
                 });
             }
+            runtime.shutdown_timeout(Duration::from_secs(2));
         })
         .expect("spawn the worker thread");
 
@@ -80,76 +179,63 @@ pub fn spawn() -> Worker {
     }
 }
 
-async fn refresh(tx: &Sender<Event>) {
-    let stored = match config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            let _ = tx.send(Event::Status(format!("設定を読めません: {error}")));
-            return;
-        }
-    };
-    if stored.host.is_none() {
-        let _ = tx.send(Event::Status("未ペアリング（pair <dsbot://...>）".into()));
-        return;
-    }
-    match BotClient::connect(&stored, None, CONNECT_TIMEOUT).await {
-        Ok(client) => match client.state().await {
-            Ok(state) => {
-                let bots = BotClient::bots(&state);
-                let _ = tx.send(Event::Bots(bots.iter().map(|bot| bot.name.clone()).collect()));
-                let _ = tx.send(Event::Status(format!("接続 OK（{} Bot）", bots.len())));
-            }
-            Err(error) => {
-                let _ = tx.send(Event::Status(format!("state 取得失敗: {error}")));
-            }
+async fn handle(request: Request, session: &Session, tx: &Sender<Event>) {
+    match request {
+        Request::Action(action) => match action {
+            Action::Empty => {}
+            Action::Pair { uri } => pair(uri, session, tx).await,
+            Action::Status => status(session, tx).await,
+            Action::Send { target, text } => send(target, text, session, tx).await,
         },
-        Err(error) => {
-            let _ = tx.send(Event::Status(format!("未接続: {error}")));
-        }
+        Request::Refresh => refresh(session, tx).await,
+        Request::AnswerQuestion {
+            session_id,
+            question_id,
+            selected,
+            custom,
+        } => answer_question(session, session_id, question_id, selected, custom, tx).await,
+        Request::AnswerView {
+            session_id,
+            view_id,
+            action,
+            values,
+        } => answer_view(session, session_id, view_id, action, values, tx).await,
     }
 }
 
-async fn run_action(action: Action, tx: &Sender<Event>) {
-    match action {
-        Action::Empty => {}
-        Action::Pair { uri } => pair(uri, tx).await,
-        Action::Status => status(tx).await,
-        Action::Send { target, text } => send(target, text, tx).await,
-    }
-}
-
-async fn connect(tx: &Sender<Event>, pairing_code: Option<&str>) -> Option<(config::Config, BotClient)> {
-    let stored = match config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            let _ = tx.send(Event::Error(format!("設定を読めません: {error}")));
-            return None;
-        }
-    };
-    if stored.host.is_none() && pairing_code.is_none() {
-        let _ = tx.send(Event::Error(
-            "未ペアリングです。`pair <dsbot://...>` を実行してください".into(),
-        ));
-        return None;
-    }
-    let _ = tx.send(Event::Status("接続しています…".into()));
-    match BotClient::connect(&stored, pairing_code, CONNECT_TIMEOUT).await {
-        Ok(client) => Some((stored, client)),
-        Err(error) => {
-            let _ = tx.send(Event::Error(format!("接続に失敗しました: {error}")));
-            None
-        }
-    }
-}
-
-async fn status(tx: &Sender<Event>) {
-    let Some((stored, client)) = connect(tx, None).await else {
+async fn refresh(session: &Session, tx: &Sender<Event>) {
+    let Some(client) = session.get(tx, false).await else {
         return;
     };
     match client.state().await {
         Ok(state) => {
             let bots = BotClient::bots(&state);
-            let host = stored.host.as_ref().map(|host| host.device_id.as_str()).unwrap_or("-");
+            let _ = tx.send(Event::Bots(
+                bots.iter().map(|bot| bot.name.clone()).collect(),
+            ));
+            let _ = tx.send(Event::Cards(crate::cards::parse(&state)));
+            let _ = tx.send(Event::Status(format!("接続 OK（{} Bot）", bots.len())));
+        }
+        Err(error) => {
+            session.reset().await;
+            let _ = tx.send(Event::Status(format!("state 取得失敗: {error}")));
+        }
+    }
+}
+
+async fn status(session: &Session, tx: &Sender<Event>) {
+    let Some(client) = session.get(tx, false).await else {
+        return;
+    };
+    let stored = config::load().unwrap_or_default();
+    match client.state().await {
+        Ok(state) => {
+            let bots = BotClient::bots(&state);
+            let host = stored
+                .host
+                .as_ref()
+                .map(|host| host.device_id.as_str())
+                .unwrap_or("-");
             let revision = state
                 .get("revision")
                 .and_then(Value::as_u64)
@@ -172,26 +258,31 @@ async fn status(tx: &Sender<Event>) {
                         .unwrap_or_default()
                 )));
             }
-            let _ = tx.send(Event::Bots(bots.iter().map(|bot| bot.name.clone()).collect()));
+            let _ = tx.send(Event::Bots(
+                bots.iter().map(|bot| bot.name.clone()).collect(),
+            ));
+            let _ = tx.send(Event::Cards(crate::cards::parse(&state)));
             let _ = tx.send(Event::Status(format!("接続 OK（{} Bot）", bots.len())));
         }
         Err(error) => {
+            session.reset().await;
             let _ = tx.send(Event::Error(format!("state を取れません: {error}")));
         }
     }
 }
 
-async fn send(target: Option<String>, text: String, tx: &Sender<Event>) {
+async fn send(target: Option<String>, text: String, session: &Session, tx: &Sender<Event>) {
     if text.trim().is_empty() {
         let _ = tx.send(Event::Error("指示文がありません".into()));
         return;
     }
-    let Some((_stored, client)) = connect(tx, None).await else {
+    let Some(client) = session.get(tx, false).await else {
         return;
     };
     let state = match client.state().await {
         Ok(state) => state,
         Err(error) => {
+            session.reset().await;
             let _ = tx.send(Event::Error(format!("state を取れません: {error}")));
             return;
         }
@@ -221,10 +312,14 @@ async fn send(target: Option<String>, text: String, tx: &Sender<Event>) {
     let _ = tx.send(Event::Line(format!("→ {}: {}", bot.name, text)));
     let _ = tx.send(Event::Status(format!("送信中 → {}", bot.name)));
     if let Err(error) = client.send(&bot.session_id, &text).await {
+        session.reset().await;
         let _ = tx.send(Event::Error(format!("送信に失敗しました: {error}")));
         return;
     }
-    let _ = tx.send(Event::Status(format!("{} の返信を待っています…", bot.name)));
+    let _ = tx.send(Event::Status(format!(
+        "{} の返信を待っています…",
+        bot.name
+    )));
     match bot::wait_for_reply(&client, &bot, baseline, REPLY_TIMEOUT).await {
         Ok(reply) => {
             let _ = tx.send(Event::Reply {
@@ -238,14 +333,18 @@ async fn send(target: Option<String>, text: String, tx: &Sender<Event>) {
     }
 }
 
-async fn pair(source: Option<String>, tx: &Sender<Event>) {
+async fn pair(source: Option<String>, session: &Session, tx: &Sender<Event>) {
     let text = match source {
         Some(text) if text.starts_with("dsbot:") => text,
         _ => {
-            let _ = tx.send(Event::Status("クリップボードの QR を読み取っています…".into()));
+            let _ = tx.send(Event::Status(
+                "クリップボードの QR を読み取っています…".into(),
+            ));
             match crate::qr::uri_from_clipboard() {
                 Ok(text) => {
-                    let _ = tx.send(Event::Line(format!("QR から URI を読み取りました（code は伏せます）")));
+                    let _ = tx.send(Event::Line(
+                        "QR から URI を読み取りました（code は伏せます）".to_string(),
+                    ));
                     text
                 }
                 Err(error) => {
@@ -258,7 +357,9 @@ async fn pair(source: Option<String>, tx: &Sender<Event>) {
     let offer = match uri::parse_pairing_uri(&text) {
         Ok(offer) => offer,
         Err(error) => {
-            let _ = tx.send(Event::Error(format!("ペアリング URI が不正です: {error}")));
+            let _ = tx.send(Event::Error(format!(
+                "ペアリング URI が不正です: {error}"
+            )));
             return;
         }
     };
@@ -283,8 +384,11 @@ async fn pair(source: Option<String>, tx: &Sender<Event>) {
     trial.host = Some(host.clone());
     trial.paired_at = None;
 
+    // 既存のトンネルは同じ端末 ID なので、ペアリング中は譲る。
+    session.reset().await;
     let _ = tx.send(Event::Status("ペアリングしています…".into()));
-    let client = match BotClient::connect(&trial, Some(&offer.code), CONNECT_TIMEOUT).await {
+    let result = BotClient::connect(&trial, Some(&offer.code), CONNECT_TIMEOUT).await;
+    let client = match result {
         Ok(client) => client,
         Err(error) => {
             let text = format!("{error}");
@@ -293,7 +397,10 @@ async fn pair(source: Option<String>, tx: &Sender<Event>) {
             } else {
                 ""
             };
-            let _ = tx.send(Event::Error(format!("ペアリングに失敗しました: {text}{hint}")));
+            session.reset().await;
+            let _ = tx.send(Event::Error(format!(
+                "ペアリングに失敗しました: {text}{hint}"
+            )));
             return;
         }
     };
@@ -306,13 +413,99 @@ async fn pair(source: Option<String>, tx: &Sender<Event>) {
             }
             let _ = tx.send(Event::Line(format!("paired: {}", host.name)));
             let _ = tx.send(Event::Line(format!("host: {}", host.device_id)));
-            let _ = tx.send(Event::Bots(bots.iter().map(|bot| bot.name.clone()).collect()));
-            let _ = tx.send(Event::Status(format!("ペアリング完了（{} Bot）", bots.len())));
+            let _ = tx.send(Event::Bots(
+                bots.iter().map(|bot| bot.name.clone()).collect(),
+            ));
+            let _ = tx.send(Event::Cards(crate::cards::parse(&state)));
+            let _ = tx.send(Event::Status(format!(
+                "ペアリング完了（{} Bot）",
+                bots.len()
+            )));
         }
         Err(error) => {
             let _ = tx.send(Event::Error(format!(
                 "ハンドシェイク後に state が取れません: {error}"
             )));
+        }
+    }
+    // 新しいホスト設定で張り直す。
+    session.reset().await;
+}
+
+async fn answer_question(
+    session: &Session,
+    session_id: String,
+    question_id: String,
+    selected: Vec<String>,
+    custom: String,
+    tx: &Sender<Event>,
+) {
+    let Some(client) = session.get(tx, false).await else {
+        return;
+    };
+    let answer = crate::cards::question_answer(&selected, &custom);
+    let _ = tx.send(Event::Status("回答を送っています…".into()));
+    match client
+        .bot(
+            "answer-question",
+            json!({
+                "sessionId": session_id,
+                "questionId": question_id,
+                "answer": answer,
+            }),
+        )
+        .await
+    {
+        Ok(_) => {
+            let _ = tx.send(Event::Line("回答を送信しました".to_string()));
+        }
+        Err(error) => {
+            session.reset().await;
+            let _ = tx.send(Event::Error(format!("回答に失敗しました: {error}")));
+        }
+    }
+    refresh_cards(session, tx).await;
+}
+
+async fn answer_view(
+    session: &Session,
+    session_id: String,
+    view_id: String,
+    action: String,
+    values: Value,
+    tx: &Sender<Event>,
+) {
+    let Some(client) = session.get(tx, false).await else {
+        return;
+    };
+    let _ = tx.send(Event::Status("カードに回答しています…".into()));
+    match client
+        .bot(
+            "view-reply",
+            json!({
+                "sessionId": session_id,
+                "viewId": view_id,
+                "action": action,
+                "values": values,
+            }),
+        )
+        .await
+    {
+        Ok(_) => {
+            let _ = tx.send(Event::Line("カードに回答しました".to_string()));
+        }
+        Err(error) => {
+            session.reset().await;
+            let _ = tx.send(Event::Error(format!("回答に失敗しました: {error}")));
+        }
+    }
+    refresh_cards(session, tx).await;
+}
+
+async fn refresh_cards(session: &Session, tx: &Sender<Event>) {
+    if let Some(client) = session.get(tx, true).await {
+        if let Ok(state) = client.state().await {
+            let _ = tx.send(Event::Cards(crate::cards::parse(&state)));
         }
     }
 }

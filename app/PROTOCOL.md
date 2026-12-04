@@ -136,8 +136,41 @@ win-dev send [--to 総指揮] [--no-wait] [--timeout 300] <text>...
 
 終了コード: 0 成功 / 1 エラー（接続・RPC 含む） / 3 返信待ちのタイムアウト。
 
-## 8. 未実装（第 2 段以降）
+## 8. 質問カードと show_view（0.3.0）
 
-- イベント購読（`live` の push）と GUI（Raycast 風ランチャー）
+ホスト側の形（channel.js / tools.js）:
+
+- `state.questions` = `{ sessionId: { id, question, detail?, options:[{label,description?}],
+  multiSelect, allowCustom?, askedAt } }`
+- `state.views` = `{ sessionId: { id, title, view, askedAt } }`
+- 回答は `bot` RPC の endpoint で送る:
+  - `answer-question` `{sessionId, questionId, answer:{selected:[label], custom?}}`
+  - `view-reply` `{sessionId, viewId, action:<component id>, values:{selected:[...]} | {confirmed:bool} | {fields:{...}}}`
+
+**phone 種別でも取れる理由**: `phone.js` の `remoteState()` が削るのは `userQuestions` と
+`sessionQueues` で、view() が返す `questions` / `views` は削られない。したがって端末種別が phone の
+win-dev でも `state` からそのまま読める（browser 種別でも同様だが、browser は
+`state`/`send` に別の制限がかかるため phone を使う）。
+
+表示の対応:
+
+| ノード | ランチャーでの扱い |
+|---|---|
+| `options` | 選択肢ごとにボタン。`selected:[label]` を送る（multi でも 1 つずつ） |
+| `confirm` | 肯定/否定の 2 ボタン。`confirmed:true/false` |
+| `submit` | 1 ボタン。`values:{}` |
+| `form` | 未対応として表示（PC の DS Bot で回答） |
+| `text` / `callout` / `metric` / `progress` / `table` / `chart` / `sources` / `html` | 読み取り専用の注記として表示 |
+| `slider` / `number` / `choice` / `toggle` | 送信しない（ホスト側の既定値で確定する） |
+
+## 9. 常駐監視（0.3.0）
+
+リレーは**同じ端末 ID の 2 本目の接続で 1 本目を切る**（`replaced`）。そのため
+win-dev は接続を 1 本だけ持ち、監視と操作（send / status / 回答）が同じトンネルを使う。
+監視は 10 秒ごとに `state` と `chat`（既定は 総指揮）を読み、差分だけを通知する。
+
+## 10. 未実装（今後）
+
+- イベント購読（`live` の push）。今は state / chat のポーリング
 - 画像・ファイル送信（`image` / `file` endpoint と staging）
-- 再接続の常駐化（v0.1 は 1 コマンド 1 接続）
+- `show_view` の form / inputs の編集（今はホストの既定値で確定）

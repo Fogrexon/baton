@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+- ランチャーを日常使いの水準へ:
+  - 回答待ちカード（`ask_user` の選択カードと `show_view` の確認/選択/送信）を窓に一覧表示し、
+    ボタンで回答（`answer-question` / `view-reply`）
+  - 常駐監視による着信通知: 指定 Bot（既定 総指揮）の新着を `state`/`chat` のポーリングで検知し、
+    窓が隠れていれば OS 通知（notify-rust）
+  - ↑/↓ の入力履歴（最大 200 件、`history.json` に 0600）
+  - 返信の Markdown 表示（見出し・箇条書き・番号付き・コード・引用・`code`・**強調**・リンク）
+  - OS ログイン時の自動起動（GUI のチェックボックス / `win-dev autostart on|off|status`）
+- 接続は 1 本を共有（リレーは同じ端末 ID の 2 本目で 1 本目を切るため）
+- 電話種別で質問カードを取る経路を確認: `state.questions` / `state.views` は
+  `remoteState` が削る `userQuestions` とは別物で、phone でも取得できる
+- 依存追加: auto-launch
+
 ## 0.2.2
 
 - アプリの挙動は変更なし（版だけ上げる）

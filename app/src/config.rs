@@ -37,6 +37,12 @@ pub struct Config {
     /// GUI のグローバルホットキー（例 "Alt+Space"）。未設定なら既定値。
     #[serde(default)]
     pub hotkey: Option<String>,
+    /// 着信通知を見る Bot 名（未設定なら既定の Bot）。
+    #[serde(default)]
+    pub watch_bot: Option<String>,
+    /// OS ログイン時の自動起動。
+    #[serde(default)]
+    pub autostart: Option<bool>,
 }
 
 impl Default for Config {
@@ -47,6 +53,8 @@ impl Default for Config {
             host: None,
             paired_at: None,
             hotkey: None,
+            watch_bot: None,
+            autostart: None,
         }
     }
 }

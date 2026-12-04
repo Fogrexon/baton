@@ -1,22 +1,29 @@
 //! Raycast 風ランチャー GUI（eframe/egui）。
 //!
 //! 常駐し、グローバルホットキー（既定 Alt+Space）で画面中央に入力窓を出す。
-//! Esc で隠す。Windows/macOS ではトレイアイコン、返信が来たときに窓が隠れていれば OS 通知。
+//! Esc で隠す。Windows/macOS ではトレイアイコン、返信や新着があれば OS 通知。
 //! Linux はトレイ無し（X11 のホットキーと CLI で操作する。README に明記）。
 
+use crate::cards::{Cards, QuestionCard, ViewCard};
+use crate::history::History;
 use crate::launcher::{self, Action};
+use crate::markdown;
 use crate::worker::{self, Event, Request};
+use eframe::egui::{self, Color32, RichText};
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_HOTKEY: &str = "Alt+Space";
-const WINDOW_SIZE: [f32; 2] = [720.0, 480.0];
+const WINDOW_SIZE: [f32; 2] = [780.0, 640.0];
+const MAX_ENTRIES: usize = 200;
+const RECENT_SECS: u64 = 90;
 
 pub fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_SIZE)
-            .with_min_inner_size([520.0, 320.0])
+            .with_min_inner_size([560.0, 420.0])
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top()
@@ -29,23 +36,37 @@ pub fn run() -> anyhow::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(LauncherApp::new(cc)))),
     )
-    .map_err(|error| anyhow::anyhow!("GUI を開けません（DISPLAY が無い環境では CLI を使ってください）: {error}"))
+    .map_err(|error| {
+        anyhow::anyhow!("GUI を開けません（DISPLAY が無い環境では CLI を使ってください）: {error}")
+    })
+}
+
+enum Entry {
+    Note(String),
+    Bot { name: String, text: String },
+    Error(String),
 }
 
 struct LauncherApp {
     input: String,
-    lines: Vec<String>,
+    entries: Vec<Entry>,
     status: String,
+    watch_status: String,
     busy: bool,
     focus_input: bool,
     hidden: bool,
     bots: Vec<String>,
+    cards: Cards,
+    custom_inputs: HashMap<String, String>,
+    history: History,
+    autostart: bool,
     worker_tx: Sender<Request>,
     worker_rx: Receiver<Event>,
     hotkey: Option<Hotkey>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray: Option<tray::Tray>,
     centered: bool,
+    recent: Vec<(String, Instant)>,
 }
 
 struct Hotkey {
@@ -58,63 +79,75 @@ impl LauncherApp {
         install_fonts(&cc.egui_ctx);
         let mut style = (*cc.egui_ctx.style()).clone();
         style.text_styles.insert(
-            eframe::egui::TextStyle::Body,
-            eframe::egui::FontId::proportional(18.0),
+            egui::TextStyle::Body,
+            egui::FontId::proportional(18.0),
         );
-        style.text_styles.insert(
-            eframe::egui::TextStyle::Heading,
-            eframe::egui::FontId::proportional(22.0),
-        );
-        style.text_styles.insert(
-            eframe::egui::TextStyle::Small,
-            eframe::egui::FontId::proportional(13.0),
-        );
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(22.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(13.0));
         cc.egui_ctx.set_style(style);
-        cc.egui_ctx.set_visuals(eframe::egui::Visuals::dark());
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
         let worker = worker::spawn();
         let (hotkey, hotkey_error) = install_hotkey();
         let visible_on_start = std::env::var("WIN_DEV_GUI_VISIBLE")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
-        // ホットキーが使えない環境では、隠したままだと操作できないので最初から出す。
         let show_now = visible_on_start || hotkey.is_none();
+        let autostart = crate::config::load()
+            .ok()
+            .and_then(|config| config.autostart)
+            .unwrap_or(false);
 
-        let mut app = Self {
+        let app = Self {
             input: String::new(),
-            lines: Vec::new(),
+            entries: Vec::new(),
             status: match hotkey_error {
                 Some(error) => format!("ホットキーを登録できません: {error}"),
                 None => "準備中…".to_string(),
             },
+            watch_status: String::new(),
             busy: false,
             focus_input: true,
             hidden: !show_now,
             bots: Vec::new(),
+            cards: Cards::default(),
+            custom_inputs: HashMap::new(),
+            history: History::load(),
+            autostart,
             worker_tx: worker.tx,
             worker_rx: worker.rx,
             hotkey,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             tray: tray::create(),
             centered: false,
+            recent: Vec::new(),
         };
         let _ = app.worker_tx.send(Request::Refresh);
-        if show_now {
-            app.hidden = false;
-        }
         app
     }
 
-    fn show(&mut self, ctx: &eframe::egui::Context) {
-        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+    fn show(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.hidden = false;
         self.focus_input = true;
     }
 
-    fn hide(&mut self, ctx: &eframe::egui::Context) {
-        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(false));
+    fn hide(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.hidden = true;
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
+        self.entries.push(entry);
+        if self.entries.len() > MAX_ENTRIES {
+            let excess = self.entries.len() - MAX_ENTRIES;
+            self.entries.drain(0..excess);
+        }
     }
 
     fn submit(&mut self) {
@@ -122,51 +155,81 @@ impl LauncherApp {
         if matches!(action, Action::Empty) {
             return;
         }
-        self.lines.push(format!("> {}", self.input.trim()));
+        self.history.push(&self.input);
+        self.history.reset_cursor();
+        self.push_entry(Entry::Note(format!("> {}", self.input.trim())));
         self.input.clear();
         self.busy = true;
         let _ = self.worker_tx.send(Request::Action(action));
     }
 
-    fn notify(&self, bot: &str, text: &str) {
+    fn notify(&self, title: &str, text: &str) {
         let body: String = text.chars().take(200).collect();
         let _ = notify_rust::Notification::new()
-            .summary(&format!("{bot} から返信"))
+            .summary(title)
             .body(&body)
             .appname("win-dev")
             .show();
     }
 
-    fn handle_event(&mut self, ctx: &eframe::egui::Context, event: Event) {
+    fn seen_recently(&mut self, text: &str) -> bool {
+        let now = Instant::now();
+        self.recent
+            .retain(|(_, at)| now.duration_since(*at).as_secs() < RECENT_SECS);
+        if self.recent.iter().any(|(value, _)| value == text) {
+            return true;
+        }
+        self.recent.push((text.to_string(), now));
+        false
+    }
+
+    fn handle_event(&mut self, event: Event) {
         match event {
             Event::Status(text) => self.status = text,
+            Event::WatchStatus(text) => self.watch_status = text,
             Event::Bots(names) => self.bots = names,
-            Event::Line(line) => self.lines.push(line),
+            Event::Line(line) => self.push_entry(Entry::Note(line)),
             Event::Reply { bot, text } => {
-                self.lines.push(format!("[{bot}]"));
-                for line in text.lines() {
-                    self.lines.push(line.to_string());
-                }
+                self.push_entry(Entry::Bot {
+                    name: bot.clone(),
+                    text: text.clone(),
+                });
                 self.status = format!("{bot} から返信");
                 if self.hidden {
-                    self.notify(&bot, &text);
+                    self.notify(&format!("{bot} から返信"), &text);
+                }
+                self.seen_recently(&text);
+            }
+            Event::Incoming { bot, text } => {
+                if self.seen_recently(&text) {
+                    return;
+                }
+                self.push_entry(Entry::Bot {
+                    name: bot.clone(),
+                    text: text.clone(),
+                });
+                self.status = format!("{bot} から新着");
+                if self.hidden {
+                    self.notify(&format!("{bot} から新着"), &text);
                 }
             }
+            Event::Cards(cards) => self.cards = cards,
             Event::Error(text) => {
-                self.lines.push(format!("! {text}"));
+                self.push_entry(Entry::Error(text.clone()));
                 self.status = text;
             }
             Event::Done => self.busy = false,
         }
-        let _ = ctx;
     }
 
-    fn poll_hotkey(&mut self, ctx: &eframe::egui::Context) {
+    fn poll_hotkey(&mut self, ctx: &egui::Context) {
         let Some(hotkey_id) = self.hotkey.as_ref().map(|hotkey| hotkey.id) else {
             return;
         };
         while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-            if event.id == hotkey_id && matches!(event.state, global_hotkey::HotKeyState::Pressed) {
+            if event.id == hotkey_id
+                && matches!(event.state, global_hotkey::HotKeyState::Pressed)
+            {
                 if self.hidden {
                     self.show(ctx);
                 } else {
@@ -176,28 +239,23 @@ impl LauncherApp {
         }
     }
 
-    fn center_once(&mut self, ctx: &eframe::egui::Context) {
+    fn center_once(&mut self, ctx: &egui::Context) {
         if self.centered {
             return;
         }
-        let (monitor, ppi) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (viewport.monitor_size, viewport.native_pixels_per_point)
-        });
+        let monitor = ctx.input(|input| input.viewport().monitor_size);
         let Some(monitor) = monitor else {
             return;
         };
-        let scale = ppi.unwrap_or(1.0).max(0.5);
-        let position = eframe::egui::pos2(
+        let position = egui::pos2(
             ((monitor.x - WINDOW_SIZE[0]) / 2.0).max(0.0),
             ((monitor.y - WINDOW_SIZE[1]) / 2.0).max(0.0),
         );
-        let _ = scale;
-        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::OuterPosition(position));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
         self.centered = true;
     }
 
-    fn tray_events(&mut self, ctx: &eframe::egui::Context) {
+    fn tray_events(&mut self, ctx: &egui::Context) {
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         enum TrayAction {
             Show,
@@ -225,60 +283,88 @@ impl LauncherApp {
             match action {
                 TrayAction::Show => self.show(ctx),
                 TrayAction::Quit => {
-                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
         let _ = ctx;
     }
+
+    fn toggle_autostart(&mut self, enabled: bool) {
+        self.autostart = enabled;
+        self.status = match crate::autostart::apply(enabled) {
+            Ok(()) => {
+                if let Ok(mut config) = crate::config::load() {
+                    config.autostart = Some(enabled);
+                    let _ = crate::config::save(&config);
+                }
+                if enabled {
+                    "自動起動を ON にしました".to_string()
+                } else {
+                    "自動起動を OFF にしました".to_string()
+                }
+            }
+            Err(error) => format!("自動起動を変更できません: {error}"),
+        };
+    }
 }
 
 impl eframe::App for LauncherApp {
-    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.center_once(ctx);
         self.poll_hotkey(ctx);
         self.tray_events(ctx);
         while let Ok(event) = self.worker_rx.try_recv() {
-            self.handle_event(ctx, event);
+            self.handle_event(event);
         }
 
-        if ctx.input(|input| input.key_pressed(eframe::egui::Key::Escape)) {
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.hide(ctx);
         }
         if ctx.input(|input| {
-            (input.modifiers.command || input.modifiers.ctrl)
-                && input.key_pressed(eframe::egui::Key::Q)
+            (input.modifiers.command || input.modifiers.ctrl) && input.key_pressed(egui::Key::Q)
         }) {
-            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         let mut submit = false;
-        eframe::egui::CentralPanel::default().show(ctx, |ui| {
+        let mut autostart_change: Option<bool> = None;
+        let mut pending: Vec<Request> = Vec::new();
+        egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("win-dev");
-                ui.with_layout(
-                    eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                    |ui| {
-                        ui.label(eframe::egui::RichText::new(hotkey_label(&self.hotkey)).small());
-                    },
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(hotkey_label(&self.hotkey)).small());
+                });
             });
             ui.add_space(6.0);
+
+            // ↑/↓ の履歴は入力欄が空か履歴編集中のときだけ動かす。
+            if ui.input(|input| input.key_pressed(egui::Key::ArrowUp)) && !self.busy {
+                if let Some(text) = self.history.previous() {
+                    self.input = text;
+                    self.focus_input = true;
+                }
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) && !self.busy {
+                if let Some(text) = self.history.next() {
+                    self.input = text;
+                    self.focus_input = true;
+                }
+            }
+
             let response = ui.add_sized(
                 [ui.available_width(), 42.0],
-                eframe::egui::TextEdit::singleline(&mut self.input)
+                egui::TextEdit::singleline(&mut self.input)
                     .hint_text("指示を入力（@Bot名 / status / pair で QR ペアリング）")
-                    .font(eframe::egui::FontId::proportional(20.0)),
+                    .font(egui::FontId::proportional(20.0)),
             );
-            // 入力欄が唯一の入力先。フォーカスが外れたら（ウィンドウの再アクティブ化など）
-            // 毎フレーム戻して、xdotool やキーボードからの入力が確実に届くようにする。
             let nothing_focused = ui.ctx().memory(|memory| memory.focused().is_none());
             if self.focus_input || nothing_focused {
                 response.request_focus();
                 self.focus_input = false;
             }
-            // Enter は入力欄のフォーカス有無に依存させない（ランチャーなので常に送信でよい）。
-            if ui.input(|input| input.key_pressed(eframe::egui::Key::Enter))
+            if ui.input(|input| input.key_pressed(egui::Key::Enter))
                 && !self.busy
                 && !self.input.trim().is_empty()
             {
@@ -303,50 +389,270 @@ impl eframe::App for LauncherApp {
                 }
             }
 
-            ui.add_space(8.0);
+            self.cards_ui(ui, &mut pending);
+
+            ui.add_space(6.0);
             ui.separator();
-            eframe::egui::ScrollArea::vertical()
+            egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for line in &self.lines {
-                        if line.starts_with('>') {
-                            ui.label(eframe::egui::RichText::new(line).strong());
-                        } else if line.starts_with('!') {
-                            ui.label(
-                                eframe::egui::RichText::new(line)
-                                    .color(eframe::egui::Color32::from_rgb(240, 120, 120)),
-                            );
-                        } else if line.starts_with('[') {
-                            ui.label(
-                                eframe::egui::RichText::new(line)
-                                    .color(eframe::egui::Color32::from_rgb(130, 190, 255)),
-                            );
-                        } else {
-                            ui.label(line);
+                    for entry in &self.entries {
+                        match entry {
+                            Entry::Note(line) => {
+                                ui.label(RichText::new(line).small().weak());
+                            }
+                            Entry::Error(line) => {
+                                ui.label(
+                                    RichText::new(line)
+                                        .color(Color32::from_rgb(240, 120, 120)),
+                                );
+                            }
+                            Entry::Bot { name, text } => {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("[{name}]"))
+                                        .color(Color32::from_rgb(130, 190, 255))
+                                        .strong(),
+                                );
+                                render_markdown(ui, text);
+                                ui.add_space(2.0);
+                            }
                         }
                     }
                 });
+
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(eframe::egui::RichText::new(&self.status).small());
-                ui.with_layout(
-                    eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                    |ui| {
-                        ui.label(
-                            eframe::egui::RichText::new("Esc 隠す / Ctrl+Q 終了").small(),
-                        );
-                    },
-                );
+                ui.label(RichText::new(&self.status).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut autostart = self.autostart;
+                    if ui
+                        .checkbox(&mut autostart, RichText::new("ログイン時に起動").small())
+                        .changed()
+                    {
+                        autostart_change = Some(autostart);
+                    }
+                });
             });
+            if !self.watch_status.is_empty() {
+                ui.label(RichText::new(&self.watch_status).small().weak());
+            }
         });
+
+        if let Some(enabled) = autostart_change {
+            self.toggle_autostart(enabled);
+        }
+        for request in pending {
+            self.busy = true;
+            let _ = self.worker_tx.send(request);
+        }
 
         if submit {
             self.submit();
         }
 
-        // 返信待ちの間もイベントを拾うために回し続ける。
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+impl LauncherApp {
+    /// 回答待ちカード（質問・show_view）の一覧と操作。
+    fn cards_ui(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Request>) {
+        if self.cards.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(format!("回答待ち（{}）", self.cards.len()))
+                .strong()
+                .color(Color32::from_rgb(255, 190, 90)),
+        );
+        // 借用を分けるため、カードは一時的に取り出す。
+        let cards = std::mem::take(&mut self.cards);
+        egui::ScrollArea::vertical()
+            .id_salt("cards")
+            .max_height(210.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for question in &cards.questions {
+                    self.question_ui(ui, question, pending);
+                }
+                for view in &cards.views {
+                    self.view_ui(ui, view, pending);
+                }
+            });
+        self.cards = cards;
+    }
+
+    fn question_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        question: &QuestionCard,
+        pending: &mut Vec<Request>,
+    ) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("{}: {}", question.bot, question.question))
+                    .strong(),
+            );
+            if let Some(detail) = &question.detail {
+                ui.label(RichText::new(detail).small().weak());
+            }
+            ui.horizontal_wrapped(|ui| {
+                for option in &question.options {
+                    let button = ui.button(&option.label);
+                    if let Some(description) = &option.description {
+                        let button = button.on_hover_text(description);
+                        if button.clicked() {
+                            pending.push(Request::AnswerQuestion {
+                                session_id: question.session_id.clone(),
+                                question_id: question.id.clone(),
+                                selected: vec![option.label.clone()],
+                                custom: String::new(),
+                            });
+                        }
+                    } else if button.clicked() {
+                        pending.push(Request::AnswerQuestion {
+                            session_id: question.session_id.clone(),
+                            question_id: question.id.clone(),
+                            selected: vec![option.label.clone()],
+                            custom: String::new(),
+                        });
+                    }
+                }
+            });
+            if question.allow_custom {
+                ui.horizontal(|ui| {
+                    let buffer = self
+                        .custom_inputs
+                        .entry(format!("q:{}", question.id))
+                        .or_default();
+                    ui.add(
+                        egui::TextEdit::singleline(buffer)
+                            .hint_text("自由入力で答える")
+                            .desired_width(280.0),
+                    );
+                    if ui.button("その他で送信").clicked() {
+                        let custom = self
+                            .custom_inputs
+                            .get(&format!("q:{}", question.id))
+                            .cloned()
+                            .unwrap_or_default();
+                        if !custom.trim().is_empty() {
+                            pending.push(Request::AnswerQuestion {
+                                session_id: question.session_id.clone(),
+                                question_id: question.id.clone(),
+                                selected: Vec::new(),
+                                custom,
+                            });
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn view_ui(&mut self, ui: &mut egui::Ui, view: &ViewCard, pending: &mut Vec<Request>) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(format!("{}: {}", view.bot, view.title)).strong());
+            for note in &view.notes {
+                ui.label(RichText::new(note).small());
+            }
+            if view.unsupported {
+                ui.label(
+                    RichText::new("この形式は未対応です")
+                        .small()
+                        .color(Color32::from_rgb(240, 160, 120)),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                for action in &view.actions {
+                    if ui.button(&action.label).clicked() {
+                        pending.push(Request::AnswerView {
+                            session_id: view.session_id.clone(),
+                            view_id: view.id.clone(),
+                            action: action.action.clone(),
+                            values: action.values.clone(),
+                        });
+                    }
+                }
+            });
+        });
+    }
+}
+
+fn render_markdown(ui: &mut egui::Ui, text: &str) {
+    for block in markdown::parse(text) {
+        match block {
+            markdown::Block::Heading { level, text } => {
+                let size = match level {
+                    1 => 20.0,
+                    2 => 18.0,
+                    _ => 16.0,
+                };
+                ui.label(RichText::new(text).size(size).strong());
+            }
+            markdown::Block::Bullet { depth, text } => {
+                ui.horizontal(|ui| {
+                    ui.add_space(depth as f32 * 14.0 + 4.0);
+                    ui.label("•");
+                    render_inline(ui, &text);
+                });
+            }
+            markdown::Block::Numbered { number, text } => {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{number}."));
+                    render_inline(ui, &text);
+                });
+            }
+            markdown::Block::Code { lang, text } => {
+                if !lang.is_empty() {
+                    ui.label(RichText::new(lang).small().weak());
+                }
+                egui::Frame::none()
+                    .fill(Color32::from_rgb(30, 32, 38))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(text).monospace().size(14.0),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                    });
+            }
+            markdown::Block::Quote(text) => {
+                ui.label(RichText::new(text).italics().weak());
+            }
+            markdown::Block::Paragraph(text) => {
+                ui.horizontal_wrapped(|ui| render_inline(ui, &text));
+            }
+        }
+    }
+}
+
+fn render_inline(ui: &mut egui::Ui, text: &str) {
+    for part in markdown::inline(text) {
+        match part {
+            markdown::Inline::Text(value) => {
+                ui.label(value);
+            }
+            markdown::Inline::Code(value) => {
+                ui.code(value);
+            }
+            markdown::Inline::Bold(value) => {
+                ui.label(RichText::new(value).strong());
+            }
+            markdown::Inline::Link { label, url } => {
+                ui.label(
+                    RichText::new(label)
+                        .underline()
+                        .color(Color32::from_rgb(120, 170, 255)),
+                )
+                .on_hover_text(url);
+            }
+        }
     }
 }
 
@@ -404,7 +710,7 @@ fn install_hotkey() -> (Option<Hotkey>, Option<String>) {
     }
 }
 
-fn install_fonts(ctx: &eframe::egui::Context) {
+fn install_fonts(ctx: &egui::Context) {
     const CANDIDATES: &[&str] = &[
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJKjp-Regular.otf",
@@ -418,26 +724,17 @@ fn install_fonts(ctx: &eframe::egui::Context) {
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/Library/Fonts/Arial Unicode.ttf",
     ];
-    let Some(bytes) = CANDIDATES
-        .iter()
-        .find_map(|path| std::fs::read(path).ok())
-    else {
+    let Some(bytes) = CANDIDATES.iter().find_map(|path| std::fs::read(path).ok()) else {
         return;
     };
-    let mut fonts = eframe::egui::FontDefinitions::default();
+    let mut fonts = egui::FontDefinitions::default();
     fonts
         .font_data
-        .insert("jp".to_owned(), eframe::egui::FontData::from_owned(bytes).into());
-    if let Some(family) = fonts
-        .families
-        .get_mut(&eframe::egui::FontFamily::Proportional)
-    {
+        .insert("jp".to_owned(), egui::FontData::from_owned(bytes).into());
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         family.insert(0, "jp".to_owned());
     }
-    if let Some(family) = fonts
-        .families
-        .get_mut(&eframe::egui::FontFamily::Monospace)
-    {
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
         family.push("jp".to_owned());
     }
     ctx.set_fonts(fonts);

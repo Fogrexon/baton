@@ -1,4 +1,4 @@
-# app — win-dev 0.2.1（DS Bot ランチャー）
+# app — win-dev 0.3.0（DS Bot ランチャー）
 
 DS Bot をリレーサーバー経由で操作するクライアント。純正スマホアプリと同じ
 リンクプロトコル（v1, Noise IK）を話し、ペアリングしたホストの任意の Bot に
@@ -30,6 +30,32 @@ win-dev            # GUI（常駐。グローバルホットキーで窓を出�
 
 - 送信すると結果リストに `→ Bot: 文` を出し、`chat` をポーリングして返信を表示する。
   返信時に窓が隠れていれば OS 通知を出す（notify-rust）。
+- 返信は Markdown（見出し・箇条書き・番号付き・コードブロック・引用・`code`・**強調**・リンク）で描く。
+- 入力欄で **↑/↓** を押すと過去の入力（最大 200 件、設定ディレクトリに 0600 で保存）を呼び出す。
+
+### 質問カードへの回答（0.3.0）
+
+Bot が `ask_user` で出した選択カードと `show_view` の確認カードは、窓の「回答待ち」に並ぶ。
+
+- 選択肢はボタンで答える。`allowCustom` の質問は自由入力でも答えられる。
+- `show_view` は confirm / options / submit をボタンにする。フォーム形式は未対応（PC の DS Bot で回答）。
+- 回答は `answer-question` / `view-reply` を 1 往復で送り、`state` を取り直してカードを更新する。
+
+### 着信通知（0.3.0）
+
+常駐中は 1 本の接続を使い回して `state` と `chat` を 10 秒ごとに読み、
+**自分が送っていない Bot の発言**（既定は 総指揮。`config.json` の `watch_bot` で変更）を
+OS 通知する。窓が出ているときは結果リストに追記するだけ。
+
+### 自動起動（0.3.0）
+
+窓の右下のチェックボックス、または CLI で切り替える。
+
+```
+win-dev autostart status|on|off
+```
+
+Linux は `~/.config/autostart/win-dev.desktop`、macOS は LaunchAgent、Windows はスタートアップ登録。
 
 ### QR によるペアリング（0.2.1）
 

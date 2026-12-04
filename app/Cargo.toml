@@ -1,6 +1,6 @@
 [package]
 name = "win-dev"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.80"
 description = "win-dev: DS Bot remote launcher (Raycast-style GUI + CLI, relay link protocol v1)"
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+auto-launch = "0.5"
 arboard = "3"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }

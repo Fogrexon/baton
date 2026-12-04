@@ -3,19 +3,24 @@
 //! DS Bot 純正スマホアプリと同じリンクプロトコル（v1, Noise IK）を話す。
 //! 第 1 段は通信の中身と CLI。Raycast 風ランチャーは第 2 段で GUI にする。
 
+mod autostart;
 mod bot;
+mod cards;
 mod config;
 mod error;
 mod fragment;
 mod frames;
 mod gui;
+mod history;
 mod launcher;
 mod link;
+mod markdown;
 mod noise;
 mod qr;
 mod rpc;
 mod uri;
 mod util;
+mod watcher;
 mod worker;
 
 use anyhow::{bail, Context, Result};
@@ -51,6 +56,12 @@ enum Command {
     },
     /// 接続して Bot 一覧と状態を表示する
     Status,
+    /// OS ログイン時の自動起動（on/off/status）
+    Autostart {
+        /// on / off / status
+        #[arg(default_value = "status")]
+        action: String,
+    },
     /// 指示文を送り、返信を待って表示する
     Send {
         /// 送信先の Bot 名（既定: 総指揮）
@@ -77,6 +88,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Pair { uri, qr, clipboard }) => pair(uri, qr, clipboard).await,
+        Some(Command::Autostart { action }) => autostart_command(&action),
         Some(Command::Status) => status().await,
         Some(Command::Send {
             to,
@@ -148,6 +160,25 @@ async fn pair(
     println!("  bots:   {}", bots.len());
     for bot in &bots {
         println!("    - {}", bot.name);
+    }
+    Ok(())
+}
+
+fn autostart_command(action: &str) -> Result<()> {
+    match action {
+        "on" | "enable" => {
+            autostart::apply(true)?;
+            println!("autostart: on");
+        }
+        "off" | "disable" => {
+            autostart::apply(false)?;
+            println!("autostart: off");
+        }
+        "status" => {
+            let enabled = autostart::is_enabled()?;
+            println!("autostart: {}", if enabled { "on" } else { "off" });
+        }
+        other => anyhow::bail!("autostart には on / off / status のいずれかを渡してください: {other}"),
     }
     Ok(())
 }
