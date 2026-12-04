@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+- 回答カードの残りを実装:
+  - `show_view` の form（fields: id/label/placeholder/value/multiline/readOnly、submitLabel/cancelLabel）を
+    窓内で入力して送信（`{fields:{...}}` / キャンセル `{canceled:true}`）
+  - `show_view` の inputs（slider / number / choice / toggle）を編集でき、送信時に `{inputs:{...}}` として付く
+  - `ask_user` の multiSelect を複数選択で回答（選択したラベルをまとめて送信）。allowCustom の自由記述も併用可
+- 送信形式は本体 client（client.js の WidgetView）と同じ。固定ケースを cargo test に追加
+- 窓を 820x720 に広げ、カード欄を 360px に（フォームがスクロール無しで入るように）
+
+## 0.3.0
 ## 0.3.0
 
 - ランチャーを日常使いの水準へ:

@@ -4,18 +4,18 @@
 //! Esc で隠す。Windows/macOS ではトレイアイコン、返信や新着があれば OS 通知。
 //! Linux はトレイ無し（X11 のホットキーと CLI で操作する。README に明記）。
 
-use crate::cards::{Cards, QuestionCard, ViewCard};
+use crate::cards::{self, Cards, FormSpec, InputSpec, QuestionCard, ViewCard};
 use crate::history::History;
 use crate::launcher::{self, Action};
 use crate::markdown;
 use crate::worker::{self, Event, Request};
 use eframe::egui::{self, Color32, RichText};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const DEFAULT_HOTKEY: &str = "Alt+Space";
-const WINDOW_SIZE: [f32; 2] = [780.0, 640.0];
+const WINDOW_SIZE: [f32; 2] = [820.0, 720.0];
 const MAX_ENTRIES: usize = 200;
 const RECENT_SECS: u64 = 90;
 
@@ -57,7 +57,7 @@ struct LauncherApp {
     hidden: bool,
     bots: Vec<String>,
     cards: Cards,
-    custom_inputs: HashMap<String, String>,
+    edits: HashMap<String, CardEdit>,
     history: History,
     autostart: bool,
     worker_tx: Sender<Request>,
@@ -115,7 +115,7 @@ impl LauncherApp {
             hidden: !show_now,
             bots: Vec::new(),
             cards: Cards::default(),
-            custom_inputs: HashMap::new(),
+            edits: HashMap::new(),
             history: History::load(),
             autostart,
             worker_tx: worker.tx,
@@ -472,47 +472,114 @@ impl LauncherApp {
         let cards = std::mem::take(&mut self.cards);
         egui::ScrollArea::vertical()
             .id_salt("cards")
-            .max_height(210.0)
+            .max_height(360.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for question in &cards.questions {
-                    self.question_ui(ui, question, pending);
+                    let edit = self
+                        .edits
+                        .entry(format!("q:{}", question.id))
+                        .or_insert_with(|| CardEdit::for_question(question));
+                    question_ui(ui, question, edit, pending);
                 }
                 for view in &cards.views {
-                    self.view_ui(ui, view, pending);
+                    let edit = self
+                        .edits
+                        .entry(format!("v:{}", view.id))
+                        .or_insert_with(|| CardEdit::for_view(view));
+                    view_ui(ui, view, edit, pending);
                 }
             });
+        // 消えたカードの編集状態は捨てる。
+        let alive: Vec<String> = cards
+            .questions
+            .iter()
+            .map(|q| format!("q:{}", q.id))
+            .chain(cards.views.iter().map(|v| format!("v:{}", v.id)))
+            .collect();
+        self.edits.retain(|key, _| alive.contains(key));
         self.cards = cards;
     }
+}
 
-    fn question_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        question: &QuestionCard,
-        pending: &mut Vec<Request>,
-    ) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(
-                RichText::new(format!("{}: {}", question.bot, question.question))
-                    .strong(),
-            );
-            if let Some(detail) = &question.detail {
-                ui.label(RichText::new(detail).small().weak());
-            }
-            ui.horizontal_wrapped(|ui| {
-                for option in &question.options {
-                    let button = ui.button(&option.label);
+/// カード 1 枚分の編集状態（入力値・フォーム・選択）。カード id ごとに保持する。
+#[derive(Default)]
+struct CardEdit {
+    inputs: cards::InputValues,
+    fields: BTreeMap<String, String>,
+    selected: Vec<String>,
+    custom: String,
+}
+
+impl CardEdit {
+    fn for_question(_question: &QuestionCard) -> Self {
+        Self::default()
+    }
+
+    fn for_view(view: &ViewCard) -> Self {
+        let inputs = view
+            .inputs
+            .iter()
+            .map(|input| (input.id().to_string(), input.default_value()))
+            .collect();
+        let fields = view
+            .form
+            .as_ref()
+            .map(|form| {
+                form.fields
+                    .iter()
+                    .map(|field| (field.id.clone(), field.value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            inputs,
+            fields,
+            selected: Vec::new(),
+            custom: String::new(),
+        }
+    }
+}
+
+fn question_ui(
+    ui: &mut egui::Ui,
+    question: &QuestionCard,
+    edit: &mut CardEdit,
+    pending: &mut Vec<Request>,
+) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.label(RichText::new(format!("{}: {}", question.bot, question.question)).strong());
+        if let Some(detail) = &question.detail {
+            ui.label(RichText::new(detail).small().weak());
+        }
+        ui.horizontal_wrapped(|ui| {
+            for option in &question.options {
+                if question.multi_select {
+                    let selected = edit.selected.iter().any(|label| label == &option.label);
+                    let label = if selected {
+                        format!("✔ {}", option.label)
+                    } else {
+                        format!("　{}", option.label)
+                    };
+                    let button = ui.button(label);
+                    let pressed = button.clicked();
                     if let Some(description) = &option.description {
-                        let button = button.on_hover_text(description);
-                        if button.clicked() {
-                            pending.push(Request::AnswerQuestion {
-                                session_id: question.session_id.clone(),
-                                question_id: question.id.clone(),
-                                selected: vec![option.label.clone()],
-                                custom: String::new(),
-                            });
+                        button.on_hover_text(description);
+                    }
+                    if pressed {
+                        if selected {
+                            edit.selected.retain(|label| label != &option.label);
+                        } else {
+                            edit.selected.push(option.label.clone());
                         }
-                    } else if button.clicked() {
+                    }
+                } else {
+                    let button = ui.button(&option.label);
+                    let clicked = button.clicked();
+                    if let Some(description) = &option.description {
+                        button.on_hover_text(description);
+                    }
+                    if clicked {
                         pending.push(Request::AnswerQuestion {
                             session_id: question.session_id.clone(),
                             question_id: question.id.clone(),
@@ -521,64 +588,220 @@ impl LauncherApp {
                         });
                     }
                 }
-            });
-            if question.allow_custom {
-                ui.horizontal(|ui| {
-                    let buffer = self
-                        .custom_inputs
-                        .entry(format!("q:{}", question.id))
-                        .or_default();
-                    ui.add(
-                        egui::TextEdit::singleline(buffer)
-                            .hint_text("自由入力で答える")
-                            .desired_width(280.0),
-                    );
-                    if ui.button("その他で送信").clicked() {
-                        let custom = self
-                            .custom_inputs
-                            .get(&format!("q:{}", question.id))
-                            .cloned()
-                            .unwrap_or_default();
-                        if !custom.trim().is_empty() {
-                            pending.push(Request::AnswerQuestion {
-                                session_id: question.session_id.clone(),
-                                question_id: question.id.clone(),
-                                selected: Vec::new(),
-                                custom,
-                            });
-                        }
-                    }
-                });
+            }
+            if question.multi_select {
+                if ui.button("選択したものを送信").clicked() && !edit.selected.is_empty() {
+                    pending.push(Request::AnswerQuestion {
+                        session_id: question.session_id.clone(),
+                        question_id: question.id.clone(),
+                        selected: edit.selected.clone(),
+                        custom: String::new(),
+                    });
+                }
             }
         });
-    }
-
-    fn view_ui(&mut self, ui: &mut egui::Ui, view: &ViewCard, pending: &mut Vec<Request>) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(format!("{}: {}", view.bot, view.title)).strong());
-            for note in &view.notes {
-                ui.label(RichText::new(note).small());
-            }
-            if view.unsupported {
-                ui.label(
-                    RichText::new("この形式は未対応です")
-                        .small()
-                        .color(Color32::from_rgb(240, 160, 120)),
+        if question.allow_custom {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut edit.custom)
+                        .hint_text("自由記述で答える")
+                        .desired_width(300.0),
                 );
-            }
-            ui.horizontal_wrapped(|ui| {
-                for action in &view.actions {
-                    if ui.button(&action.label).clicked() {
-                        pending.push(Request::AnswerView {
-                            session_id: view.session_id.clone(),
-                            view_id: view.id.clone(),
-                            action: action.action.clone(),
-                            values: action.values.clone(),
-                        });
-                    }
+                if ui.button("自由記述で送信").clicked() && !edit.custom.trim().is_empty() {
+                    pending.push(Request::AnswerQuestion {
+                        session_id: question.session_id.clone(),
+                        question_id: question.id.clone(),
+                        selected: Vec::new(),
+                        custom: edit.custom.clone(),
+                    });
                 }
             });
+        }
+    });
+}
+
+fn view_ui(ui: &mut egui::Ui, view: &ViewCard, edit: &mut CardEdit, pending: &mut Vec<Request>) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.label(RichText::new(format!("{}: {}", view.bot, view.title)).strong());
+        for note in &view.notes {
+            ui.label(RichText::new(note).small());
+        }
+
+        if !view.inputs.is_empty() {
+            ui.add_space(2.0);
+            for input in &view.inputs {
+                input_ui(ui, input, edit);
+            }
+        }
+
+        if let Some(form) = &view.form {
+            form_ui(ui, view, form, edit, pending);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            for action in &view.actions {
+                if ui.button(&action.label).clicked() {
+                    pending.push(Request::AnswerView {
+                        session_id: view.session_id.clone(),
+                        view_id: view.id.clone(),
+                        action: action.action.clone(),
+                        values: cards::build_action_values(action, &edit.inputs),
+                    });
+                }
+            }
         });
+    });
+}
+
+fn form_ui(
+    ui: &mut egui::Ui,
+    view: &ViewCard,
+    form: &FormSpec,
+    edit: &mut CardEdit,
+    pending: &mut Vec<Request>,
+) {
+    for field in &form.fields {
+        if field.read_only {
+            ui.label(
+                RichText::new(format!("{}: {}", field.label, field.value))
+                    .small()
+                    .weak(),
+            );
+            continue;
+        }
+        ui.label(RichText::new(&field.label).small());
+        let buffer = edit.fields.entry(field.id.clone()).or_default();
+        if field.multiline {
+            ui.add(
+                egui::TextEdit::multiline(buffer)
+                    .hint_text(field.placeholder.clone().unwrap_or_default())
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+        } else {
+            ui.add(
+                egui::TextEdit::singleline(buffer)
+                    .hint_text(field.placeholder.clone().unwrap_or_default())
+                    .desired_width(300.0),
+            );
+        }
+    }
+    ui.horizontal(|ui| {
+        if ui.button(&form.submit_label).clicked() {
+            pending.push(Request::AnswerView {
+                session_id: view.session_id.clone(),
+                view_id: view.id.clone(),
+                action: form.action.clone(),
+                values: cards::build_form_values(form, &edit.fields, &edit.inputs),
+            });
+        }
+        if ui.button(&form.cancel_label).clicked() {
+            pending.push(Request::AnswerView {
+                session_id: view.session_id.clone(),
+                view_id: view.id.clone(),
+                action: form.action.clone(),
+                values: cards::build_form_cancel(&edit.inputs),
+            });
+        }
+    });
+}
+
+fn input_ui(ui: &mut egui::Ui, input: &InputSpec, edit: &mut CardEdit) {
+    let id = input.id().to_string();
+    match input {
+        InputSpec::Slider {
+            label,
+            min,
+            max,
+            step,
+            unit,
+            ..
+        } => {
+            let mut value = edit
+                .inputs
+                .get(&id)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(*min);
+            let mut slider = egui::Slider::new(&mut value, *min..=*max).text(label.clone());
+            if let Some(step) = step {
+                slider = slider.step_by(*step);
+            }
+            if let Some(unit) = unit {
+                slider = slider.suffix(format!(" {unit}"));
+            }
+            if ui.add(slider).changed() {
+                edit.inputs.insert(id, serde_json::json!(value));
+            }
+        }
+        InputSpec::Number {
+            label,
+            min,
+            max,
+            step,
+            unit,
+            ..
+        } => {
+            let mut value = edit
+                .inputs
+                .get(&id)
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let mut drag = egui::DragValue::new(&mut value);
+                if let Some(min) = min {
+                    drag = drag.range(*min..=max.unwrap_or(f64::MAX));
+                }
+                if let Some(step) = step {
+                    drag = drag.speed(*step);
+                }
+                if let Some(unit) = unit {
+                    drag = drag.suffix(format!(" {unit}"));
+                }
+                if ui.add(drag).changed() {
+                    edit.inputs.insert(id, serde_json::json!(value));
+                }
+            });
+        }
+        InputSpec::Choice {
+            label, options, ..
+        } => {
+            let current = edit
+                .inputs
+                .get(&id)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let shown = options
+                .iter()
+                .find(|option| option.value == current)
+                .map(|option| option.label.clone())
+                .unwrap_or_else(|| current.clone());
+            ui.horizontal(|ui| {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(format!("choice:{id}"))
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for option in options {
+                            let picked = option.value == current;
+                            if ui.selectable_label(picked, &option.label).clicked() {
+                                edit.inputs
+                                    .insert(id.clone(), serde_json::json!(option.value));
+                            }
+                        }
+                    });
+            });
+        }
+        InputSpec::Toggle { label, .. } => {
+            let mut value = edit
+                .inputs
+                .get(&id)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if ui.checkbox(&mut value, label).changed() {
+                edit.inputs.insert(id, serde_json::json!(value));
+            }
+        }
     }
 }
 

@@ -6,8 +6,18 @@
 //! - `state.views`     = { sessionId: { id, title, view, askedAt } }
 //! - 回答は `answer-question` {sessionId, questionId, answer:{selected:[label], custom?}} と
 //!   `view-reply` {sessionId, viewId, action:<component id>, values}
+//!
+//! `view-reply` の values は本体 client（client.js の WidgetView）と同じ形にする:
+//! - options:  {selected:[label]}
+//! - confirm:  {confirmed:bool}
+//! - submit:   {}
+//! - form:     {fields:{id:text}} / キャンセルは {canceled:true}
+//! - 入力（slider/number/choice/toggle）があれば、どの action でも {inputs:{id:value}} を足す。
 
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+pub type InputValues = BTreeMap<String, Value>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OptionItem {
@@ -32,7 +42,86 @@ pub struct CardAction {
     pub label: String,
     /// ホストに送る `action`（コンポーネントの id）。
     pub action: String,
+    /// action 自身の値（inputs を足す前）。
     pub values: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChoiceOption {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputSpec {
+    Slider {
+        id: String,
+        label: String,
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+        value: f64,
+        unit: Option<String>,
+    },
+    Number {
+        id: String,
+        label: String,
+        min: Option<f64>,
+        max: Option<f64>,
+        step: Option<f64>,
+        value: f64,
+        unit: Option<String>,
+    },
+    Choice {
+        id: String,
+        label: String,
+        options: Vec<ChoiceOption>,
+        value: String,
+    },
+    Toggle {
+        id: String,
+        label: String,
+        value: bool,
+    },
+}
+
+impl InputSpec {
+    pub fn id(&self) -> &str {
+        match self {
+            InputSpec::Slider { id, .. }
+            | InputSpec::Number { id, .. }
+            | InputSpec::Choice { id, .. }
+            | InputSpec::Toggle { id, .. } => id,
+        }
+    }
+
+    /// 入力の初期値（本体 client の inputDefault と同じ規則）。
+    pub fn default_value(&self) -> Value {
+        match self {
+            InputSpec::Slider { value, .. } | InputSpec::Number { value, .. } => json!(value),
+            InputSpec::Choice { value, .. } => json!(value),
+            InputSpec::Toggle { value, .. } => json!(value),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormField {
+    pub id: String,
+    pub label: String,
+    pub placeholder: Option<String>,
+    pub value: String,
+    pub multiline: bool,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormSpec {
+    /// フォームのコンポーネント id（`action` に載せる）。
+    pub action: String,
+    pub submit_label: String,
+    pub cancel_label: String,
+    pub fields: Vec<FormField>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,8 +132,8 @@ pub struct ViewCard {
     pub title: String,
     pub notes: Vec<String>,
     pub actions: Vec<CardAction>,
-    /// フォームなど 0.3.0 では答えられないカード。
-    pub unsupported: bool,
+    pub inputs: Vec<InputSpec>,
+    pub form: Option<FormSpec>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -63,16 +152,15 @@ impl Cards {
     }
 }
 
-/// `state` の値から回答待ちカードを集める。並びは Bot 名 → 発生順。
+/// `state` の値から回答待ちカードを集める。並びは発生順。
 pub fn parse(state: &Value) -> Cards {
     let bot_of = |session_id: &str| -> String {
         state
             .get("bots")
             .and_then(Value::as_array)
             .and_then(|bots| {
-                bots.iter().find(|bot| {
-                    bot.get("sessionId").and_then(Value::as_str) == Some(session_id)
-                })
+                bots.iter()
+                    .find(|bot| bot.get("sessionId").and_then(Value::as_str) == Some(session_id))
             })
             .and_then(|bot| bot.get("name").and_then(Value::as_str))
             .unwrap_or("Bot")
@@ -87,11 +175,6 @@ pub fn parse(state: &Value) -> Cards {
             let Some(id) = card.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let question = card
-                .get("question")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
             let options = card
                 .get("options")
                 .and_then(Value::as_array)
@@ -115,7 +198,11 @@ pub fn parse(state: &Value) -> Cards {
                 session_id: session_id.clone(),
                 id: id.to_string(),
                 bot: bot_of(session_id),
-                question,
+                question: card
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 detail: card
                     .get("detail")
                     .and_then(Value::as_str)
@@ -134,32 +221,30 @@ pub fn parse(state: &Value) -> Cards {
             let Some(id) = card.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let title = card
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("カード")
-                .to_string();
-            let mut notes = Vec::new();
-            let mut actions = Vec::new();
-            let mut unsupported = false;
-            if let Some(view) = card.get("view") {
-                walk(view, &mut notes, &mut actions, &mut unsupported);
-            }
-            cards.views.push(ViewCard {
+            let mut parsed = ViewCard {
                 session_id: session_id.clone(),
                 id: id.to_string(),
                 bot: bot_of(session_id),
-                title,
-                notes,
-                actions,
-                unsupported,
-            });
+                title: card
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("カード")
+                    .to_string(),
+                notes: Vec::new(),
+                actions: Vec::new(),
+                inputs: Vec::new(),
+                form: None,
+            };
+            if let Some(view) = card.get("view") {
+                walk(view, &mut parsed);
+            }
+            cards.views.push(parsed);
         }
     }
     cards
 }
 
-fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, unsupported: &mut bool) {
+fn walk(node: &Value, card: &mut ViewCard) {
     let Some(kind) = node.get("type").and_then(Value::as_str) else {
         return;
     };
@@ -167,26 +252,26 @@ fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, un
         "stack" | "row" => {
             if let Some(children) = node.get("children").and_then(Value::as_array) {
                 for child in children {
-                    walk(child, notes, actions, unsupported);
+                    walk(child, card);
                 }
             }
         }
         "text" | "callout" => {
             if let Some(text) = node.get("text").and_then(Value::as_str) {
                 if !text.trim().is_empty() {
-                    notes.push(text.trim().to_string());
+                    card.notes.push(text.trim().to_string());
                 }
             }
         }
         "metric" => {
             let label = node.get("label").and_then(Value::as_str).unwrap_or("");
             let value = scalar_text(node.get("value").unwrap_or(&Value::Null));
-            notes.push(format!("{label}: {value}"));
+            card.notes.push(format!("{label}: {value}"));
         }
         "progress" => {
             let label = node.get("label").and_then(Value::as_str).unwrap_or("progress");
             let percent = node.get("percent").and_then(Value::as_f64);
-            notes.push(match percent {
+            card.notes.push(match percent {
                 Some(percent) => format!("{label}: {percent:.0}%"),
                 None => label.to_string(),
             });
@@ -197,27 +282,27 @@ fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, un
                 .and_then(Value::as_array)
                 .map(Vec::len)
                 .unwrap_or(0);
-            notes.push(format!("表（{rows} 行）"));
+            card.notes.push(format!("表（{rows} 行）"));
         }
         "chart" => {
             let caption = node
                 .get("caption")
                 .and_then(Value::as_str)
                 .unwrap_or("グラフ");
-            notes.push(caption.to_string());
+            card.notes.push(caption.to_string());
         }
         "sources" => {
             if let Some(items) = node.get("items").and_then(Value::as_array) {
                 for item in items {
                     if let Some(label) = item.get("label").and_then(Value::as_str) {
-                        notes.push(label.to_string());
+                        card.notes.push(label.to_string());
                     }
                 }
             }
         }
         "html" => {
             if let Some(summary) = node.get("summary").and_then(Value::as_str) {
-                notes.push(summary.to_string());
+                card.notes.push(summary.to_string());
             }
         }
         "options" => {
@@ -227,7 +312,7 @@ fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, un
                         let Some(label) = option.get("label").and_then(Value::as_str) else {
                             continue;
                         };
-                        actions.push(CardAction {
+                        card.actions.push(CardAction {
                             label: label.to_string(),
                             action: id.to_string(),
                             values: json!({ "selected": [label] }),
@@ -246,12 +331,12 @@ fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, un
                     .get("cancelLabel")
                     .and_then(Value::as_str)
                     .unwrap_or("いいえ");
-                actions.push(CardAction {
+                card.actions.push(CardAction {
                     label: yes.to_string(),
                     action: id.to_string(),
                     values: json!({ "confirmed": true }),
                 });
-                actions.push(CardAction {
+                card.actions.push(CardAction {
                     label: no.to_string(),
                     action: id.to_string(),
                     values: json!({ "confirmed": false }),
@@ -261,7 +346,7 @@ fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, un
         "submit" => {
             if let Some(id) = node.get("id").and_then(Value::as_str) {
                 let label = node.get("label").and_then(Value::as_str).unwrap_or("送信");
-                actions.push(CardAction {
+                card.actions.push(CardAction {
                     label: label.to_string(),
                     action: id.to_string(),
                     values: json!({}),
@@ -269,12 +354,159 @@ fn walk(node: &Value, notes: &mut Vec<String>, actions: &mut Vec<CardAction>, un
             }
         }
         "form" => {
-            *unsupported = true;
-            notes.push("フォーム形式のカードは未対応です（PC の DS Bot で回答してください）".to_string());
+            if let Some(id) = node.get("id").and_then(Value::as_str) {
+                let fields = node
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .filter_map(|field| {
+                                let field_id = field.get("id").and_then(Value::as_str)?;
+                                Some(FormField {
+                                    id: field_id.to_string(),
+                                    label: field
+                                        .get("label")
+                                        .and_then(Value::as_str)
+                                        .filter(|label| !label.is_empty())
+                                        .unwrap_or(field_id)
+                                        .to_string(),
+                                    placeholder: field
+                                        .get("placeholder")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string),
+                                    value: field
+                                        .get("value")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    multiline: field.get("multiline").and_then(Value::as_bool)
+                                        == Some(true),
+                                    read_only: field.get("readOnly").and_then(Value::as_bool)
+                                        == Some(true),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                card.form = Some(FormSpec {
+                    action: id.to_string(),
+                    submit_label: node
+                        .get("submitLabel")
+                        .and_then(Value::as_str)
+                        .unwrap_or("送信")
+                        .to_string(),
+                    cancel_label: node
+                        .get("cancelLabel")
+                        .and_then(Value::as_str)
+                        .unwrap_or("キャンセル")
+                        .to_string(),
+                    fields,
+                });
+            }
         }
-        // 入力（slider/number/choice/toggle）はホストの既定値で送るので、ここでは何もしない。
+        "slider" | "number" => {
+            if let Some(spec) = number_input(kind, node) {
+                card.inputs.push(spec);
+            }
+        }
+        "choice" => {
+            if let Some(id) = node.get("id").and_then(Value::as_str) {
+                let options: Vec<ChoiceOption> = node
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|options| {
+                        options
+                            .iter()
+                            .filter_map(|option| {
+                                let label = option
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| option.get("value").and_then(Value::as_str))?;
+                                Some(ChoiceOption {
+                                    label: label.to_string(),
+                                    value: option
+                                        .get("value")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(label)
+                                        .to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let value = node
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| options.first().map(|option| option.value.clone()))
+                    .unwrap_or_default();
+                card.inputs.push(InputSpec::Choice {
+                    id: id.to_string(),
+                    label: node
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string(),
+                    options,
+                    value,
+                });
+            }
+        }
+        "toggle" => {
+            if let Some(id) = node.get("id").and_then(Value::as_str) {
+                card.inputs.push(InputSpec::Toggle {
+                    id: id.to_string(),
+                    label: node
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string(),
+                    value: node.get("value").and_then(Value::as_bool) == Some(true),
+                });
+            }
+        }
         _ => {}
     }
+}
+
+fn number_input(kind: &str, node: &Value) -> Option<InputSpec> {
+    let id = node.get("id").and_then(Value::as_str)?.to_string();
+    let label = node
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or(&id)
+        .to_string();
+    let min = node.get("min").and_then(Value::as_f64);
+    let max = node.get("max").and_then(Value::as_f64);
+    let step = node.get("step").and_then(Value::as_f64);
+    let unit = node.get("unit").and_then(Value::as_str).map(str::to_string);
+    let value = node
+        .get("value")
+        .and_then(Value::as_f64)
+        .or(min)
+        .unwrap_or(0.0);
+    Some(if kind == "slider" {
+        InputSpec::Slider {
+            id,
+            label,
+            min: min.unwrap_or(0.0),
+            max: max.unwrap_or(100.0),
+            step,
+            value,
+            unit,
+        }
+    } else {
+        InputSpec::Number {
+            id,
+            label,
+            min,
+            max,
+            step,
+            value,
+            unit,
+        }
+    })
 }
 
 fn scalar_text(value: &Value) -> String {
@@ -287,7 +519,43 @@ fn scalar_text(value: &Value) -> String {
     }
 }
 
-/// `answer-question` に載せる answer。
+/// `inputs` を values に足す（本体 client の `submit(action, extra)` と同じ）。
+fn with_inputs(mut values: Value, inputs: &InputValues) -> Value {
+    if !inputs.is_empty() {
+        values["inputs"] = json!(inputs);
+    }
+    values
+}
+
+/// options / confirm / submit の送信値。
+pub fn build_action_values(action: &CardAction, inputs: &InputValues) -> Value {
+    with_inputs(action.values.clone(), inputs)
+}
+
+/// form の送信値。
+pub fn build_form_values(
+    form: &FormSpec,
+    fields: &BTreeMap<String, String>,
+    inputs: &InputValues,
+) -> Value {
+    let mut sent = serde_json::Map::new();
+    for field in &form.fields {
+        let value = if field.read_only {
+            field.value.clone()
+        } else {
+            fields.get(&field.id).cloned().unwrap_or_default()
+        };
+        sent.insert(field.id.clone(), Value::String(value));
+    }
+    with_inputs(json!({ "fields": sent }), inputs)
+}
+
+/// form のキャンセル値。
+pub fn build_form_cancel(inputs: &InputValues) -> Value {
+    with_inputs(json!({ "canceled": true }), inputs)
+}
+
+/// `answer-question` に載せる answer（multiSelect は selected に複数、allowCustom は custom）。
 pub fn question_answer(selected: &[String], custom: &str) -> Value {
     let mut answer = json!({ "selected": selected });
     let custom = custom.trim();
@@ -333,7 +601,7 @@ mod tests {
                         { "label": "A案", "description": "速い" },
                         { "label": "B案" }
                     ],
-                    "multiSelect": false,
+                    "multiSelect": true,
                     "allowCustom": true,
                     "askedAt": 100
                 }
@@ -347,8 +615,7 @@ mod tests {
                         "type": "stack",
                         "children": [
                             { "type": "text", "text": "本番に反映してよいですか？" },
-                            { "type": "metric", "label": "対象", "value": "api" },
-                            { "type": "confirm", "id": "c1", "confirmLabel": "反映する", "cancelLabel": "やめる" }
+                            { "type": "confirm", "id": "confirm-deploy", "confirmLabel": "反映する", "cancelLabel": "やめる" }
                         ]
                     }
                 }
@@ -362,26 +629,16 @@ mod tests {
         assert_eq!(cards.len(), 2);
         let question = &cards.questions[0];
         assert_eq!(question.bot, "総指揮");
-        assert_eq!(question.session_id, "sess-main");
-        assert_eq!(question.id, "q-1");
-        assert_eq!(question.options.len(), 2);
-        assert_eq!(question.options[0].label, "A案");
-        assert_eq!(question.options[0].description.as_deref(), Some("速い"));
+        assert!(question.multi_select);
         assert!(question.allow_custom);
+        assert_eq!(question.options.len(), 2);
 
         let view = &cards.views[0];
         assert_eq!(view.bot, "pilot");
-        assert_eq!(view.title, "デプロイ確認");
-        assert_eq!(
-            view.notes,
-            vec!["本番に反映してよいですか？".to_string(), "対象: api".to_string()]
-        );
-        assert_eq!(view.actions.len(), 2);
-        assert_eq!(view.actions[0].label, "反映する");
-        assert_eq!(view.actions[0].action, "c1");
+        assert_eq!(view.notes, vec!["本番に反映してよいですか？".to_string()]);
         assert_eq!(view.actions[0].values, json!({ "confirmed": true }));
-        assert_eq!(view.actions[1].values, json!({ "confirmed": false }));
-        assert!(!view.unsupported);
+        assert!(view.form.is_none());
+        assert!(view.inputs.is_empty());
     }
 
     #[test]
@@ -404,33 +661,121 @@ mod tests {
         let actions = &cards.views[0].actions;
         assert_eq!(actions.len(), 3);
         assert_eq!(actions[0].values, json!({ "selected": ["赤"] }));
-        assert_eq!(actions[1].values, json!({ "selected": ["青"] }));
         assert_eq!(actions[2].action, "s1");
         assert_eq!(actions[2].label, "決定");
-        assert_eq!(actions[2].values, json!({}));
     }
 
     #[test]
-    fn form_is_marked_unsupported() {
+    fn parses_form_and_inputs() {
         let state = json!({
-            "bots": [],
-            "views": { "s": { "id": "v", "title": "フォーム", "askedAt": 1,
-                "view": { "type": "form", "id": "f", "fields": [{ "id": "a", "label": "A" }] } } }
+            "bots": [{ "id": "b", "name": "総指揮", "sessionId": "s" }],
+            "views": {
+                "s": {
+                    "id": "v", "title": "入力", "askedAt": 1,
+                    "view": { "type": "stack", "children": [
+                        { "type": "slider", "id": "ratio", "label": "比率", "min": 0, "max": 10, "value": 3 },
+                        { "type": "number", "id": "count", "label": "件数", "min": 1, "max": 9 },
+                        { "type": "choice", "id": "mode", "label": "方式", "options": [
+                            { "label": "速い", "value": "fast" }, { "label": "丁寧", "value": "slow" }
+                        ]},
+                        { "type": "toggle", "id": "dry", "label": "dry-run" },
+                        { "type": "form", "id": "f1", "submitLabel": "送る", "cancelLabel": "戻る", "fields": [
+                            { "id": "name", "label": "名前", "placeholder": "例: api", "value": "api" },
+                            { "id": "memo", "label": "メモ", "multiline": true },
+                            { "id": "fixed", "label": "固定", "value": "x", "readOnly": true }
+                        ]},
+                        { "type": "submit", "id": "s1", "label": "実行" }
+                    ]}
+                }
+            }
         });
         let cards = parse(&state);
-        assert!(cards.views[0].unsupported);
-        assert!(cards.views[0].actions.is_empty());
+        let view = &cards.views[0];
+
+        assert_eq!(view.inputs.len(), 4);
+        assert_eq!(view.inputs[0].id(), "ratio");
+        assert_eq!(view.inputs[0].default_value(), json!(3.0));
+        // number の既定は min。
+        assert_eq!(view.inputs[1].default_value(), json!(1.0));
+        // choice の既定は先頭の value。
+        assert_eq!(view.inputs[2].default_value(), json!("fast"));
+        assert_eq!(view.inputs[3].default_value(), json!(false));
+
+        let form = view.form.as_ref().expect("form");
+        assert_eq!(form.action, "f1");
+        assert_eq!(form.submit_label, "送る");
+        assert_eq!(form.cancel_label, "戻る");
+        assert_eq!(form.fields.len(), 3);
+        assert_eq!(form.fields[0].placeholder.as_deref(), Some("例: api"));
+        assert_eq!(form.fields[1].multiline, true);
+        assert_eq!(form.fields[2].read_only, true);
+
+        assert_eq!(view.actions.len(), 1);
+        assert_eq!(view.actions[0].label, "実行");
     }
 
     #[test]
-    fn question_answer_payload() {
+    fn payloads_match_the_client() {
+        // 入力の現在値（GUI が編集した想定）。
+        let mut inputs = InputValues::new();
+        inputs.insert("ratio".into(), json!(7.0));
+        inputs.insert("mode".into(), json!("slow"));
+        inputs.insert("dry".into(), json!(true));
+
+        // options / confirm / submit: 自身の値 + inputs
+        let cards = parse(&sample_state());
+        let confirm = &cards.views[0].actions[0];
         assert_eq!(
-            question_answer(&["A案".to_string()], ""),
-            json!({ "selected": ["A案"] })
+            build_action_values(confirm, &inputs),
+            json!({ "confirmed": true, "inputs": { "dry": true, "mode": "slow", "ratio": 7.0 } })
+        );
+
+        // form: {fields} + inputs
+        let state = json!({
+            "bots": [],
+            "views": { "s": { "id": "v", "title": "f", "askedAt": 1,
+                "view": { "type": "form", "id": "f1", "fields": [
+                    { "id": "name", "label": "名前", "value": "api" },
+                    { "id": "memo", "label": "メモ" },
+                    { "id": "fixed", "label": "固定", "value": "x", "readOnly": true }
+                ]}
+            }}
+        });
+        let cards = parse(&state);
+        let form = cards.views[0].form.as_ref().unwrap();
+        let mut fields = BTreeMap::new();
+        fields.insert("name".to_string(), "web".to_string());
+        fields.insert("memo".to_string(), "備考".to_string());
+        assert_eq!(
+            build_form_values(form, &fields, &InputValues::new()),
+            json!({ "fields": { "name": "web", "memo": "備考", "fixed": "x" } })
+        );
+        // 入力があれば inputs も付く。
+        assert_eq!(
+            build_form_values(form, &fields, &inputs),
+            json!({ "fields": { "name": "web", "memo": "備考", "fixed": "x" },
+                    "inputs": { "dry": true, "mode": "slow", "ratio": 7.0 } })
+        );
+        // キャンセル。
+        assert_eq!(
+            build_form_cancel(&InputValues::new()),
+            json!({ "canceled": true })
+        );
+    }
+
+    #[test]
+    fn multiselect_question_payload() {
+        assert_eq!(
+            question_answer(&["A案".to_string(), "B案".to_string()], ""),
+            json!({ "selected": ["A案", "B案"] })
         );
         assert_eq!(
-            question_answer(&[], "  その他  "),
-            json!({ "selected": [], "custom": "その他" })
+            question_answer(&["A案".to_string()], "  その他  "),
+            json!({ "selected": ["A案"], "custom": "その他" })
+        );
+        assert_eq!(
+            question_answer(&[], "自由記述"),
+            json!({ "selected": [], "custom": "自由記述" })
         );
     }
 

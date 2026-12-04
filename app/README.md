@@ -1,4 +1,4 @@
-# app — win-dev 0.3.0（DS Bot ランチャー）
+# app — win-dev 0.3.1（DS Bot ランチャー）
 
 DS Bot をリレーサーバー経由で操作するクライアント。純正スマホアプリと同じ
 リンクプロトコル（v1, Noise IK）を話し、ペアリングしたホストの任意の Bot に
@@ -37,8 +37,11 @@ win-dev            # GUI（常駐。グローバルホットキーで窓を出�
 
 Bot が `ask_user` で出した選択カードと `show_view` の確認カードは、窓の「回答待ち」に並ぶ。
 
-- 選択肢はボタンで答える。`allowCustom` の質問は自由入力でも答えられる。
-- `show_view` は confirm / options / submit をボタンにする。フォーム形式は未対応（PC の DS Bot で回答）。
+- `ask_user` は選択肢をボタンで答える。**multiSelect は複数選んで送信**、`allowCustom` は自由記述でも答えられる。
+- `show_view` は confirm / options / submit に加えて、**form**（fields: id/label/placeholder/value/multiline/readOnly と
+  submitLabel/cancelLabel）と **inputs**（slider / number / choice / toggle）を窓内で編集して送信できる。
+- 送信形式は本体 client と同じ: `{selected:[...]}` / `{confirmed:bool}` / `{}` / `{fields:{...}}` / キャンセルは
+  `{canceled:true}`。入力があればどの action にも `{inputs:{...}}` を足す。
 - 回答は `answer-question` / `view-reply` を 1 往復で送り、`state` を取り直してカードを更新する。
 
 ### 着信通知（0.3.0）

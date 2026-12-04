@@ -143,9 +143,13 @@ win-dev send [--to 総指揮] [--no-wait] [--timeout 300] <text>...
 - `state.questions` = `{ sessionId: { id, question, detail?, options:[{label,description?}],
   multiSelect, allowCustom?, askedAt } }`
 - `state.views` = `{ sessionId: { id, title, view, askedAt } }`
-- 回答は `bot` RPC の endpoint で送る:
-  - `answer-question` `{sessionId, questionId, answer:{selected:[label], custom?}}`
-  - `view-reply` `{sessionId, viewId, action:<component id>, values:{selected:[...]} | {confirmed:bool} | {fields:{...}}}`
+- 回答は `bot` RPC の endpoint で送る（形は本体 client の `answerQuestion` / `answerView` と同じ）:
+  - `answer-question` `{sessionId, questionId, answer:{selected:[label...], custom?}}`
+    （multiSelect は selected に複数。allowCustom は custom か selected のどちらかで足りる）
+  - `view-reply` `{sessionId, viewId, action:<component id>, values:...}`
+    - options: `{selected:[label]}` / confirm: `{confirmed:bool}` / submit: `{}`
+    - form: `{fields:{id:text}}`、キャンセルは `{canceled:true}`
+    - 入力（slider/number/choice/toggle）があれば、どの action でも `{inputs:{id:value}}` を足す
 
 **phone 種別でも取れる理由**: `phone.js` の `remoteState()` が削るのは `userQuestions` と
 `sessionQueues` で、view() が返す `questions` / `views` は削られない。したがって端末種別が phone の
@@ -159,9 +163,9 @@ win-dev でも `state` からそのまま読める（browser 種別でも同様�
 | `options` | 選択肢ごとにボタン。`selected:[label]` を送る（multi でも 1 つずつ） |
 | `confirm` | 肯定/否定の 2 ボタン。`confirmed:true/false` |
 | `submit` | 1 ボタン。`values:{}` |
-| `form` | 未対応として表示（PC の DS Bot で回答） |
+| `form` | 各 field を入力欄にし、submitLabel で `{fields:{id:text}}`、cancelLabel で `{canceled:true}` |
 | `text` / `callout` / `metric` / `progress` / `table` / `chart` / `sources` / `html` | 読み取り専用の注記として表示 |
-| `slider` / `number` / `choice` / `toggle` | 送信しない（ホスト側の既定値で確定する） |
+| `slider` / `number` / `choice` / `toggle` | 窓内で編集でき、送信時に `{inputs:{id:value}}` として付く |
 
 ## 9. 常駐監視（0.3.0）
 
