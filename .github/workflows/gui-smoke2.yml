@@ -142,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb webkit2gtk-driver
+          sudo apt-get install -y xvfb webkit2gtk-driver openbox
           command -v WebKitWebDriver
           ls -l pkg
           deb="$(realpath "$(ls pkg/*.deb | head -n1)")"
@@ -163,7 +163,9 @@ jobs:
           echo "mode: ${GUI_SMOKE_MODE:-full}"
           echo "app: $WIN_DEV_BIN"
           echo "cli: $WIN_DEV_CLI"
-          xvfb-run -a -s "-screen 0 1280x800x24" node e2e/gui-smoke2.mjs
+          # 窓マネージャ無しの素の Xvfb では WebKitGTK の window state が hidden のままになり、
+          # show_window の確認と WebDriver のスクショが成立しない（実測）。openbox を1枚だけ動かす。
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c 'openbox >/dev/null 2>&1 & sleep 1; exec node e2e/gui-smoke2.mjs'
 
       # ── macOS: .dmg を展開して osascript で操作する（tauri-driver 非対応） ──
       - name: install the app (macos)
