@@ -55,6 +55,10 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
   const sentTexts = []
   /** @type {Record<string, object>} sessionId -> 回答待ちカード */
   const questions = {}
+  /** @type {Record<string, object>} sessionId -> 回答待ちの show_view カード */
+  const views = {}
+  /** @type {Array<{sessionId: string, viewId: string, action: string, values: unknown}>} */
+  const viewReplies = []
   /** @type {Array<{sessionId: string, questionId: string, answer: unknown}>} */
   const answers = []
   let questionSeq = 0
@@ -68,6 +72,7 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
     work: { bots: {} },
     prefs: {},
     questions,
+    views,
   })
 
   function answer(endpoint, payload) {
@@ -98,6 +103,18 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
           return { ok: false, error: { code: 'bot/not-found', message: 'Unknown Bot', details: {} } }
         }
         return { ok: true, value: { sessionId: bot.sessionId, items: chats[bot.id], cursor: null } }
+      }
+      case 'view-reply': {
+        const sessionId = payload?.sessionId
+        const viewId = payload?.viewId
+        if (typeof sessionId !== 'string' || typeof viewId !== 'string') {
+          return { ok: false, error: { code: 'bot/invalid', message: 'No view to answer', details: {} } }
+        }
+        viewReplies.push({ sessionId, viewId, action: payload?.action, values: payload?.values })
+        delete views[sessionId]
+        revision += 1
+        log({ event: 'bot.view-reply', viewId, action: payload?.action })
+        return { ok: true, value: true }
       }
       case 'answer-question': {
         const sessionId = payload?.sessionId
@@ -174,6 +191,37 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
       return id
     },
     answers: () => [...answers],
+    viewReplies: () => [...viewReplies],
+    /** show_view のフォームカードを 1 枚置く。 */
+    askForm({
+      title = 'e2e のフォーム',
+      notes = ['e2e から送った確認フォームです'],
+      formId = 'e2e-form',
+      fields = [
+        { id: 'name', label: 'お名前', placeholder: 'e2e-name', value: '' },
+        { id: 'memo', label: 'メモ', placeholder: 'e2e-memo', value: '', multiline: false },
+      ],
+      submitLabel = 'フォームを送信',
+      cancelLabel = 'キャンセル',
+      sessionId = 'sess-main',
+    } = {}) {
+      questionSeq += 1
+      const id = `v-${questionSeq}`
+      views[sessionId] = {
+        id,
+        title,
+        askedAt: Date.now(),
+        view: {
+          type: 'stack',
+          children: [
+            { type: 'text', text: notes[0] ?? '' },
+            { type: 'form', id: formId, fields, submitLabel, cancelLabel },
+          ],
+        },
+      }
+      log({ event: 'host.askForm', id })
+      return id
+    },
     /** 監視（新着通知）の試験用: 総指揮の会話に bot 発言を 1 件積む。 */
     postBotMessage(text) {
       chats['bot-main'].push({ kind: 'bot', text, time: Date.now() })
@@ -184,7 +232,9 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
     stats: () => ({
       deviceId: identity.deviceId,
       questions: Object.keys(questions).length,
+      views: Object.keys(views).length,
       answers: answers.length,
+      viewReplies: viewReplies.length,
       paired: registry.list().length,
       revision,
       connected: link.connectedDevices().length,
