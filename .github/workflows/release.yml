@@ -377,8 +377,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          find artifacts -type f -name 'win-dev-*' -exec cp -v {} dist/ \;
-          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \) -exec cp -v {} dist/ \;
+          find artifacts -type f -name 'win-dev-*' ! -name '*.png' -exec cp -v {} dist/ \;
+          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \) ! -name 'linuxdeploy*' -exec cp -v {} dist/ \;
           cd dist
           sha256sum * | tee SHA256SUMS
           ls -l
