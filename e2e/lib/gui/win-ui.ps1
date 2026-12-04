@@ -24,6 +24,8 @@ public class WinDevW {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 }
 "@
@@ -36,19 +38,36 @@ switch ($Action) {
     Write-Output "$($bounds.Width) $($bounds.Height)"
   }
   'window' {
-    if ($hwnd -eq [IntPtr]::Zero) { Write-Output 'none'; break }
+    # 隠れているとき MainWindowHandle は 0 になる（= 可視判定に使える）。
+    $proc = Get-Process -Name win-dev -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $proc) { $proc.Refresh() }
+    if ($null -eq $proc -or $proc.MainWindowHandle -eq 0) { Write-Output 'none'; break }
+    $handle = $proc.MainWindowHandle
     $rect = New-Object WinDevW+RECT
-    [void][WinDevW]::GetWindowRect($hwnd, [ref]$rect)
-    $visible = [int][WinDevW]::IsWindowVisible($hwnd)
-    Write-Output "$($rect.Left) $($rect.Top) $($rect.Right - $rect.Left) $($rect.Bottom - $rect.Top) $visible"
+    [void][WinDevW]::GetWindowRect($handle, [ref]$rect)
+    Write-Output "$($rect.Left) $($rect.Top) $($rect.Right - $rect.Left) $($rect.Bottom - $rect.Top) 1"
   }
   'focus' {
-    if ($hwnd -ne [IntPtr]::Zero) { [void][WinDevW]::SetForegroundWindow($hwnd) }
+    $proc = Get-Process -Name win-dev -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $proc) {
+      $proc.Refresh()
+      if ($proc.MainWindowHandle -ne 0) {
+        [void][WinDevW]::ShowWindow($proc.MainWindowHandle, 5)
+        [void][WinDevW]::SetForegroundWindow($proc.MainWindowHandle)
+      }
+    }
     Write-Output 'ok'
   }
   'hotkey' {
-    # Alt+Space。グローバルホットキーなのでフォーカスは問わない。
-    [System.Windows.Forms.SendKeys]::SendWait('% ')
+    # Alt+Space。SendKeys の '%' は ALT+文字にならず取りこぼすことがあるので、
+    # 低レベルの keybd_event で VK_MENU + VK_SPACE を明示的に出す。
+    [WinDevW]::keybd_event(0x12, 0, 0, [IntPtr]::Zero)   # ALT down
+    Start-Sleep -Milliseconds 60
+    [WinDevW]::keybd_event(0x20, 0, 0, [IntPtr]::Zero)   # SPACE down
+    Start-Sleep -Milliseconds 60
+    [WinDevW]::keybd_event(0x20, 0, 2, [IntPtr]::Zero)   # SPACE up
+    Start-Sleep -Milliseconds 40
+    [WinDevW]::keybd_event(0x12, 0, 2, [IntPtr]::Zero)   # ALT up
     Write-Output 'ok'
   }
   'type' {

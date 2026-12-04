@@ -278,6 +278,16 @@ try {
   // ── 2. 入力して送信 ─────────────────────────────────────────
   await step('2. 入力して送信（模擬ホストが受信）', async () => {
     const text = 'e2e gui ping'
+    // ホットキー段で窓が出なかった場合でも、残りの段は可視起動で確かめる。
+    const current = await gui.window()
+    if (current.ok === true && current.visible !== true) {
+      show('note', '窓が隠れているので、可視起動（WIN_DEV_GUI_VISIBLE=1）で立ち上げ直して続ける')
+      await gui.kill()
+      await sleep(1500)
+      guiProcess = launchGui(binPath, { configDir: work, env: { WIN_DEV_GUI_VISIBLE: '1' } })
+      await sleep(12000)
+      if (!(await gui.alive())) throw new Error('可視起動でも GUI が立ち上がらない')
+    }
     const focus = await gui.focus()
     if (focus.ok !== true) return { skip: true, reason: focus.reason }
     await sleep(800)
