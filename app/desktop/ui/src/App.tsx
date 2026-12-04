@@ -308,6 +308,7 @@ export default function App() {
                   <TooltipContent>送信先（@ で変更）</TooltipContent>
                 </Tooltip>
                 <button
+                  data-testid="settings-button"
                   onClick={() => {
                     invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
                     setSettingsOpen(true)
@@ -324,6 +325,7 @@ export default function App() {
               <div className="flex items-center gap-3 border-b border-border/60 px-4 py-3.5">
                 <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
                 <Command.Input
+                  data-testid="cmd-input"
                   ref={inputRef}
                   value={input}
                   onValueChange={setInput}
@@ -343,6 +345,7 @@ export default function App() {
                   <Group heading="送信">
                     <Row
                       value={`send ${input}`}
+                      kind="action" id="send"
                       onSelect={() => submitText(input)}
                       icon={<Send className="h-4 w-4 text-primary" />}
                       title={`${targetName} に送信`}
@@ -358,6 +361,8 @@ export default function App() {
                       <Row
                         key={name}
                         value={`bot ${name}`}
+                        kind="bot"
+                        id={name}
                         onSelect={() => selectBot(name)}
                         icon={<Avatar name={name} />}
                         title={name}
@@ -374,6 +379,7 @@ export default function App() {
                       <Row
                         key={question.id}
                         value={`question ${question.id} ${question.question}`}
+                      kind="card" id={question.id}
                         onSelect={() => setDetail({ kind: "question", card: question })}
                         icon={<Avatar name={question.bot} />}
                         title={question.question}
@@ -385,6 +391,7 @@ export default function App() {
                       <Row
                         key={view.id}
                         value={`view ${view.id} ${view.title}`}
+                      kind="card" id={view.id}
                         onSelect={() => setDetail({ kind: "view", card: view })}
                         icon={<Avatar name={view.bot} />}
                         title={view.title}
@@ -401,6 +408,7 @@ export default function App() {
                       <Row
                         key={reply.id}
                         value={`reply ${reply.id} ${reply.text}`}
+                      kind="reply" id={String(reply.id)}
                         onSelect={() => setDetail({ kind: "reply", reply })}
                         icon={<Avatar name={reply.bot} />}
                         title={summary(reply.text)}
@@ -427,6 +435,8 @@ export default function App() {
                       <Row
                         key={name}
                         value={`bot ${name}`}
+                        kind="bot"
+                        id={name}
                         onSelect={() => selectBot(name)}
                         icon={<Avatar name={name} />}
                         title={name}
@@ -441,6 +451,7 @@ export default function App() {
                   <Group heading="操作">
                     <Row
                       value="action status"
+                      kind="action" id="status"
                       onSelect={() => runAction("status")}
                       icon={<Terminal className="h-4 w-4 text-muted-foreground" />}
                       title="status — Bot 一覧と状態"
@@ -448,6 +459,7 @@ export default function App() {
                     />
                     <Row
                       value="action pair"
+                      kind="action" id="pair"
                       onSelect={() => runAction("pair")}
                       icon={<QrCode className="h-4 w-4 text-muted-foreground" />}
                       title="pair — クリップボードの QR でペアリング"
@@ -455,6 +467,7 @@ export default function App() {
                     />
                     <Row
                       value="action settings"
+                      kind="action" id="settings"
                       onSelect={() => runAction("settings")}
                       icon={<Cog className="h-4 w-4 text-muted-foreground" />}
                       title="設定"
@@ -463,6 +476,7 @@ export default function App() {
                     />
                     <Row
                       value="action quit"
+                      kind="action" id="quit"
                       onSelect={() => runAction("quit")}
                       icon={<X className="h-4 w-4 text-muted-foreground" />}
                       title="終了"
@@ -477,6 +491,7 @@ export default function App() {
 
             <footer className="flex h-9 shrink-0 items-center gap-2 border-t border-border/60 px-4 text-[12px] text-muted-foreground">
               <span
+                data-testid="conn-status"
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
                   busy || cardCount > 0 ? "bg-amber-400" : "bg-emerald-400",
@@ -546,6 +561,8 @@ function Group({
 
 function Row({
   value,
+  kind,
+  id,
   onSelect,
   icon,
   title,
@@ -553,6 +570,8 @@ function Row({
   badge,
 }: {
   value: string
+  kind: "card" | "reply" | "bot" | "action"
+  id: string
   onSelect: () => void
   icon: React.ReactNode
   title: string
@@ -562,6 +581,9 @@ function Row({
   return (
     <Command.Item
       value={value}
+      data-testid="cmd-row"
+      data-kind={kind}
+      data-id={id}
       onSelect={onSelect}
       className="flex items-center gap-3 rounded-lg px-2.5 py-2 data-[selected=true]:bg-accent/70"
     >
@@ -588,15 +610,109 @@ function DetailScreen({
   onBack: () => void
   onSent: () => void
 }) {
+  const [selected, setSelected] = React.useState<string[]>([])
+  const [custom, setCustom] = React.useState("")
+  const [inputs, setInputs] = React.useState<Record<string, unknown>>(() =>
+    detail.kind === "view"
+      ? Object.fromEntries(detail.card.inputs.map((spec) => [inputId(spec), inputDefault(spec)]))
+      : {},
+  )
+  const [fields, setFields] = React.useState<Record<string, string>>(() =>
+    detail.kind === "view" && detail.card.form
+      ? Object.fromEntries(detail.card.form.fields.map((field) => [field.id, field.value ?? ""]))
+      : {},
+  )
+
   const crumb =
     detail.kind === "reply"
       ? [detail.reply.bot, "返信"]
       : [detail.card.bot, detail.kind === "question" ? detail.card.question : detail.card.title]
 
+  const answerQuestion = (labels: string[], freeText: string) => {
+    if (detail.kind !== "question") return
+    if (labels.length === 0 && freeText.trim() === "") return
+    invoke("answer_question", {
+      sessionId: detail.card.sessionId,
+      questionId: detail.card.id,
+      selected: labels,
+      custom: freeText.trim(),
+    })
+      .then(onSent)
+      .catch((error) => toast.error(String(error)))
+  }
+
+  const answerView = (action: string, values: Record<string, unknown>) => {
+    if (detail.kind !== "view") return
+    const payload = Object.keys(inputs).length > 0 ? { ...values, inputs } : values
+    invoke("answer_view", {
+      sessionId: detail.card.sessionId,
+      viewId: detail.card.id,
+      action,
+      values: payload,
+    })
+      .then(onSent)
+      .catch((error) => toast.error(String(error)))
+  }
+
+  // 固定アクションバーの主操作（reply は無し）
+  let submitLabel: string | null = null
+  let submitDisabled = false
+  let submit: (() => void) | null = null
+  if (detail.kind === "question") {
+    const card = detail.card
+    const canSubmit = (card.multiSelect && selected.length > 0) || (card.allowCustom && custom.trim() !== "")
+    if (card.multiSelect || card.allowCustom) {
+      submitLabel = card.multiSelect ? `選択したものを送信（${selected.length}）` : "自由記述で送信"
+      submitDisabled = !canSubmit
+      submit = () => answerQuestion(selected, custom)
+    }
+  } else if (detail.kind === "view") {
+    const card = detail.card
+    if (card.form) {
+      submitLabel = card.form.submitLabel
+      submit = () =>
+        answerView(
+          card.form!.action,
+          Object.fromEntries(
+            card.form!.fields.map((field) => [
+              field.id,
+              field.readOnly ? field.value : fields[field.id] ?? "",
+            ]),
+          ),
+        )
+    } else if (card.actions.length > 0) {
+      const action = card.actions[0]
+      submitLabel = action.label
+      submit = () => answerView(action.action, action.values as Record<string, unknown>)
+    }
+  }
+
+  const cancelLabel =
+    detail.kind === "view" && detail.card.form ? detail.card.form.cancelLabel : "戻る"
+  const cancel = () => {
+    if (detail.kind === "view" && detail.card.form) {
+      answerView(detail.card.form.action, { canceled: true })
+    } else {
+      onBack()
+    }
+  }
+
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && submit && !submitDisabled) {
+        event.preventDefault()
+        submit()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  })
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-3">
         <button
+          data-testid="detail-back"
           onClick={onBack}
           className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -612,12 +728,59 @@ function DetailScreen({
         </span>
       </header>
 
-      <div className="min-h-0 overflow-y-auto px-5 py-4" style={{ maxHeight: 516 }}>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {detail.kind === "question" && (
-          <QuestionBody question={detail.card} onSent={onSent} />
+          <QuestionBody
+            question={detail.card}
+            selected={selected}
+            custom={custom}
+            onToggle={(label) =>
+              setSelected((before) =>
+                before.includes(label)
+                  ? before.filter((item) => item !== label)
+                  : [...before, label],
+              )
+            }
+            onSingle={(label) => answerQuestion([label], "")}
+            onCustom={setCustom}
+          />
         )}
-        {detail.kind === "view" && <ViewBody view={detail.card} onSent={onSent} />}
+        {detail.kind === "view" && (
+          <ViewBody
+            view={detail.card}
+            inputs={inputs}
+            fields={fields}
+            onInput={(id, value) => setInputs((before) => ({ ...before, [id]: value }))}
+            onField={(id, value) => setFields((before) => ({ ...before, [id]: value }))}
+            onAction={answerView}
+          />
+        )}
         {detail.kind === "reply" && <ReplyBody reply={detail.reply} />}
+      </div>
+
+      <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-card/60 px-4 py-2.5">
+        <Button
+          data-testid="action-cancel"
+          variant="ghost"
+          className="h-9 px-3 text-[14px]"
+          onClick={cancel}
+        >
+          {cancelLabel}
+        </Button>
+        {submitLabel && submit && (
+          <Button
+            data-testid="action-submit"
+            className="h-9 gap-2 px-4 text-[14px]"
+            onClick={submit}
+            disabled={submitDisabled}
+          >
+            {submitLabel}
+            <span className="ml-1 flex items-center gap-0.5 opacity-80">
+              <Kbd>⌘</Kbd>
+              <Kbd>↵</Kbd>
+            </span>
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -640,28 +803,21 @@ function ReplyBody({ reply }: { reply: Reply }) {
   )
 }
 
-function QuestionBody({ question, onSent }: { question: Question; onSent: () => void }) {
-  const [selected, setSelected] = React.useState<string[]>([])
-  const [custom, setCustom] = React.useState("")
-
-  const send = (labels: string[], freeText: string) => {
-    if (labels.length === 0 && freeText.trim() === "") return
-    invoke("answer_question", {
-      sessionId: question.sessionId,
-      questionId: question.id,
-      selected: labels,
-      custom: freeText.trim(),
-    })
-      .then(onSent)
-      .catch((error) => toast.error(String(error)))
-  }
-
-  const toggle = (label: string) => {
-    setSelected((before) =>
-      before.includes(label) ? before.filter((item) => item !== label) : [...before, label],
-    )
-  }
-
+function QuestionBody({
+  question,
+  selected,
+  custom,
+  onToggle,
+  onSingle,
+  onCustom,
+}: {
+  question: Question
+  selected: string[]
+  custom: string
+  onToggle: (label: string) => void
+  onSingle: (label: string) => void
+  onCustom: (value: string) => void
+}) {
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
@@ -682,6 +838,8 @@ function QuestionBody({ question, onSent }: { question: Question; onSent: () => 
             return (
               <label
                 key={option.label}
+                data-testid="card-option"
+                data-value={option.label}
                 className={cn(
                   "flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-[14px] transition",
                   isSelected
@@ -689,7 +847,7 @@ function QuestionBody({ question, onSent }: { question: Question; onSent: () => 
                     : "border-border hover:bg-accent",
                 )}
               >
-                <Checkbox checked={isSelected} onCheckedChange={() => toggle(option.label)} />
+                <Checkbox checked={isSelected} onCheckedChange={() => onToggle(option.label)} />
                 <span>{option.label}</span>
                 {option.description && (
                   <span className="text-[12px] text-muted-foreground">{option.description}</span>
@@ -700,9 +858,11 @@ function QuestionBody({ question, onSent }: { question: Question; onSent: () => 
           return (
             <Button
               key={option.label}
+              data-testid="card-option"
+              data-value={option.label}
               variant="outline"
               className="h-9 px-3.5 text-[14px]"
-              onClick={() => send([option.label], "")}
+              onClick={() => onSingle(option.label)}
               title={option.description ?? undefined}
             >
               {option.label}
@@ -715,49 +875,33 @@ function QuestionBody({ question, onSent }: { question: Question; onSent: () => 
         <div className="space-y-2">
           <label className="text-[12.5px] font-medium text-muted-foreground">自由記述</label>
           <Textarea
+            data-testid="form-field-custom"
             value={custom}
-            onChange={(event) => setCustom(event.target.value)}
+            onChange={(event) => onCustom(event.target.value)}
             placeholder="回答を入力"
             className="text-[14px]"
           />
-        </div>
-      )}
-
-      {(question.multiSelect || question.allowCustom) && (
-        <div className="flex justify-end gap-2 border-t border-border/50 pt-3">
-          <Button
-            className="h-9 px-4 text-[14px]"
-            onClick={() => send(selected, custom)}
-            disabled={selected.length === 0 && custom.trim() === ""}
-          >
-            {question.multiSelect ? `選択したものを送信（${selected.length}）` : "自由記述で送信"}
-          </Button>
         </div>
       )}
     </div>
   )
 }
 
-function ViewBody({ view, onSent }: { view: ViewCard; onSent: () => void }) {
-  const [inputs, setInputs] = React.useState<Record<string, unknown>>(() =>
-    Object.fromEntries(view.inputs.map((spec) => [inputId(spec), inputDefault(spec)])),
-  )
-  const [fields, setFields] = React.useState<Record<string, string>>(() =>
-    view.form ? Object.fromEntries(view.form.fields.map((f) => [f.id, f.value ?? ""])) : {},
-  )
-
-  const send = (action: string, values: Record<string, unknown>) => {
-    const payload = Object.keys(inputs).length > 0 ? { ...values, inputs } : values
-    invoke("answer_view", {
-      sessionId: view.sessionId,
-      viewId: view.id,
-      action,
-      values: payload,
-    })
-      .then(onSent)
-      .catch((error) => toast.error(String(error)))
-  }
-
+function ViewBody({
+  view,
+  inputs,
+  fields,
+  onInput,
+  onField,
+  onAction,
+}: {
+  view: ViewCard
+  inputs: Record<string, unknown>
+  fields: Record<string, string>
+  onInput: (id: string, value: unknown) => void
+  onField: (id: string, value: string) => void
+  onAction: (action: string, values: Record<string, unknown>) => void
+}) {
   return (
     <div className="space-y-5">
       <div className="space-y-1">
@@ -777,7 +921,7 @@ function ViewBody({ view, onSent }: { view: ViewCard; onSent: () => void }) {
               key={inputId(spec)}
               spec={spec}
               value={inputs[inputId(spec)]}
-              onChange={(id, value) => setInputs((before) => ({ ...before, [id]: value }))}
+              onChange={onInput}
             />
           ))}
         </div>
@@ -791,26 +935,27 @@ function ViewBody({ view, onSent }: { view: ViewCard; onSent: () => void }) {
                 {field.label}
               </label>
               {field.readOnly ? (
-                <p className="rounded-lg border border-border/50 bg-muted/40 px-3 py-2 text-[14px]">
+                <p
+                  data-testid={`form-field-${field.id}`}
+                  className="rounded-lg border border-border/50 bg-muted/40 px-3 py-2 text-[14px]"
+                >
                   {field.value}
                 </p>
               ) : field.multiline ? (
                 <Textarea
+                  data-testid={`form-field-${field.id}`}
                   value={fields[field.id] ?? ""}
                   placeholder={field.placeholder ?? ""}
                   className="text-[14px]"
-                  onChange={(event) =>
-                    setFields((before) => ({ ...before, [field.id]: event.target.value }))
-                  }
+                  onChange={(event) => onField(field.id, event.target.value)}
                 />
               ) : (
                 <Input
+                  data-testid={`form-field-${field.id}`}
                   value={fields[field.id] ?? ""}
                   placeholder={field.placeholder ?? ""}
                   className="h-9 text-[14px]"
-                  onChange={(event) =>
-                    setFields((before) => ({ ...before, [field.id]: event.target.value }))
-                  }
+                  onChange={(event) => onField(field.id, event.target.value)}
                 />
               )}
             </div>
@@ -818,44 +963,20 @@ function ViewBody({ view, onSent }: { view: ViewCard; onSent: () => void }) {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
-        {view.actions.map((action: CardAction) => (
-          <Button
-            key={`${action.action}-${action.label}`}
-            className="h-9 px-4 text-[14px]"
-            onClick={() => send(action.action, action.values as Record<string, unknown>)}
-          >
-            {action.label}
-          </Button>
-        ))}
-        {view.form && (
-          <>
+      {view.actions.length > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {view.actions.slice(1).map((action: CardAction) => (
             <Button
+              key={`${action.action}-${action.label}`}
+              variant="outline"
               className="h-9 px-4 text-[14px]"
-              onClick={() =>
-                send(
-                  view.form!.action,
-                  Object.fromEntries(
-                    view.form!.fields.map((field) => [
-                      field.id,
-                      field.readOnly ? field.value : fields[field.id] ?? "",
-                    ]),
-                  ),
-                )
-              }
+              onClick={() => onAction(action.action, action.values as Record<string, unknown>)}
             >
-              {view.form.submitLabel}
+              {action.label}
             </Button>
-            <Button
-              variant="ghost"
-              className="h-9 px-3 text-[14px]"
-              onClick={() => send(view.form!.action, { canceled: true })}
-            >
-              {view.form.cancelLabel}
-            </Button>
-          </>
-        )}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -873,7 +994,7 @@ function InputRow({
     const node = spec.slider
     const current = typeof value === "number" ? value : node.value
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" data-testid={`form-field-${node.id}`}>
         <span className="w-24 shrink-0 text-[13px] text-muted-foreground">{node.label}</span>
         <Slider
           value={[current]}
@@ -893,7 +1014,7 @@ function InputRow({
     const node = spec.number
     const current = typeof value === "number" ? value : node.value
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" data-testid={`form-field-${node.id}`}>
         <span className="w-24 shrink-0 text-[13px] text-muted-foreground">{node.label}</span>
         <Input
           type="number"
@@ -912,7 +1033,7 @@ function InputRow({
     const node = spec.choice
     const current = typeof value === "string" ? value : node.value
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3" data-testid={`form-field-${node.id}`}>
         <span className="w-24 shrink-0 text-[13px] text-muted-foreground">{node.label}</span>
         <Select value={current} onValueChange={(next) => onChange(node.id, next)}>
           <SelectTrigger className="h-8 w-44 text-[13.5px]">
@@ -932,7 +1053,7 @@ function InputRow({
   const node = spec.toggle
   const current = typeof value === "boolean" ? value : node.value
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3" data-testid={`form-field-${node.id}`}>
       <span className="w-24 shrink-0 text-[13px] text-muted-foreground">{node.label}</span>
       <Switch checked={current} onCheckedChange={(next) => onChange(node.id, next)} />
     </div>
@@ -979,7 +1100,7 @@ function SettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[560px]">
+      <DialogContent data-testid="settings-dialog" className="w-[560px]">
         <DialogTitle className="mb-4 text-[15px]">設定</DialogTitle>
         <div className="space-y-4">
           <Field label="グローバルホットキー">
@@ -987,7 +1108,7 @@ function SettingsDialog({
               value={draft.hotkey}
               onValueChange={(value) => setDraft({ ...draft, hotkey: value })}
             >
-              <SelectTrigger className="h-9 text-[14px]">
+              <SelectTrigger data-testid="settings-hotkey" className="h-9 text-[14px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1002,6 +1123,7 @@ function SettingsDialog({
 
           <Field label="監視する Bot（着信通知）">
             <Input
+              data-testid="settings-watch"
               value={draft.watchBot}
               className="h-9 text-[14px]"
               onChange={(event) => setDraft({ ...draft, watchBot: event.target.value })}
@@ -1013,7 +1135,7 @@ function SettingsDialog({
               value={draft.theme}
               onValueChange={(value) => setDraft({ ...draft, theme: value })}
             >
-              <SelectTrigger className="h-9 text-[14px]">
+              <SelectTrigger data-testid="settings-theme" className="h-9 text-[14px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1027,7 +1149,7 @@ function SettingsDialog({
           </Field>
 
           <Field label="アクセント色">
-            <div className="flex items-center gap-2.5">
+            <div data-testid="settings-accent" className="flex items-center gap-2.5">
               {ACCENTS.map((accent) => (
                 <button
                   key={accent}
@@ -1049,6 +1171,7 @@ function SettingsDialog({
               <div className="text-[12.5px] text-muted-foreground">OS のスタートアップに登録</div>
             </div>
             <Switch
+              data-testid="settings-autostart"
               checked={draft.autostart}
               onCheckedChange={(value) => setDraft({ ...draft, autostart: value })}
             />

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.2
+
+- 詳細画面の下に**固定アクションバー**（区切り線・右寄せ・主操作は塗り）を置き、
+  送信ボタンがスクロールで隠れないようにした。Cmd/Ctrl+Enter でも送信でき、キーヒントを併記
+- 回答カード / form / multiSelect / 返信詳細で同じバーを使う
+- `data-testid` を固定（cmd-input / cmd-row[data-kind,data-id] / detail-back / action-submit /
+  action-cancel / card-option[data-value] / form-field-<id> / settings-button / settings-dialog /
+  settings-<key> / conn-status）。tauri-driver の GUI 試験用
+- `win-dev-desktop --show` で既存の窓を表示（single-instance。ホットキーが使えない環境向け）
+- スクショ撮影手順をリポジトリ内に移動（app/desktop/scripts/screenshots、1 コマンドで全状態）。
+  ペアリングは CLI で 1 回だけ行い、設定ディレクトリを使い回す
+
+## 0.4.1
 ## 0.4.0
 
 - GUI を egui から **Tauri v2 + React + TypeScript + Tailwind + shadcn/ui** に載せ替えた

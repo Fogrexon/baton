@@ -260,7 +260,9 @@ pub fn main() {
     let events = worker.rx;
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // 2 回目の起動（ホットキーが使えない環境の代替）。--show でも素の起動でも表示する。
+            let _ = argv;
             show_main(app);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -302,6 +304,11 @@ pub fn main() {
 
             let handle = app.handle().clone();
 
+            // 起動引数 --show: 常駐を待たずに窓を出す（試験・ホットキーなし環境用）。
+            if std::env::args().any(|arg| arg == "--show") {
+                show_main(&handle);
+            }
+
             // トレイ（表示 / 終了）。
             {
                 use tauri::menu::{Menu, MenuItem};
@@ -341,6 +348,9 @@ pub fn main() {
             }
 
             // フォーカスを失ったら隠す（トレイや他アプリへ移ったとき）。
+            // 試験では WIN_DEV_NO_AUTOHIDE=1 で無効化する（xdotool で操作する間、窓を保つ）。
+            let autohide = std::env::var("WIN_DEV_NO_AUTOHIDE").is_err();
+            if autohide {
             if let Some(window) = app.get_webview_window("main") {
                 let window_for_event = window.clone();
                 window.on_window_event(move |event| {
@@ -348,6 +358,7 @@ pub fn main() {
                         let _ = window_for_event.hide();
                     }
                 });
+            }
             }
 
             // worker のイベントをフロントへ流し、着信は通知にも回す。
