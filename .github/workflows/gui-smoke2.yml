@@ -71,18 +71,41 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          Get-ChildItem pkg | ForEach-Object { Write-Host "pkg: $($_.Name)" }
           $setup = Get-ChildItem pkg -Filter "*-setup.exe" | Select-Object -First 1
           if ($null -eq $setup) { throw "setup.exe が無い" }
           Write-Host "installing $($setup.Name)"
-          Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
+          Write-Host "installer exit: $($process.ExitCode)"
 
-          $exe = Get-ChildItem -Path $env:LOCALAPPDATA -Filter "win-dev.exe" -Recurse -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-          if ($null -eq $exe) { throw "インストールされた win-dev.exe が見つからない" }
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\win-dev\win-dev.exe"),
+            (Join-Path $env:ProgramFiles "win-dev\win-dev.exe")
+          )
+          $exe = $null
+          foreach ($path in $candidates) {
+            Write-Host "look: $path"
+            if (Test-Path $path) { $exe = Get-Item $path; break }
+          }
+          if ($null -eq $exe) {
+            Write-Host "fallback: recursive search under LOCALAPPDATA"
+            $exe = Get-ChildItem -Path $env:LOCALAPPDATA -Filter "win-dev.exe" -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          }
+          if ($null -eq $exe) {
+            Write-Host "installed tree:"
+            Get-ChildItem -Path $env:LOCALAPPDATA -Directory | ForEach-Object { Write-Host "  $($_.Name)" }
+            throw "インストールされた win-dev.exe が見つからない"
+          }
           Write-Host "app: $($exe.FullName)"
 
           $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           $ver = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          if ([string]::IsNullOrWhiteSpace($ver) -and (Test-Path "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")) {
+            $ver = (Get-Item "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion
+            Write-Host "WebView2: fell back to the Edge version"
+          }
           Write-Host "WebView2 runtime: $ver"
           if ([string]::IsNullOrWhiteSpace($ver)) { throw "WebView2 の版が取れない" }
 
@@ -114,6 +137,10 @@ jobs:
           $ErrorActionPreference = "Stop"
           $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
           $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
+          $env:WIN_DEV_CLI = (Resolve-Path "pkg\win-dev-windows-x86_64.exe").Path
+          Write-Host "app: $env:WIN_DEV_BIN"
+          Write-Host "cli: $env:WIN_DEV_CLI"
+          Write-Host "driver: $env:TAURI_NATIVE_DRIVER"
           node e2e/gui-smoke2.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -124,11 +151,20 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb webkit2gtk-driver
+          sudo apt-get install -y -qq xvfb
+          # Ubuntu では WebKitWebDriver のパッケージ名が揺れるので候補を順に試す
+          for pkg in webkit2gtk-driver webkit2gtk-4.1-driver libwebkit2gtk-4.1-0; do
+            echo "try: $pkg"
+            sudo apt-get install -y -qq "$pkg" && break || true
+          done
+          command -v WebKitWebDriver || echo "WebKitWebDriver は入らなかった"
+          ls -l pkg
           deb="$(ls pkg/*.deb | head -n1)"
           echo "installing $deb"
-          sudo apt-get install -y -qq "$deb"
+          sudo apt-get install -y "$deb"
           command -v win-dev
+          chmod +x pkg/win-dev-linux-x86_64
+          pkg/win-dev-linux-x86_64 --version
 
       - name: run gui smoke (linux)
         if: runner.os == 'Linux'
@@ -136,6 +172,9 @@ jobs:
         run: |
           set -euo pipefail
           export WIN_DEV_BIN="$(command -v win-dev)"
+          export WIN_DEV_CLI="$PWD/pkg/win-dev-linux-x86_64"
+          echo "app: $WIN_DEV_BIN"
+          echo "cli: $WIN_DEV_CLI"
           xvfb-run -a -s "-screen 0 1280x800x24" node e2e/gui-smoke2.mjs
 
       # ── macOS: .dmg を展開して osascript で操作する（tauri-driver 非対応） ──
@@ -155,7 +194,13 @@ jobs:
           bin="$(find "$HOME/Applications/win-dev.app/Contents/MacOS" -type f -perm +111 | head -n1)"
           echo "app binary: $bin"
           echo "$bin" > mac-bin.txt
-          "$bin" --version || true
+          case "$(uname -m)" in
+            arm64) cli="$PWD/pkg/win-dev-macos-aarch64" ;;
+            *)     cli="$PWD/pkg/win-dev-macos-x86_64" ;;
+          esac
+          chmod +x "$cli"
+          echo "cli: $cli"
+          "$cli" --version
 
       - name: run gui smoke (macos)
         if: runner.os == 'macOS'
@@ -163,6 +208,10 @@ jobs:
         run: |
           set -euo pipefail
           export WIN_DEV_BIN="$(cat mac-bin.txt)"
+          case "$(uname -m)" in
+            arm64) export WIN_DEV_CLI="$PWD/pkg/win-dev-macos-aarch64" ;;
+            *)     export WIN_DEV_CLI="$PWD/pkg/win-dev-macos-x86_64" ;;
+          esac
           node e2e/gui-smoke2.mjs
 
       - uses: actions/upload-artifact@v4
