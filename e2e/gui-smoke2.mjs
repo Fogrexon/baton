@@ -180,13 +180,21 @@ try {
   console.log(`win-dev GUI smoke (Tauri) — app: ${appPath}`)
   console.log(`platform: ${process.platform} ${process.arch} / node ${process.version}`)
 
-  const version = await run(appPath, ['--version'], { timeoutMs: 30_000 })
-  console.log(`version: ${version.stdout.trim() || version.stderr.trim() || '(no output)'}`)
+  // Tauri 版の GUI バイナリは CLI サブコマンドを持たない（--version を投げると GUI が起動する）。
+  // ペアリングは Release に同梱されている CLI バイナリで行い、同じ設定ディレクトリを共有する。
+  const cli = process.env.WIN_DEV_CLI
+  if (typeof cli !== 'string' || cli.trim() === '') {
+    console.error('WIN_DEV_CLI is required (path to the CLI binary from the same release)')
+    process.exit(2)
+  }
+  process.env.WIN_DEV_CONFIG_DIR = work
+  const cliVersion = await run(resolve(cli), ['--version'], { timeoutMs: 30_000 })
+  console.log(`cli: ${resolve(cli)} → ${cliVersion.stdout.trim() || cliVersion.stderr.trim()}`)
 
   relay = await startRelay({})
   host = await startMockHost({ relayUrl: relay.url })
   const pairing = host.newPairing()
-  const paired = await runCli(appPath, ['pair', pairing.uri], { configDir: work })
+  const paired = await runCli(resolve(cli), ['pair', pairing.uri], { configDir: work })
   assert(paired.code === 0, `CLI でのペアリングに失敗した: ${paired.stderr.trim()}`)
   console.log('paired (CLI)')
 
