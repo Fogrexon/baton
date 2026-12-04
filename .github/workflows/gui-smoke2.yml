@@ -1,17 +1,34 @@
 name: gui-smoke2
 
-# Tauri 版（v0.4.x）の GUI スモーク。Release の成果物を実際にインストールして起動する。
-# 参考ジョブ扱い（continue-on-error）。release の needs には入れていない。
+# Tauri 版（v0.4.x）の GUI スモーク。Release の成果物（または同じ run のビルド成果物）を
+# 実際にインストールして起動し、WebDriver で操作する。
+#   - release.yml から job として呼ぶ（source=artifacts、publish の needs に入る必須ジョブ）
+#   - 単独 workflow_dispatch でも回せる（release_tag で Release のアセットを取る）
 on:
+  # 単独実行: Release のアセットを取って回す（手動の再試験用）
   workflow_dispatch:
     inputs:
       release_tag:
         description: "対象の Release タグ"
-        default: "v0.4.1"
+        default: "v0.4.2"
         required: false
+  # release.yml から job として呼ぶ（同じ run のビルド成果物を入力にする）
+  workflow_call:
+    inputs:
+      source:
+        description: "release = Release のアセット / artifacts = 呼び出し元 run のビルド成果物"
+        type: string
+        required: false
+        default: "release"
+      release_tag:
+        description: "source=release のときのタグ（空なら最新）"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   gui-smoke2:
@@ -23,7 +40,7 @@ jobs:
         os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE_TAG: ${{ inputs.release_tag || 'v0.4.1' }}
+      RELEASE_TAG: ${{ inputs.release_tag || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,13 +55,42 @@ jobs:
         shell: bash
         run: npm ci --no-audit --no-fund
 
+      # ── 入力の取り込み: Release のアセット or 同じ run のビルド成果物 ──
       - name: download the release assets
+        if: ${{ inputs.source != 'artifacts' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            RELEASE_TAG="$(gh release view --repo "${{ github.repository }}" --json tagName -q .tagName)"
+          fi
+          echo "release: $RELEASE_TAG"
           gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --dir pkg
+          ls -l pkg
+
+      - name: download the build artifacts from this run
+        if: ${{ inputs.source == 'artifacts' }}
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: artifacts
+
+      - name: collect the packages from this run
+        if: ${{ inputs.source == 'artifacts' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          ls artifacts
+          cp -v artifacts/dist-linux-windows/win-dev-linux-x86_64 pkg/
+          cp -v artifacts/dist-linux-windows/win-dev-windows-x86_64.exe pkg/
+          cp -v artifacts/dist-macos/win-dev-macos-aarch64 pkg/
+          cp -v artifacts/dist-macos/win-dev-macos-x86_64 pkg/
+          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \) ! -name 'linuxdeploy*' -exec cp -v {} pkg/ \;
           ls -l pkg
 
       - name: install tauri-driver (linux)
@@ -72,10 +118,10 @@ jobs:
           Write-Host "installer exit: $($process.ExitCode)"
 
           $candidates = @(
-            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev-desktop.exe"),
-            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev.exe"),
-            (Join-Path $env:LOCALAPPDATA "Programs\win-dev\win-dev-desktop.exe"),
-            (Join-Path $env:ProgramFiles "win-dev\win-dev-desktop.exe")
+            (Join-Path $env:LOCALAPPDATA "win-dev\\win-dev-desktop.exe"),
+            (Join-Path $env:LOCALAPPDATA "win-dev\\win-dev.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\\win-dev\\win-dev-desktop.exe"),
+            (Join-Path $env:ProgramFiles "win-dev\\win-dev-desktop.exe")
           )
           $exe = $null
           foreach ($path in $candidates) {
@@ -83,17 +129,17 @@ jobs:
             if (Test-Path $path) { $exe = Get-Item $path; break }
           }
           if ($null -eq $exe) {
-            Write-Host "fallback: recursive search under LOCALAPPDATA\\win-dev"
+            Write-Host "fallback: recursive search under LOCALAPPDATA\\\\win-dev"
             $exe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "win-dev") -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue |
               Select-Object -First 1
           }
           if ($null -eq $exe) { throw "インストールされた win-dev-desktop.exe が見つからない" }
           Write-Host "app: $($exe.FullName)"
 
-          $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $key = "HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           $ver = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
-          if ([string]::IsNullOrWhiteSpace($ver) -and (Test-Path "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")) {
-            $ver = (Get-Item "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion
+          if ([string]::IsNullOrWhiteSpace($ver) -and (Test-Path "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")) {
+            $ver = (Get-Item "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe").VersionInfo.ProductVersion
             Write-Host "WebView2: fell back to the Edge version"
           }
           Write-Host "WebView2 runtime: $ver"
@@ -105,7 +151,7 @@ jobs:
           try {
             Invoke-WebRequest -Uri $url -OutFile $zip -ErrorAction Stop
           } catch {
-            $major = ($ver -split '\.')[0]
+            $major = ($ver -split '\\.')[0]
             $stable = (Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/LATEST_RELEASE_$major" -UseBasicParsing).Content.Trim()
             Write-Host "fallback msedgedriver: $stable"
             Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$stable/edgedriver_win64.zip" -OutFile $zip
@@ -125,7 +171,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
           $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
-          $env:WIN_DEV_CLI = (Resolve-Path "pkg\win-dev-windows-x86_64.exe").Path
+          $env:WIN_DEV_CLI = (Resolve-Path "pkg\\win-dev-windows-x86_64.exe").Path
           # v0.4.2 未満は data-testid が無いので接続確認だけ（connect）。
           if ($env:RELEASE_TAG -match '^v(0\.[0-3]|0\.4\.0|0\.4\.1)$') { $env:GUI_SMOKE_MODE = "connect" }
           Write-Host "mode: $env:GUI_SMOKE_MODE"
@@ -142,7 +188,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb webkit2gtk-driver openbox
+          sudo apt-get install -y xvfb webkit2gtk-driver openbox xdotool
           command -v WebKitWebDriver
           ls -l pkg
           deb="$(realpath "$(ls pkg/*.deb | head -n1)")"
@@ -163,9 +209,9 @@ jobs:
           echo "mode: ${GUI_SMOKE_MODE:-full}"
           echo "app: $WIN_DEV_BIN"
           echo "cli: $WIN_DEV_CLI"
-          # 窓マネージャ無しの素の Xvfb では WebKitGTK の window state が hidden のままになり、
-          # show_window の確認と WebDriver のスクショが成立しない（実測）。openbox を1枚だけ動かす。
-          xvfb-run -a -s "-screen 0 1280x800x24" sh -c 'openbox >/dev/null 2>&1 & sleep 1; exec node e2e/gui-smoke2.mjs'
+          # 窓マネージャ（openbox）はハーネスが起動し、Alt+Space を外してから
+          # アプリの global shortcut を xdotool で叩く段（2b）まで通す。
+          xvfb-run -a -s "-screen 0 1280x800x24" node e2e/gui-smoke2.mjs
 
       # ── macOS: .dmg を展開して osascript で操作する（tauri-driver 非対応） ──
       - name: install the app (macos)
@@ -202,6 +248,8 @@ jobs:
             arm64) export WIN_DEV_CLI="$PWD/pkg/win-dev-macos-aarch64" ;;
             *)     export WIN_DEV_CLI="$PWD/pkg/win-dev-macos-x86_64" ;;
           esac
+          # macOS は WebDriver 非対応。起動（1）と送信（3）だけを必須にし、DOM を要する段は skip。
+          echo "required: start+send"
           node e2e/gui-smoke2.mjs
 
       - uses: actions/upload-artifact@v4
