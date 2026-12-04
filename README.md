@@ -15,7 +15,7 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 | ![設定画面](docs/screenshot-0.4.2-04-settings.png) | ![ライトテーマ](docs/screenshot-0.4.2-05-light.png) |
 
 <!--
-画面写真は v0.4.2 のもの（Linux + 模擬ホストのハーネスで撮影）。
+画面写真は v0.4.2 のもの（GUI は 0.4.3 で変わっていない）。ペアリング失敗時の 1 枚は v0.4.3 の実機スモーク撮影。
 差し替えるときは docs/screenshot-<版>-*.png を用意して上の 5 行のパスだけ変える。
 -->
 
@@ -39,9 +39,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `win-dev_0.4.2_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
-| macOS (Apple Silicon・Intel) | `win-dev_0.4.2_universal.dmg` | universal バイナリ。署名なし |
-| Linux (x86_64) | `win-dev_0.4.2_amd64.deb` / `win-dev_0.4.2_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
+| Windows (x64) | `win-dev_0.4.3_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
+| macOS (Apple Silicon・Intel) | `win-dev_0.4.3_universal.dmg` | universal バイナリ。署名なし |
+| Linux (x86_64) | `win-dev_0.4.3_amd64.deb` / `win-dev_0.4.3_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
 
 - macOS / Windows は OS 側の WebView（WebKit / WebView2）で動くため、追加の同梱物はない。
 - Linux の GUI は **webkit2gtk 4.1**（Debian/Ubuntu なら `libwebkit2gtk-4.1-0`）が実行時に必要。
@@ -52,14 +52,14 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ## 入手
 
 [Releases](https://github.com/Fogrexon/win-dev/releases/latest) から落とす。
-GUI のファイル名は `win-dev_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.4.2。
+GUI のファイル名は `win-dev_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.4.3。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `win-dev_0.4.2_x64-setup.exe` | GUI | Windows インストーラ |
-| `win-dev_0.4.2_universal.dmg` | GUI | macOS（`win-dev.app`） |
-| `win-dev_0.4.2_amd64.AppImage` | GUI | Linux ポータブル |
-| `win-dev_0.4.2_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `win-dev_0.4.3_x64-setup.exe` | GUI | Windows インストーラ |
+| `win-dev_0.4.3_universal.dmg` | GUI | macOS（`win-dev.app`） |
+| `win-dev_0.4.3_amd64.AppImage` | GUI | Linux ポータブル |
+| `win-dev_0.4.3_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
 | `win-dev-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
 | `win-dev-macos-aarch64` / `win-dev-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
 | `win-dev-linux-x86_64` | CLI | Linux の CLI 単体 |
@@ -72,14 +72,14 @@ https://github.com/Fogrexon/win-dev/releases/latest/download/<ファイル名>
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\win-dev_0.4.2_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\win-dev_0.4.3_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `win-dev_0.4.2_x64-setup.exe` を実行
+1. `win-dev_0.4.3_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
 4. スタートメニュー（とデスクトップ）の **win-dev** から起動
@@ -87,11 +87,11 @@ shasum -a 256 -c SHA256SUMS                  # macOS
 - インストール先: `%LOCALAPPDATA%\win-dev\`（`win-dev-desktop.exe`、`uninstall.exe`）
 - 初回インストール時、WebView2 ランタイムが無ければ自動で取得します（インターネット接続が必要）。
   オフライン環境では先に [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/) を入れてください。
-- サイレント導入（配布スクリプト向け）: `win-dev_0.4.2_x64-setup.exe /S`
+- サイレント導入（配布スクリプト向け）: `win-dev_0.4.3_x64-setup.exe /S`
 
 ### macOS
 
-1. `win-dev_0.4.2_universal.dmg` を開く
+1. `win-dev_0.4.3_universal.dmg` を開く
 2. `win-dev.app` を **Applications** フォルダへドラッグ
 3. 署名なしビルドのため、隔離属性を外す:
 
@@ -110,7 +110,7 @@ xattr -dr com.apple.quarantine /Applications/win-dev.app
 **Debian / Ubuntu（.deb・推奨）**
 
 ```sh
-sudo apt install ./win-dev_0.4.2_amd64.deb     # webkit2gtk などの依存も入る
+sudo apt install ./win-dev_0.4.3_amd64.deb     # webkit2gtk などの依存も入る
 win-dev-desktop                                 # またはアプリ一覧の win-dev
 ```
 
@@ -120,8 +120,8 @@ win-dev-desktop                                 # またはアプリ一覧の wi
 # 実行時依存（webkit2gtk 4.1）を先に入れる
 sudo apt install libwebkit2gtk-4.1-0            # Fedora 系は webkit2gtk4.1
 
-chmod +x win-dev_0.4.2_amd64.AppImage
-./win-dev_0.4.2_amd64.AppImage
+chmod +x win-dev_0.4.3_amd64.AppImage
+./win-dev_0.4.3_amd64.AppImage
 ```
 
 - グローバルホットキーは **X11 セッションでのみ**動きます（Wayland では登録できません）。
@@ -166,6 +166,32 @@ chmod +x win-dev-linux-x86_64          # macOS は該当 arch のファイル
 - **Phone 用の QR を使ってください。** Browser 用の QR は拒否されます。
 - 失敗理由（画像がない / QR がない / 期限切れ / コード違い）は窓内に出ます。
 - CLI でも同じことができます: `win-dev pair --clipboard` / `win-dev pair --qr ./code.png` / `win-dev pair "<URI>"`
+
+### うまくいかないとき
+
+失敗すると、窓の中に日本語の案内が出ます（v0.4.3）。
+
+![ペアリング失敗時の案内](docs/screenshot-0.4.3-06-pair-error.png)
+
+> DS Bot が応答しませんでした。QR コードが古い（5分で失効）か、一度使ったコードの可能性があります。
+> DS Bot の 設定 → Connect → Phone で QR を出し直して、もう一度 pair してください。
+> あわせて、DS Bot（ホスト）がリレーにつながっているかも確認してください。
+
+この案内の意味:
+
+- **QR は 5 分で失効し、1 回しか使えません。** 前回のスクリーンショットを使い回していないか確認し、
+  必ず出し直した QR をコピーしてください。
+- ペアリングの受付中に期限切れ・使用済みのコードで接続すると、DS Bot は拒否を返さずに接続を切ります。
+  win-dev は 10 秒待って上の案内を出します（「時間切れ」だけでは原因が分からないため）。
+- **DS Bot（ホスト）がリレーにつながっているかを確認する方法:**
+  1. `win-dev status` を実行する。`connected` と Bot 一覧が出れば経路は正常。
+     `HOST_OFFLINE` などが出る場合はホスト側がリレーに繋がっていません（DS Bot を起動して前面に）。
+  2. DS Bot の **設定 → Connect → Phone** で QR を出せる状態か確認する。QR が出ない・待機のままなら
+     ホストがリレーに接続できていません（ネットワークやトンネルの状態を確認）。
+  3. 端末側のネットワークで `wss`（WebSocket over TLS）がプロキシやファイアウォールに止められていないか。
+- `pair` **以外**のタイムアウト（`send` の返信待ちなど）は原因が違うため、従来の文言のまま表示されます。
+
+CLI でも同じ案内を標準エラーに出します（`win-dev pair …` がタイムアウトしたとき）。
 
 ## 操作
 
@@ -258,7 +284,7 @@ rm -f ~/.config/autostart/*win-dev*
 **Linux（AppImage）**
 
 ```sh
-rm win-dev_0.4.2_amd64.AppImage
+rm win-dev_0.4.3_amd64.AppImage
 rm -rf ~/.config/win-dev
 rm -f ~/.config/autostart/*win-dev*
 ```
