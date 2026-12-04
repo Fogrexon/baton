@@ -23,6 +23,8 @@ import { startMockHost } from './lib/mock-host.mjs'
 import { run, runCli, sleep, waitFor } from './lib/proc.mjs'
 import { WebDriverError, startMsedgedriver, startTauriDriver } from './lib/webdriver.mjs'
 import { launchGui, platformGui } from './lib/gui/os.mjs'
+import { writePairingQr } from './lib/qr.mjs'
+import { setClipboardImage } from './lib/clipboard.mjs'
 
 const RETURN_KEY = '\uE007'
 const DEBUG_PORT = Number(process.env.WEBVIEW2_DEBUG_PORT || 9222)
@@ -529,6 +531,36 @@ try {
     const back = await driver.waitForElement(testid('detail-back'), { timeoutMs: 5_000 })
     if (back !== undefined) await driver.click(back)
     return { detail: `action=${reply.action} fields=${JSON.stringify(fields)}` }
+  })
+
+  // ── 5b. GUI: 誤ったコードで pair → 案内 ────────────────────
+  // 本物の DS Bot は「受付中に誤ったコード」だと拒否フレームを返さずトンネルを切る。
+  // コマンドパレットの pair 行（クリップボードの QR を読む）から同じ状況を作り、
+  // 進捗表示（pairing-progress）→ 案内文（QR コードが古い / 設定 → Connect → Phone）を確かめる。
+  await step('5b. GUI: 誤ったコードで pair → 案内', async () => {
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const pairing = host.newPairing()
+    const badUri = pairing.uri.replace(/([?&]code=)[^&]*/, '$1gui-stale-code')
+    const png = join(work, 'stale-qr.png')
+    await writePairingQr(badUri, png)
+    const clipboard = await setClipboardImage(png)
+    if (clipboard.ok !== true) return { skip: true, reason: clipboard.reason }
+    try {
+      const row = await driver.waitForElement(`${testid('cmd-row')}[data-id="pair"]`, { timeoutMs: 15_000 })
+      assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
+      await driver.click(row)
+      const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
+      assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
+      await screenshot('pair-progress')
+      const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
+      await screenshot('pair-guidance')
+      assert(text !== undefined, '案内文（QR コードが古い…）が出ない')
+      assert(text.includes('設定 → Connect → Phone'), '案内文に「設定 → Connect → Phone」が無い')
+      return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
+    } finally {
+      clipboard.release?.()
+    }
   })
 
   // ── 6. 設定画面 ─────────────────────────────────────────────

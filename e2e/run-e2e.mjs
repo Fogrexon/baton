@@ -296,6 +296,50 @@ try {
       clipboard.release?.()
     }
   })
+
+  // ── 8. pair が時間切れ → QR の出し直しを促す案内 ───────────
+  // 本物の DS Bot は「受付中に誤ったコード」だと拒否フレームを返さずトンネルを切る。
+  // 模擬ホストも同じ動き（link.js の authorize が false → dropTunnel）なので、そのまま再現できる。
+  await step('8. 誤ったコードの pair は案内つきで失敗', async () => {
+    const pairing = host.newPairing()
+    const wrong = pairing.uri.replace(/([?&]code=)[^&]*/, '$1e2e-stale-code')
+    const configDir = freshConfig('stale')
+    const started = Date.now()
+    const run = await runCli(['pair', wrong], { configDir, timeoutMs: 60_000 })
+    const ms = Date.now() - started
+    show('stdout', run.stdout)
+    show('stderr', run.stderr)
+    const combined = `${run.stdout}\n${run.stderr}`
+    assert(run.code !== 0, '誤ったコードなのに成功してしまった')
+    assert(ms < 15_000, `15 秒以内に終わらない（${ms}ms）`)
+    assert(combined.includes('QR コードが古い'), '案内文（QR コードが古い…）が無い')
+    assert(combined.includes('設定 → Connect → Phone'), '案内文（設定 → Connect → Phone）が無い')
+    return { detail: `${ms}ms で失敗、案内つき` }
+  })
+
+  // ── 9. send の時間切れは従来の文言のまま（回帰） ─────────
+  await step('9. send の時間切れは案内を出さない（回帰）', async () => {
+    assert(pairedConfig !== undefined, 'ペアリングが成立していない')
+    host.stallHandshake(true)
+    try {
+      const started = Date.now()
+      const run = await runCli(['send', '--to', '総指揮', '--timeout', '10', 'e2e stall'], {
+        configDir: pairedConfig,
+        timeoutMs: 90_000,
+      })
+      const ms = Date.now() - started
+      show('stdout', run.stdout)
+      show('stderr', run.stderr)
+      const combined = `${run.stdout}\n${run.stderr}`
+      assert(run.code !== 0, '時間切れなのに成功してしまった')
+      assert(/did not answer in time/.test(combined), 'タイムアウトの文言が従来と違う')
+      assert(!combined.includes('QR コードが古い'), 'send なのに案内文が出た')
+      assert(!combined.includes('設定 → Connect → Phone'), 'send なのに案内文が出た')
+      return { detail: `${ms}ms で失敗、従来の文言のみ` }
+    } finally {
+      host.stallHandshake(false)
+    }
+  })
 } catch (error) {
   console.error('')
   console.error(`E2E harness error: ${error.stack ?? error}`)

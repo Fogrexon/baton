@@ -48,6 +48,8 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
   const identity = { deviceId: deviceIdFor(keys.publicKey), publicKey: keys.publicKey, privateKey: keys.privateKey }
 
   const registry = new DeviceRegistry([], (devices) => log({ event: 'devices', paired: devices.length }))
+  /** true の間はハンドシェイクに答えない（クライアントは無言でタイムアウトする）。 */
+  const stall = { value: false }
 
   /** @type {Record<string, Array<{kind: string, text: string, time: number}>>} */
   const chats = Object.fromEntries(BOTS.map((bot) => [bot.id, []]))
@@ -146,7 +148,14 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
     accessToken: 'e2e-access-token',
     name: 'mock-host',
     admits: (deviceId, identityKey) => registry.admits(deviceId, identityKey),
-    authorize: (deviceId, identityKey, hello) => registry.authorize(deviceId, identityKey, hello),
+    authorize: (deviceId, identityKey, hello) => {
+      if (stall.value) {
+        // 拒否フレームを返さずに黙って待たせる。クライアント側は「時間切れ」になる。
+        log({ event: 'host.stall', device: String(deviceId).slice(0, 12) })
+        return new Promise(() => {})
+      }
+      return registry.authorize(deviceId, identityKey, hello)
+    },
     handle: async (method, params) => {
       if (method !== 'bot') {
         throw Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })
@@ -176,6 +185,11 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
       }
     },
     sent: () => [...sentTexts],
+    /** 本物のホストが黙って切る状況を作る（案内文が pair 以外に出ないことの確認用）。 */
+    stallHandshake(on = true) {
+      stall.value = on !== false
+      log({ event: 'host.stall-mode', on: stall.value })
+    },
     /** 回答待ちカードを 1 枚置く（GUI は 10 秒間隔の state ポーリングで拾う）。 */
     askQuestion({
       question = 'e2e の確認です。よろしいですか？',
