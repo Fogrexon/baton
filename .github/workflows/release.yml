@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Release を作らずに publish の手前まで通す"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -360,10 +365,26 @@ jobs:
             app/desktop/target/universal-apple-darwin/release/bundle
           if-no-files-found: error
 
+  # ── GUI スモーク（Tauri / WebDriver）──
+  # 必須ジョブ。publish はこの成功を needs に含める（失敗したら Release を出さない）。
+  # 中身は .github/workflows/gui-smoke2.yml（単独 workflow_dispatch でも回せる）。
+  # 成果物は同じ run の build-cross / build-macos / build-desktop の artifact から受け取る。
+  gui-smoke2:
+    name: gui-smoke2 (reusable)
+    needs: [build-cross, build-macos, build-desktop]
+    uses: ./.github/workflows/gui-smoke2.yml
+    with:
+      source: artifacts
+    permissions:
+      contents: read
+      actions: read
+
   release:
     name: publish GitHub Release
-    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, gui-smoke2]
+    # タグ push は本番 publish。workflow_dispatch は dry_run=true のときだけここまで通す
+    # （Release は作らない）。
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -383,7 +404,15 @@ jobs:
           sha256sum * | tee SHA256SUMS
           ls -l
 
+      - name: dry run notice
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          echo "dry run: Release は作りません（dist/ と SHA256SUMS まで）"
+          ls -l dist
+
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           tag_name: ${{ github.ref_name }}
           name: win-dev ${{ github.ref_name }}
