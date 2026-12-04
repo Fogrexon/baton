@@ -187,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb webkit2gtk-driver openbox xdotool
+          sudo apt-get install -y xvfb webkit2gtk-driver openbox xdotool xclip
           command -v WebKitWebDriver
           ls -l pkg
           deb="$(realpath "$(ls pkg/*.deb | head -n1)")"
