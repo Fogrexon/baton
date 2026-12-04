@@ -1,19 +1,9 @@
 name: rerun-starved
 
 # GitHub 側の macOS ランナー配布失敗で「runner 未割当のまま cancelled」になった job を、
-# 1 回だけ自動で再実行する。
-#
-# 根拠（2026-12-04 実測）: 該当 job は steps=0 / runner_name 空 / 実行時間 15分02〜03秒で cancelled。
-# 同じ 15 分ちょう㑩で 4 例。こちら側の設定（concurrency の cancel-in-progress、
-# timeout-minutes、別 run からの取り消し）では説明できない。
-#   - release.yml の concurrency は cancel-in-progress: false（job 単位の取り消しは起きない）
-#   - timeout-minutes はどの workflow にも未設定
-#   - workflow は 2 つだけで、run を取り消す処理は無い
-#   - 取り消し時点で同じ concurrency group の別 run は進行していない
-# GitHub-hosted の macOS は runner を確保できないまま約 15 分経つと job を cancelled にする
-# （runner_id: 0 / steps: [] という既知の症状）。
-#
-# 再実行は「失敗した job + 依存 job」に限定する（build などの成功 job は繰り返さない）。
+# 1 回だけ自動で再実行する。根拠と経緯は EVIDENCE/gui-smoke2.txt を参照。
+# 症状: steps=0 / runner_name 空 / 実行時間 15分02〜03秒で cancelled（2026-12-04 に 4 例）。
+# 再実行は「失敗した job + 依存 job」に限定する（build など成功 job は繰り返さない）。
 # publish は gui-smoke2 の needs に入っているので、依存として一緒に戻る。
 
 on:
@@ -73,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          echo "runner 未割当で canceled: ${{ steps.probe.outputs.names }}"
+          echo "runner 未割当で cancelled: ${{ steps.probe.outputs.names }}"
           echo "→ 失敗 job と依存 job を 1 回だけ再実行する"
           gh run rerun "${{ github.event.workflow_run.id }}" \
             --repo "${{ github.repository }}" --failed
