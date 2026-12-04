@@ -302,9 +302,66 @@ jobs:
             gui-smoke-result.json
           if-no-files-found: warn
 
+  build-desktop:
+    name: desktop bundle (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundles: appimage,deb
+            rust_targets: ""
+          - os: windows-latest
+            bundles: nsis
+            rust_targets: ""
+          - os: macos-latest
+            bundles: dmg
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            target_flag: --target universal-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install linux dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libgtk-3-dev libsoup-3.0-dev build-essential pkg-config libssl-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: app/desktop/ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: npm ci
+        working-directory: app/desktop/ui
+        run: npm ci
+
+      - name: build bundles
+        working-directory: app/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx tauri build --bundles ${{ matrix.bundles }} ${{ matrix.target_flag || '' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            app/desktop/target/release/bundle
+            app/desktop/target/universal-apple-darwin/release/bundle
+          if-no-files-found: error
+
   release:
     name: publish GitHub Release
-    needs: [build-cross, build-macos, verify-windows, e2e]
+    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -320,8 +377,9 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           find artifacts -type f -name 'win-dev-*' -exec cp -v {} dist/ \;
+          find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \) -exec cp -v {} dist/ \;
           cd dist
-          sha256sum win-dev-* | tee SHA256SUMS
+          sha256sum * | tee SHA256SUMS
           ls -l
 
       - uses: softprops/action-gh-release@v2
@@ -330,8 +388,4 @@ jobs:
           name: win-dev ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            dist/win-dev-linux-x86_64
-            dist/win-dev-windows-x86_64.exe
-            dist/win-dev-macos-aarch64
-            dist/win-dev-macos-x86_64
-            dist/SHA256SUMS
+            dist/*
