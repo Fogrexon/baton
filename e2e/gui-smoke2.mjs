@@ -602,12 +602,23 @@ try {
         const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
         if (progress === undefined) show('body', String(await driver.bodyText()).slice(0, 400))
         assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
-        await screenshot('pair-progress')
-        const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
-        await screenshot('pair-guidance')
-        assert(text !== undefined, '案内文（QR コードが古い…）が出ない')
+        await screenshot('pair-waiting')
+        // 約 10 秒で待ち状態から抜け、進捗は消える。
+        const gone = await waitFor(
+          async () =>
+            (await driver.js(`return document.querySelector('[data-testid="pairing-progress"]') === null`)) === true,
+          { timeoutMs: 20_000, intervalMs: 300 },
+        )
+        assert(gone === true, 'タイムアウトしても pairing-progress が消えない')
+        const errorBlock = await driver.waitForElement(testid('pairing-error'), { timeoutMs: 8_000 })
+        assert(errorBlock !== undefined, 'pairing-error が出ない')
+        const hint = await driver.waitForElement(testid('pairing-hint'), { timeoutMs: 8_000 })
+        assert(hint !== undefined, 'pairing-hint が出ない')
+        const text = String(await driver.text(hint))
+        await screenshot('pair-error')
+        assert(text.includes('QR コードが古い'), '案内文（QR コードが古い…）が無い')
         assert(text.includes('設定 → Connect → Phone'), '案内文に「設定 → Connect → Phone」が無い')
-        return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
+        return { detail: 'progress → （10 秒）→ 消える → pairing-error / pairing-hint（QR コードが古い / 設定 → Connect → Phone）' }
       } finally {
         clipboard.release?.()
       }
