@@ -17,6 +17,26 @@ use win_dev::worker::{self, Event, Request};
 const DEFAULT_HOTKEY: &str = "Alt+Space";
 const DEFAULT_WATCH: &str = "総指揮";
 
+
+/// Windows の WebDriver 試験用: `--remote-debugging-port=<port>` を WebView2 に渡す。
+/// WIN_DEV_E2E=1 のときだけ有効。それ以外は無視して 1 行警告する。
+#[cfg(target_os = "windows")]
+fn e2e_remote_debugging_arg() -> Option<String> {
+    let requested = std::env::args().find_map(|arg| {
+        arg.strip_prefix("--remote-debugging-port=")
+            .filter(|port| !port.is_empty())
+            .map(str::to_string)
+    });
+    let port = requested?;
+    if std::env::var("WIN_DEV_E2E").ok().as_deref() != Some("1") {
+        eprintln!(
+            "win-dev: --remote-debugging-port={port} ignored (set WIN_DEV_E2E=1 to enable WebDriver testing)"
+        );
+        return None;
+    }
+    Some(format!("--remote-debugging-port={port}"))
+}
+
 struct AppState {
     tx: Sender<Request>,
     hotkey: Mutex<String>,
@@ -303,6 +323,33 @@ pub fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let handle = app.handle().clone();
+
+            // 窓は tauri.conf.json ではなくここで作る（Windows の WebDriver 試験で
+            // WebView2 の引数を足すため）。既定の引数は消さず追記する。
+            {
+                use tauri::{WebviewUrl, WebviewWindowBuilder};
+                let mut builder = WebviewWindowBuilder::new(
+                    &handle,
+                    "main",
+                    WebviewUrl::App("index.html".into()),
+                )
+                .title("win-dev")
+                .inner_size(800.0, 420.0)
+                .min_inner_size(620.0, 320.0)
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .resizable(true)
+                .visible(false);
+                #[cfg(target_os = "windows")]
+                {
+                    if let Some(debug_arg) = e2e_remote_debugging_arg() {
+                        builder = builder.additional_browser_args(&debug_arg);
+                    }
+                }
+                let window = builder.build()?;
+                let _ = window.center();
+            }
 
             // 起動引数 --show: 常駐を待たずに窓を出す（試験・ホットキーなし環境用）。
             if std::env::args().any(|arg| arg == "--show") {
