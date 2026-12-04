@@ -183,7 +183,13 @@ try {
   await step('1. 起動（隠し）+ Alt+Space で窓が出る', async () => {
     guiProcess = launchGui(binPath, { configDir: work })
     await sleep(6000)
-    assert(await gui.alive(), 'GUI プロセスが起動していない')
+    if (!(await gui.alive())) {
+      const logs = `${guiProcess.captured.stdout}${guiProcess.captured.stderr}`.trim()
+      throw new Error(
+        `GUI プロセスが起動していない（exit=${String(guiProcess.child.exitCode)} signal=${String(guiProcess.child.signalCode)}）: ` +
+          (logs === '' ? '(標準出力・標準エラーは空)' : logs.slice(-1500)),
+      )
+    }
     let before = await gui.window()
     show('window before hotkey', JSON.stringify(before))
     if (before.ok === false) {
@@ -309,6 +315,7 @@ try {
     steps: results,
     screenshots: results.flatMap((result) => result.screenshots ?? []),
     host: host === undefined ? null : host.stats(),
+    guiOutput: `${guiProcess?.captured.stdout ?? ''}${guiProcess?.captured.stderr ?? ''}`.slice(-4000),
   }
   try {
     writeFileSync(resultPath, `${JSON.stringify(payload, null, 2)}\n`)
