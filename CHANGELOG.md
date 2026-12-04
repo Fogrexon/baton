@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- GUI を egui から **Tauri v2 + React + TypeScript + Tailwind + shadcn/ui** に載せ替えた
+  - Rust はライブラリ crate（`win-dev`）に切り出し、CLI（`win-dev`）とデスクトップ（`win-dev-desktop`）で共有
+  - Raycast 風の Command UI（cmdk）。回答待ち・最近の返信・Bot・操作のグループ、送信先チップ、@ 補完
+  - 回答カードの詳細パネル（選択肢 / form / inputs / multiSelect / 自由記述）。payload は 0.3.1 と同一
+  - 返信は Markdown（react-markdown + remark-gfm）。待機中はスピナーとフッターの状態
+  - 設定ダイアログ（ホットキー・watch_bot・テーマ・アクセント色・自動起動）
+  - テーマは shadcn の CSS 変数。ダーク既定で OS に追従、アクセント色を 5 色から選択
+  - Tauri plugin: global-shortcut / tray / notification / autostart / clipboard-manager /
+    single-instance / window-state
+  - 配布: Windows NSIS / macOS dmg（universal）/ Linux AppImage + deb。CLI バイナリも従来名で同梱
+- `cargo test` 44 件はライブラリで維持。CLI の挙動は 0.3.1 のまま
+
 ## 0.3.1
 
 - 回答カードの残りを実装:

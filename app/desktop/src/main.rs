@@ -1,0 +1,374 @@
+//! win-dev デスクトップ（Tauri v2）。Rust 側は `win-dev` ライブラリの worker を使う。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+use win_dev::cards::Cards;
+use win_dev::config::{self, Config};
+use win_dev::launcher::{self, Action};
+use win_dev::worker::{self, Event, Request};
+
+const DEFAULT_HOTKEY: &str = "Alt+Space";
+const DEFAULT_WATCH: &str = "総指揮";
+
+struct AppState {
+    tx: Sender<Request>,
+    hotkey: Mutex<String>,
+    cards: Mutex<Cards>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Settings {
+    hotkey: String,
+    watch_bot: String,
+    accent: String,
+    theme: String,
+    autostart: bool,
+    paired: bool,
+    host_name: String,
+    device_id: String,
+    version: String,
+}
+
+fn settings_now() -> Settings {
+    let config = config::load().unwrap_or_default();
+    Settings {
+        hotkey: config.hotkey.clone().unwrap_or_else(|| DEFAULT_HOTKEY.to_string()),
+        watch_bot: config.watch_bot.clone().unwrap_or_else(|| DEFAULT_WATCH.to_string()),
+        accent: config.accent.clone().unwrap_or_else(|| "blue".to_string()),
+        theme: config.theme.clone().unwrap_or_else(|| "system".to_string()),
+        autostart: config.autostart.unwrap_or(false),
+        paired: config.host.is_some(),
+        host_name: config.host.as_ref().map(|host| host.name.clone()).unwrap_or_default(),
+        device_id: config
+            .identity
+            .as_ref()
+            .map(|identity| identity.device_id.clone())
+            .unwrap_or_default(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.center();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+fn toggle_main(app: &AppHandle) {
+    let visible = app
+        .get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    if visible {
+        hide_main(app);
+    } else {
+        show_main(app);
+    }
+}
+
+fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
+    let manager = app.global_shortcut();
+    manager.unregister_all().map_err(|error| error.to_string())?;
+    manager
+        .on_shortcut(spec, |app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                toggle_main(app);
+            }
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn submit(state: State<AppState>, input: String) -> Result<(), String> {
+    let action = launcher::parse_action(&input);
+    if matches!(action, Action::Empty) {
+        return Ok(());
+    }
+    state
+        .tx
+        .send(Request::Action(action))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn answer_question(
+    state: State<AppState>,
+    session_id: String,
+    question_id: String,
+    selected: Vec<String>,
+    custom: String,
+) -> Result<(), String> {
+    state
+        .tx
+        .send(Request::AnswerQuestion {
+            session_id,
+            question_id,
+            selected,
+            custom,
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn answer_view(
+    state: State<AppState>,
+    session_id: String,
+    view_id: String,
+    action: String,
+    values: serde_json::Value,
+) -> Result<(), String> {
+    state
+        .tx
+        .send(Request::AnswerView {
+            session_id,
+            view_id,
+            action,
+            values,
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn refresh(state: State<AppState>) -> Result<(), String> {
+    state
+        .tx
+        .send(Request::Refresh)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle) {
+    hide_main(&app);
+}
+
+#[tauri::command]
+fn show_window(app: AppHandle) {
+    show_main(&app);
+}
+
+#[tauri::command]
+fn get_settings() -> Settings {
+    settings_now()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
+    let mut config = config::load().map_err(|error| error.to_string())?;
+    config.hotkey = Some(settings.hotkey.clone());
+    config.watch_bot = Some(settings.watch_bot.clone());
+    config.accent = Some(settings.accent.clone());
+    config.theme = Some(settings.theme.clone());
+    config.autostart = Some(settings.autostart);
+    config::save(&config).map_err(|error| error.to_string())?;
+
+    register_hotkey(&app, &settings.hotkey)?;
+    *state.hotkey.lock().unwrap() = settings.hotkey.clone();
+
+    apply_autostart(&app, settings.autostart)?;
+    Ok(settings_now())
+}
+
+fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    let result = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    result.map_err(|error| error.to_string())
+}
+
+/// クリップボードの画像を QR として読み、ペアリングを開始する。
+#[tauri::command]
+fn pair_from_clipboard(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let image = match app.clipboard().read_image() {
+        Ok(image) => image,
+        Err(_) => {
+            return Err(
+                "クリップボードに画像がありません（純正 GUI の QR をスクショしてコピーしてください）"
+                    .to_string(),
+            )
+        }
+    };
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    let rgba = image.rgba();
+    let mut luma = Vec::with_capacity(width * height);
+    for pixel in rgba.chunks_exact(4) {
+        let alpha = pixel[3] as f32 / 255.0;
+        let value = (0.2126 * pixel[0] as f32 + 0.7152 * pixel[1] as f32 + 0.0722 * pixel[2] as f32)
+            * alpha
+            + 255.0 * (1.0 - alpha);
+        luma.push(value.clamp(0.0, 255.0) as u8);
+    }
+    let uri = win_dev::qr::uri_from_luma(width, height, &luma).map_err(|error| error.to_string())?;
+    state
+        .tx
+        .send(Request::Action(Action::Pair { uri: Some(uri) }))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn pair_uri(state: State<AppState>, uri: String) -> Result<(), String> {
+    state
+        .tx
+        .send(Request::Action(Action::Pair { uri: Some(uri) }))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn main() {
+    win_dev::install_crypto_provider();
+    let worker = worker::spawn();
+    let tx = worker.tx.clone();
+    let events = worker.rx;
+
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+
+    builder
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main(app);
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .manage(AppState {
+            tx,
+            hotkey: Mutex::new(
+                config::load()
+                    .ok()
+                    .and_then(|config| config.hotkey)
+                    .unwrap_or_else(|| DEFAULT_HOTKEY.to_string()),
+            ),
+            cards: Mutex::new(Cards::default()),
+        })
+        .invoke_handler(tauri::generate_handler![
+            submit,
+            answer_question,
+            answer_view,
+            refresh,
+            hide_window,
+            show_window,
+            get_settings,
+            save_settings,
+            pair_from_clipboard,
+            pair_uri,
+            quit_app
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+
+            // トレイ（表示 / 終了）。
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{TrayIconBuilder, TrayIconEvent};
+                let show = MenuItem::with_id(&handle, "show", "表示", true, None::<&str>)?;
+                let quit = MenuItem::with_id(&handle, "quit", "終了", true, None::<&str>)?;
+                let menu = Menu::with_items(&handle, &[&show, &quit])?;
+                let mut tray = TrayIconBuilder::with_id("main-tray")
+                    .tooltip("win-dev")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => show_main(app),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::DoubleClick { .. } = event {
+                            show_main(tray.app_handle());
+                        }
+                    });
+                if let Some(icon) = handle.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                tray.build(&handle)?;
+            }
+
+            // ホットキー。
+            let hotkey = app
+                .state::<AppState>()
+                .hotkey
+                .lock()
+                .unwrap()
+                .clone();
+            if let Err(error) = register_hotkey(&handle, &hotkey) {
+                eprintln!("win-dev: cannot register the global shortcut {hotkey}: {error}");
+            }
+
+            // フォーカスを失ったら隠す（トレイや他アプリへ移ったとき）。
+            if let Some(window) = app.get_webview_window("main") {
+                let window_for_event = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::Focused(false) = event {
+                        let _ = window_for_event.hide();
+                    }
+                });
+            }
+
+            // worker のイベントをフロントへ流し、着信は通知にも回す。
+            let emit_handle = handle.clone();
+            std::thread::spawn(move || {
+                let mut last_watch = String::new();
+                while let Ok(event) = events.recv() {
+                    if let Event::WatchStatus(text) = &event {
+                        last_watch = text.clone();
+                    }
+                    let _ = emit_handle.emit("worker-event", &event);
+                    if let Event::Incoming { bot, text } = &event {
+                        let visible = emit_handle
+                            .get_webview_window("main")
+                            .and_then(|window| window.is_visible().ok())
+                            .unwrap_or(false);
+                        if !visible {
+                            let _ = emit_handle
+                                .notification()
+                                .builder()
+                                .title(format!("{bot} から新着"))
+                                .body(text.chars().take(180).collect::<String>())
+                                .show();
+                        }
+                    }
+                    let _ = &last_watch;
+                }
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running win-dev");
+}

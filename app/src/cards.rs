@@ -19,13 +19,15 @@ use std::collections::BTreeMap;
 
 pub type InputValues = BTreeMap<String, Value>;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OptionItem {
     pub label: String,
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuestionCard {
     pub session_id: String,
     pub id: String,
@@ -37,7 +39,8 @@ pub struct QuestionCard {
     pub allow_custom: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CardAction {
     pub label: String,
     /// ホストに送る `action`（コンポーネントの id）。
@@ -46,13 +49,15 @@ pub struct CardAction {
     pub values: Value,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChoiceOption {
     pub label: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum InputSpec {
     Slider {
         id: String,
@@ -105,7 +110,8 @@ impl InputSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FormField {
     pub id: String,
     pub label: String,
@@ -115,7 +121,8 @@ pub struct FormField {
     pub read_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FormSpec {
     /// フォームのコンポーネント id（`action` に載せる）。
     pub action: String,
@@ -124,7 +131,8 @@ pub struct FormSpec {
     pub fields: Vec<FormField>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ViewCard {
     pub session_id: String,
     pub id: String,
@@ -136,7 +144,8 @@ pub struct ViewCard {
     pub form: Option<FormSpec>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cards {
     pub questions: Vec<QuestionCard>,
     pub views: Vec<ViewCard>,

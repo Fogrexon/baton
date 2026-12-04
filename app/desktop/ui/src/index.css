@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 240 10% 8%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 8%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 10% 8%;
+    --primary: 221 83% 53%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 5% 96%;
+    --secondary-foreground: 240 6% 12%;
+    --muted: 240 5% 96%;
+    --muted-foreground: 240 4% 42%;
+    --accent: 240 5% 94%;
+    --accent-foreground: 240 6% 12%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 6% 88%;
+    --input: 240 6% 88%;
+    --ring: 221 83% 53%;
+    --radius: 0.75rem;
+  }
+
+  .dark {
+    --background: 240 6% 9%;
+    --foreground: 0 0% 96%;
+    --card: 240 6% 11%;
+    --card-foreground: 0 0% 96%;
+    --popover: 240 6% 11%;
+    --popover-foreground: 0 0% 96%;
+    --primary: 217 91% 60%;
+    --primary-foreground: 240 10% 8%;
+    --secondary: 240 4% 16%;
+    --secondary-foreground: 0 0% 96%;
+    --muted: 240 4% 16%;
+    --muted-foreground: 240 5% 65%;
+    --accent: 240 4% 18%;
+    --accent-foreground: 0 0% 96%;
+    --destructive: 0 62% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 4% 20%;
+    --input: 240 4% 22%;
+    --ring: 217 91% 60%;
+  }
+
+  /* アクセント色（設定で切り替え）。primary と ring だけ差し替える。 */
+  [data-accent="blue"] {
+    --primary: 217 91% 60%;
+    --ring: 217 91% 60%;
+  }
+  :root:not(.dark) [data-accent="blue"] {
+    --primary: 221 83% 53%;
+    --ring: 221 83% 53%;
+  }
+  [data-accent="violet"] {
+    --primary: 262 83% 68%;
+    --ring: 262 83% 68%;
+  }
+  :root:not(.dark) [data-accent="violet"] {
+    --primary: 262 83% 58%;
+    --ring: 262 83% 58%;
+  }
+  [data-accent="green"] {
+    --primary: 152 60% 45%;
+    --ring: 152 60% 45%;
+  }
+  [data-accent="orange"] {
+    --primary: 27 90% 58%;
+    --ring: 27 90% 58%;
+  }
+  [data-accent="rose"] {
+    --primary: 347 77% 60%;
+    --ring: 347 77% 60%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background: transparent;
+  }
+
+  body {
+    @apply text-foreground;
+    font-family: theme("fontFamily.sans");
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+}
+
+/* アプリ全体のパネル。角丸と影は CSS で付ける（透過は OS のコンポジタ依存）。 */
+.win-dev-panel {
+  @apply flex h-full flex-col overflow-hidden rounded-2xl border border-border/70 bg-background/95 text-foreground shadow-2xl backdrop-blur-xl;
+}
+
+/* 返信の Markdown。 */
+.markdown {
+  @apply space-y-2 text-[13.5px] leading-relaxed;
+}
+.markdown h1 {
+  @apply mt-1 text-base font-semibold;
+}
+.markdown h2 {
+  @apply mt-1 text-[15px] font-semibold;
+}
+.markdown h3 {
+  @apply text-sm font-semibold;
+}
+.markdown p {
+  @apply whitespace-pre-wrap;
+}
+.markdown ul {
+  @apply list-disc space-y-0.5 pl-5;
+}
+.markdown ol {
+  @apply list-decimal space-y-0.5 pl-5;
+}
+.markdown code {
+  @apply rounded bg-muted px-1 py-0.5 font-mono text-[12.5px];
+}
+.markdown pre {
+  @apply overflow-x-auto rounded-lg border border-border/60 bg-muted/60 p-3;
+}
+.markdown pre code {
+  @apply bg-transparent p-0;
+}
+.markdown blockquote {
+  @apply border-l-2 border-border pl-3 text-muted-foreground;
+}
+.markdown a {
+  @apply text-primary underline underline-offset-2;
+}
+
+/* スクロールバーを細く。 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-border;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

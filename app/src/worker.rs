@@ -42,7 +42,8 @@ pub enum Request {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum Event {
     /// 画面下の状態行。
     Status(String),

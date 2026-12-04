@@ -1,19 +1,24 @@
-# app — win-dev 0.3.1（DS Bot ランチャー）
+# app — win-dev 0.4.0（DS Bot ランチャー / Tauri v2 + React）
 
 DS Bot をリレーサーバー経由で操作するクライアント。純正スマホアプリと同じ
 リンクプロトコル（v1, Noise IK）を話し、ペアリングしたホストの任意の Bot に
 指示文を送って返信を受け取る。
 
-0.2.0 で Raycast 風ランチャー GUI を追加した。引数なしで起動すると GUI、
-サブコマンド付きなら従来どおりの CLI。
+0.4.0 で GUI を egui から **Tauri v2 + React + TS + shadcn/ui** に載せ替えた。
+Rust 側はライブラリ（`src/lib.rs`）に切り出し、CLI（`win-dev`）とデスクトップ（`desktop/`）が共有する。
 
 プロトコルと設計の詳細は [PROTOCOL.md](PROTOCOL.md)。
 
-## GUI（0.2.0）
+## GUI（0.4.0 / Tauri）
 
 ```
-win-dev            # GUI（常駐。グローバルホットキーで窓を出し入れ）
+win-dev-desktop    # GUI（常駐。グローバルホットキーで窓を出し入れ）
 ```
+
+- フロント: `desktop/ui`（Vite + React + TypeScript + Tailwind + shadcn 風プリミティブ）
+- ホットキー・トレイ・通知・自動起動・クリップボード・多重起動防止・ウィンドウ状態は
+  Tauri 公式 plugin を使う
+- ビルド: `cd desktop/ui && npm ci && cd .. && npx tauri build`（`tauri.conf.json`）
 
 - 既定のホットキーは **Alt+Space**。`~/.config/win-dev/config.json` の `hotkey` で変更できる
   （例 `"hotkey": "Ctrl+Shift+K"`。修飾キー + 1 キー）。

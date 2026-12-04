@@ -23,7 +23,8 @@ pub struct BotClient {
     pub device_id: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BotSummary {
     pub id: String,
     pub name: String,

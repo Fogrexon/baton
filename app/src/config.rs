@@ -20,6 +20,7 @@ pub struct Identity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostInfo {
     pub server: String,
     pub device_id: String,
@@ -43,6 +44,12 @@ pub struct Config {
     /// OS ログイン時の自動起動。
     #[serde(default)]
     pub autostart: Option<bool>,
+    /// アクセント色（shadcn のテーマ名）。
+    #[serde(default)]
+    pub accent: Option<String>,
+    /// 画面テーマ（system / dark / light）。
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 impl Default for Config {
@@ -55,6 +62,8 @@ impl Default for Config {
             hotkey: None,
             watch_bot: None,
             autostart: None,
+            accent: None,
+            theme: None,
         }
     }
 }
