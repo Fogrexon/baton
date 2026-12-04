@@ -35,7 +35,10 @@ $hwnd = [WinDevW]::FindWindow($null, $Title)
 
 switch ($Action) {
   'screenSize' {
-    Write-Output "$([WinDevW]::GetSystemMetrics(0)) $([WinDevW]::GetSystemMetrics(1))"
+    # GetSystemMetrics はこの runner で 0 を返すことがあるので WinForms の Screen を使う
+    # （CopyFromScreen と同じ値になる）。
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    Write-Output "$($bounds.Width) $($bounds.Height)"
   }
   'window' {
     # 隠れているとき MainWindowHandle は 0 になる（= 可視判定に使える）。
