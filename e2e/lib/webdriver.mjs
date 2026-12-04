@@ -63,6 +63,21 @@ export class WebDriver {
     return this.sessionId
   }
 
+  /** 既に起動している WebView2 に msedgedriver で繋ぐ（tauri-driver に起動させない）。 */
+  async newEdgeSession(debuggerAddress) {
+    const value = await this.request('POST', '/session', {
+      capabilities: {
+        alwaysMatch: {
+          browserName: 'msedge',
+          'ms:edgeOptions': { debuggerAddress },
+        },
+      },
+    })
+    this.sessionId = value?.sessionId
+    if (typeof this.sessionId !== 'string') throw new WebDriverError('no sessionId in the response')
+    return this.sessionId
+  }
+
   async deleteSession() {
     if (this.sessionId === undefined) return
     const id = this.sessionId
@@ -185,6 +200,38 @@ export async function startTauriDriver({ port = 4444, nativeDriver, timeoutMs = 
 import { spawn } from 'node:child_process'
 function spawn_tauri_driver(args) {
   return spawn('tauri-driver', args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } })
+}
+
+/** msedgedriver を単体で起動する（WebView2 に debuggerAddress で繋ぐため）。 */
+export async function startMsedgedriver(binaryPath, { port = 9515, timeoutMs = 30_000, log = () => {} } = {}) {
+  const child = spawn(binaryPath, [`--port=${port}`], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const output = { stdout: '', stderr: '' }
+  child.stdout.on('data', (data) => (output.stdout += data.toString('utf8')))
+  child.stderr.on('data', (data) => (output.stderr += data.toString('utf8')))
+  const base = `http://127.0.0.1:${port}`
+  const ready = await waitFor(async () => {
+    try {
+      const response = await fetch(`${base}/status`)
+      const payload = await response.json()
+      return payload?.value?.ready === true || response.ok
+    } catch {
+      return false
+    }
+  }, { timeoutMs, intervalMs: 300 })
+  if (ready === undefined) {
+    child.kill('SIGKILL')
+    throw new WebDriverError(`msedgedriver did not answer on ${base}: ${output.stderr.slice(-500)}`)
+  }
+  log({ event: 'msedgedriver.ready', port })
+  return {
+    driver: new WebDriver(base),
+    output,
+    async stop() {
+      child.kill('SIGTERM')
+      await sleep(400)
+      if (child.exitCode === null) child.kill('SIGKILL')
+    },
+  }
 }
 
 /** コマンドが入っているか（無ければ skip の理由に使う）。 */
