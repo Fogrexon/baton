@@ -1,33 +1,31 @@
 {
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "DS Bot remote launcher (Raycast-style GUI + CLI over the DS Bot relay link)",
   "homepage": "https://github.com/Fogrexon/win-dev",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Fogrexon/win-dev/releases/download/v0.3.1/win-dev-windows-x86_64.exe#/win-dev.exe",
-      "hash": "846c45983e231b8b3a27b4bd5e3a874978b41900e78a7f6d01525106607dfc2e"
+      "url": "https://github.com/Fogrexon/win-dev/releases/download/v0.4.0/win-dev_0.4.0_x64-setup.exe",
+      "hash": "ee1b2c746d92b3eb75737ae81ee9ecf33dfbd75245a9bd9c883797ea1525d906"
     }
   },
-  "bin": [
-    [
-      "win-dev.exe",
-      "win-dev"
+  "installer": {
+    "script": [
+      "Start-Process \"$dir\\$fname\" -ArgumentList '/S' -Wait"
     ]
-  ],
-  "shortcuts": [
-    [
-      "win-dev.exe",
-      "win-dev"
+  },
+  "uninstaller": {
+    "script": [
+      "Start-Process \"$env:LOCALAPPDATA\\win-dev\\uninstall.exe\" -ArgumentList '/S' -Wait"
     ]
-  ],
+  },
   "checkver": {
     "github": "https://github.com/Fogrexon/win-dev"
   },
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/Fogrexon/win-dev/releases/download/v$version/win-dev-windows-x86_64.exe#/win-dev.exe"
+        "url": "https://github.com/Fogrexon/win-dev/releases/download/v$version/win-dev_$version_x64-setup.exe"
       }
     }
   }
