@@ -1,0 +1,21 @@
+win-dev e2e — 同梱する第三者ソフトウェアの表示
+================================================
+
+e2e/vendor/link.js
+------------------
+DS Bot のリンクプロトコル v1 実装の配布用バンドル。クライアント側
+(RelayTransport / SecureTransport / RpcClient) と ホスト側 (HostLink /
+DeviceRegistry) を含む。模擬ホストはこの HostLink をそのまま使っている。
+
+  出所        : DS Bot (npm パッケージ ds-bot) 0.4.6 に同梱の link.js
+  取得元      : ds-bot パッケージのルートにある link.js
+  取得時の sha256
+              : 8bb1852824048da071a4a0a38b7d04b56510ca6d0d5d6966934ca5c07e0ee144
+  ライセンス  : Apache License 2.0（全文は e2e/LICENSE）
+  変更        : なし（無改変のまま同梱。読み込みは lib/mock-host.mjs が行う）
+
+link.js は `npm run build` で生成されたバンドルで、先頭にその旨が書かれている。
+本リポジトリはこれを再生成しない（上流のビルドに依存しないため）。
+
+ライセンス全文は e2e/LICENSE に置いてある。Apache-2.0 の帰属表示を保つため、
+この NOTICE を削除しないこと。

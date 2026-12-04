@@ -1,0 +1,17 @@
+{
+  "name": "win-dev-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "win-dev 相互接続 E2E（模擬ホスト + ローカルリレー + 実バイナリ）",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "e2e": "node run-e2e.mjs"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.3"
+  }
+}
