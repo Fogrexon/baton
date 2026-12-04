@@ -1,0 +1,143 @@
+# PROTOCOL — win-dev が話す DS Bot リンクプロトコル v1
+
+win-dev は DS Bot 純正スマホアプリと同じプロトコルで、リレーサーバー越しに
+デスクトップ側の DS Bot（ホスト）と通信する。正は `ds-bot/link.js`
+（クライアント側 `RelayTransport` / `SecureTransport` / `RpcClient`、サーバー側 `HostLink`）。
+この文書は Rust 実装（`app/src`）が何をどう再現しているかの設計メモ。
+
+リレーは内容を復号できない。平文に関わる秘密（だれが誰に何を送ったか、鍵）は
+両端だけが持つ。リレーはパス秘密（`/<secret>/v1/link`）で入口だけ絞る。
+
+## 1. 全体像
+
+```
+win-dev(CLI)                     relay                      DS Bot host
+  RelaTransport ──wss──>  /<secret>/v1/link  ──wss──>  HostLink
+  SecureTransport（Noise IK, 平文は端末間だけ）
+  RpcClient ── rpc.request{meth:"bot"} ──> phone.js callBot → channel.js の endpoint
+```
+
+- ホストは常時アウトバウンド接続だけを行う（ポート開放なし）。
+- クライアントは `connect.request` を出し、リレーがホストへ `connect.incoming` を渡して対応付ける。
+
+## 2. 制御フレーム
+
+WebSocket の**テキスト**フレームに JSON。封筒は 5 フィールド固定:
+
+```json
+{"v":1,"id":"<random>","type":"<type>","timestamp":<ms>,"payload":{...}}
+```
+
+| type | 向き | 用途 |
+|---|---|---|
+| `hello` | 両端 → relay | `{role, deviceId, identityKey, accessToken, protocols:[1], capabilities:["transport.relay"]}` |
+| `hello.ack` | relay → 両端 | `{protocol, capabilities, maxControlFrameBytes, maxRelayFrameBytes}` |
+| `connect.request` | client → relay | `{hostDeviceId}` |
+| `connect.incoming` | relay → host | `{connectionId, clientDeviceId, clientIdentityKey}` |
+| `connect.accepted` | host → relay → client | `{connectionId}` |
+| `connect.rejected` | host/relay → 相手 | `{connectionId, code, message}`（例 `NOT_PAIRED`, `HOST_OFFLINE`, `HOST_BUSY`） |
+| `secure.handshake` | 両端 | `{connectionId, targetDeviceId, step, data(Base64URL)}` |
+| `relay` | 両端 | `{connectionId, targetDeviceId, counter, ciphertext(Base64URL)}` |
+| `ping` / `pong` | 両者 | relay の死活監視（JSON 制御フレーム。WebSocket の Ping とは別） |
+| `error` | relay → 端末 | `{connectionId, code, message}` |
+
+上限: 制御 64 KiB、relay 1 MiB（`hello.ack` の値とプロトコル上限の小さい方）。
+`relay` の `counter` は**接続ごとに 0 から単調増加**。受信側は前回より大きいことを要求する。
+
+## 3. 暗号（Noise IK）
+
+- スイート: `Noise_IK_25519_ChaChaPoly_SHA256`
+- 役割: クライアント = initiator、ホスト = responder
+- クライアントはホストの静的公開鍵をペアリング時に取得済み（IK の `rs`）
+- prologue（バイト列そのまま）:
+
+```
+DS-BOT-LINK\0v=1\0connection=<connectionId>\0host=<hostDeviceId>\0client=<clientDeviceId>
+```
+
+- メッセージ 1: クライアント → ホスト。ペイロードは handshake hello（下記）
+- メッセージ 2: ホスト → クライアント。ペイロードはホストの hello（`{name}`）
+- 完了後、`remote static` がペアリング時の鍵と一致することを検証する（不一致は `PEER_IDENTITY_MISMATCH`）
+- transport メッセージは 48 KiB ごとに分割し、17 バイトのヘッダを付ける:
+  magic `DSBF`(4) / version=1(1) / messageId(u32 BE) / index(u16 BE) / total(u16 BE) / totalBytes(u32 BE)。
+  受信側は順序・長さ・総数を検査して組み立てる（最大 4 MiB）。
+
+### 端末 ID
+
+```
+deviceId = "d-" + base64url( sha256(x25519_public_key)[0..16] )
+```
+
+鍵は Base64URL（パディング無し）。ペアリング URI の `host` と `key` はこの関係を満たす必要がある。
+
+## 4. ペアリング
+
+URI 形式（QR に載る）:
+
+```
+dsbot://pair?v=1&server=<wss url>&host=<hostDeviceId>&key=<hostPublicKey>&code=<pairing code>&name=<host name>
+```
+
+- ホストは `phone-pair` で使い捨てコードを発行する（未使用の間だけ有効、5 分）。
+- クライアントは handshake hello に `{"name": "<device name>", "pairingCode": "<code>"}` を載せる。
+- ホストは `authorize()` で、既知の端末か・コードが一致するかを判定。成功で端末を登録し、コードを消費する。
+- 未登録かつコード無し（または消費済み）→ `NOT_PAIRED` で `connect.rejected`。
+- `server` にはリレーの URL がそのまま入るため、クライアントはパス秘密を別途持たない。
+
+## 5. RPC
+
+handshake 完了後の平文は `rpc.*` メッセージ（制御フレームと同じ封筒）:
+
+```json
+{"v":1,"id":"<id>","type":"rpc.request","timestamp":<ms>,"payload":{"method":"bot","params":{...}}}
+```
+
+- ホストが受ける method は `bot` のみ。それ以外は `METHOD_NOT_FOUND`。
+- `params` は `{endpoint, payload, state?}`。`endpoint` はホストの channel.js と同じ名前。
+- 応答: `rpc.response {requestId, result}` または `rpc.error {requestId, code, message}`。
+- `result` の形は `{ok:true, value}` / `{ok:false, error:{code,message,details}}`。
+
+### 本実装が使う endpoint
+
+| endpoint | payload | 返り値 |
+|---|---|---|
+| `state` | なし | `{revision, bots:[{id,name,sessionId,model,...}], work:{bots:{...}}, ...}` |
+| `send` | `{sessionId, text, mode:"queue"}` | `true`（受理しただけ。返信は `chat` で読む） |
+| `chat` | `{botId, cursor?}` | `{sessionId, items:[{kind:"user"/"bot", text, time}], cursor}` |
+
+- Bot 名 → `sessionId` の解決は `state` の `bots[]` を名前一致で引く。
+- 返信の待ち合わせは `chat` の新着 `kind:"bot"` を一定間隔で読み、文面が安定したら表示する
+  （v0.1 はポーリング。`event` の購読はしていない）。
+
+## 6. ローカル保存
+
+`dirs::config_dir()/win-dev/config.json`（Unix は 0600、ディレクトリ 0700）。
+
+```json
+{
+  "version": 1,
+  "identity": {"device_id": "d-...", "public_key": "...", "private_key": "..."},
+  "host": {"server": "wss://relay.../<secret>/v1/link", "device_id": "d-...", "identity_key": "...", "name": "..."},
+  "paired_at": 1700000000000
+}
+```
+
+- 秘密鍵はこのファイルだけに置く。ログ・表示・コミットには出さない。
+- `win-dev status` の表示ではサーバ URL のパスを `***` で伏せる。
+- `WIN_DEV_CONFIG_DIR` でディレクトリを差し替えられる（相互接続試験で使用）。
+
+## 7. CLI
+
+```
+win-dev pair <dsbot://...>     ペアリング（成功時に state を 1 回読んで疎通確認）
+win-dev status                 接続して Bot 一覧と状態を表示
+win-dev send [--to 総指揮] [--no-wait] [--timeout 300] <text>...
+```
+
+終了コード: 0 成功 / 1 エラー（接続・RPC 含む） / 3 返信待ちのタイムアウト。
+
+## 8. 未実装（第 2 段以降）
+
+- イベント購読（`live` の push）と GUI（Raycast 風ランチャー）
+- 画像・ファイル送信（`image` / `file` endpoint と staging）
+- 再接続の常駐化（v0.1 は 1 コマンド 1 接続）

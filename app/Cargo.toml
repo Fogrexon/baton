@@ -1,13 +1,31 @@
 [package]
 name = "win-dev"
-version = "0.0.3"
+version = "0.1.0"
 edition = "2021"
-description = "win-dev minimal console app (hello level)"
+rust-version = "1.80"
+description = "win-dev: DS Bot remote launcher client (relay link protocol v1)"
 license = "MIT"
 
 [[bin]]
 name = "win-dev"
 path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+dirs = "5"
+futures-util = "0.3"
+rand = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+snow = "0.9"
+thiserror = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+url = "2"
 
 [profile.release]
 opt-level = "z"
