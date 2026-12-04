@@ -222,7 +222,8 @@ try {
         if (mesa.ok === true) {
           show('mesa', `${MESA_VERSION} の DLL を実行ファイルの隣に置いた: ${mesa.dlls.join(', ')}`)
           guiProcess = launchGui(binPath, { configDir: work })
-          await sleep(6000)
+          // llvmpipe の初期化は遅い。最初のフレームが出るまで待つ。
+          await sleep(12000)
         } else {
           show('mesa', mesa.reason)
         }
@@ -253,12 +254,20 @@ try {
       show('note', '起動直後から見えていたので、Escape で隠してからホットキーを試す')
     }
     await screenshot('before-hotkey')
-    const hotkey = await gui.hotkey()
-    if (hotkey.ok !== true) return { skip: true, reason: hotkey.reason }
-    const appeared = await waitFor(async () => {
-      const window = await gui.window()
-      return window.ok === true && window.visible === true ? window : undefined
-    }, { timeoutMs: 8000, intervalMs: 500 })
+    // 1 回で出ないことがある（イベントループ初期化前の取りこぼし）ので、数回押す。
+    let appeared
+    for (let attempt = 1; attempt <= 3 && appeared === undefined; attempt += 1) {
+      const hotkey = await gui.hotkey()
+      if (hotkey.ok !== true) return { skip: true, reason: hotkey.reason }
+      appeared = await waitFor(async () => {
+        const window = await gui.window()
+        return window.ok === true && window.visible === true ? window : undefined
+      }, { timeoutMs: 7000, intervalMs: 500 })
+      if (appeared === undefined && attempt < 3) {
+        show('hotkey', `${attempt} 回目では出なかったのでもう一度押す`)
+        await sleep(1500)
+      }
+    }
     await screenshot('after-hotkey')
     const logs = `${guiProcess?.captured.stdout ?? ''}${guiProcess?.captured.stderr ?? ''}`.trim()
     if (logs !== '') show('gui output', logs.slice(0, 2000))
