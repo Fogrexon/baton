@@ -274,8 +274,8 @@ export function platformGui() {
 }
 
 /** GUI を引数なしで起動する（detached）。 */
-export function launchGui(binPath, { configDir, env = {} }) {
-  const child = spawn(binPath, [], {
+export function launchGui(binPath, { configDir, env = {}, args = [] }) {
+  const child = spawn(binPath, args, {
     env: { ...process.env, WIN_DEV_CONFIG_DIR: configDir, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: false,

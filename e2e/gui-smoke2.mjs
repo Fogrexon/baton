@@ -77,6 +77,32 @@ const assert = (condition, message) => {
 
 const testid = (name) => `[data-testid="${name}"]`
 
+/** v0.4.2 のグローバルエラー記録（error / unhandledrejection / React）。無い版は null。 */
+async function readErrors() {
+  if (driver === undefined) return null
+  try {
+    const value = await driver.js(
+      'return (typeof window.__winDevErrors === "undefined") ? null : window.__winDevErrors.slice()',
+    )
+    return Array.isArray(value) ? value.map(String) : null
+  } catch {
+    return null
+  }
+}
+
+/** Tauri の command を execute/async で呼ぶ（Promise を待つ）。 */
+async function invoke(command) {
+  const script =
+    `const done = arguments[arguments.length - 1];` +
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}).then(` +
+    `(v) => done(v === undefined ? null : v), (e) => done({ __error: String(e) }));`
+  const value = await driver.jsAsync(script)
+  if (value !== null && typeof value === 'object' && '__error' in value) {
+    throw new Error(`${command}: ${value.__error}`)
+  }
+  return value
+}
+
 async function screenshot(label) {
   shotIndex += 1
   const path = join(shotsDir, `${process.platform}-${String(shotIndex).padStart(2, '0')}-${label}.png`)
@@ -101,6 +127,7 @@ async function screenshot(label) {
 async function step(name, fn) {
   current = { name, output: [], screenshots: [], detail: '', reason: '' }
   const started = Date.now()
+  const errorsBefore = await readErrors()
   console.log('')
   console.log(`── ${name} ${'─'.repeat(Math.max(0, 52 - name.length))}`)
   let record
@@ -117,6 +144,21 @@ async function step(name, fn) {
     record = { ...current, status: 'fail', detail: String(error.message ?? error) }
     console.log(`  ${paint('FAIL', 'red')}: ${record.detail}`)
   }
+  // 段の前後で window.__winDevErrors が増えていれば、その段は失敗として扱う。
+  const errorsAfter = await readErrors()
+  const fresh =
+    Array.isArray(errorsBefore) && Array.isArray(errorsAfter) ? errorsAfter.slice(errorsBefore.length) : []
+  record.errors = fresh
+  if (fresh.length > 0) {
+    const note = `window.__winDevErrors に ${fresh.length} 件: ${fresh.join(' | ')}`
+    if (record.status === 'pass') {
+      record.status = 'fail'
+      record.detail = `${record.detail ? `${record.detail} / ` : ''}${note}`.slice(0, 900)
+    } else {
+      record.detail = `${record.detail} / ${note}`.slice(0, 1200)
+    }
+    console.log(`  ${paint('FAIL', 'red')}: ${note.slice(0, 500)}`)
+  }
   record.ms = Date.now() - started
   results.push(record)
   current = null
@@ -125,7 +167,12 @@ async function step(name, fn) {
 
 /** WebDriver が無い/未接続の段で使う共通ガード。 */
 function guardWebDriver() {
-  if (!useWebDriver) return { skip: true, reason: 'WebDriver が無い環境（macOS）' }
+  if (!useWebDriver) {
+    return {
+      skip: true,
+      reason: 'macOS は tauri-driver 非対応で WebView の DOM を操作できない（窓表示と送信は osascript で別途確認）',
+    }
+  }
   if (mode === 'connect') return { skip: true, reason: 'v0.4.1 には data-testid が無いため接続確認のみ（GUI_SMOKE_MODE=connect）' }
   return undefined
 }
@@ -147,9 +194,13 @@ async function connectWindows() {
   if (typeof driverPath !== 'string' || driverPath.trim() === '') {
     throw new WebDriverError('TAURI_NATIVE_DRIVER (msedgedriver.exe) が要る')
   }
+  // v0.4.2 の受け口: WIN_DEV_E2E=1 のときだけ --remote-debugging-port=<port> を
+  // WebView2 の additionalBrowserArgs に流す（環境変数 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS は
+  // wry が API 経由で args を渡すため無視される）。
   appProcess = launchGui(appPath, {
     configDir: work,
-    env: { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` },
+    env: { WIN_DEV_E2E: '1' },
+    args: [`--remote-debugging-port=${DEBUG_PORT}`],
   })
   const devtools = await waitFor(async () => {
     try {
@@ -299,14 +350,17 @@ try {
     if (guard !== undefined) return guard
     const before = await driver.js('return document.visibilityState')
     show('visibility before', String(before))
-    await driver.js('return window.__TAURI_INTERNALS__.invoke("show_window")')
-    await sleep(1500)
-    const after = await driver.js('return document.visibilityState')
+    await invoke('show_window')
+    // GTK の map は非同期なので、visible になるまで待つ（Pod で実測）。
+    const after = await waitFor(() => driver.js('return document.visibilityState'), {
+      timeoutMs: 15_000,
+      intervalMs: 300,
+    }).then(async () => driver.js('return document.visibilityState'))
     show('visibility after', String(after))
     await screenshot('window-shown')
-    await driver.js('return window.__TAURI_INTERNALS__.invoke("hide_window")')
+    await invoke('hide_window')
     await sleep(800)
-    await driver.js('return window.__TAURI_INTERNALS__.invoke("show_window")')
+    await invoke('show_window')
     await sleep(1000)
     const log = `${appProcess?.captured.stdout ?? ''}${appProcess?.captured.stderr ?? ''}${tauriDriver?.output.stderr ?? ''}`
     const failed = /cannot register the global shortcut/.test(log)
@@ -416,11 +470,11 @@ try {
   await step('7. 通知（隠している間の新着・参考）', async () => {
     const guard = guardWebDriver()
     if (guard !== undefined) return guard
-    await driver.js('return window.__TAURI_INTERNALS__.invoke("hide_window")')
+    await invoke('hide_window')
     await sleep(1000)
     host.postBotMessage('通知のテストです（GUI は隠れています）')
     await sleep(13_000)
-    await driver.js('return window.__TAURI_INTERNALS__.invoke("show_window")')
+    await invoke('show_window')
     await sleep(1200)
     await screenshot('notify')
     const shown = await driver.js('return document.body.innerText.includes("通知のテストです")')
