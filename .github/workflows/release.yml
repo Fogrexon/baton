@@ -357,8 +357,16 @@ jobs:
           for file in "${candidates[@]}"; do
             parent="$(dirname "$file")"
             case "$parent" in
-              */bundle/appimage|*/bundle/deb|*/bundle/nsis|*/bundle/dmg|*/dist-linux-windows|*/dist-macos)
+              */dist-linux-windows|*/dist-macos)
                 kept+=("$file") ;;
+              */bundle/nsis)
+                case "$file" in *-setup.exe) kept+=("$file") ;; esac ;;
+              */bundle/dmg)
+                case "$file" in *.dmg) kept+=("$file") ;; esac ;;
+              */bundle/appimage)
+                case "$file" in *.AppImage) kept+=("$file") ;; esac ;;
+              */bundle/deb)
+                case "$file" in *.deb) kept+=("$file") ;; esac ;;
             esac
           done
           echo "candidate files in distribution positions: ${#kept[@]}"
