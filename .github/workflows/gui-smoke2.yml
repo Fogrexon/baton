@@ -1,0 +1,175 @@
+name: gui-smoke2
+
+# Tauri 版（v0.4.0〜）の GUI スモーク。Release の成果物を実際にインストールして起動する。
+# 参考ジョブ扱い（continue-on-error）。release の needs には入れていない。
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "対象の Release タグ"
+        default: "v0.4.0"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  gui-smoke2:
+    name: gui-smoke2 (${{ matrix.os }})
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || 'v0.4.0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: install e2e dependencies
+        working-directory: e2e
+        shell: bash
+        run: npm ci --no-audit --no-fund
+
+      - name: download the release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --dir pkg
+          ls -l pkg
+
+      - name: install tauri-driver (unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          cargo install tauri-driver --locked
+
+      - name: install tauri-driver (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo install tauri-driver --locked
+
+      # ── Windows: setup.exe を /S で入れて、WebView2 に合う msedgedriver を用意する ──
+      - name: install the app and msedgedriver (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem pkg -Filter "*-setup.exe" | Select-Object -First 1
+          if ($null -eq $setup) { throw "setup.exe が無い" }
+          Write-Host "installing $($setup.Name)"
+          Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+
+          $exe = Get-ChildItem -Path $env:LOCALAPPDATA -Filter "win-dev.exe" -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($null -eq $exe) { throw "インストールされた win-dev.exe が見つからない" }
+          Write-Host "app: $($exe.FullName)"
+
+          $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $ver = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          Write-Host "WebView2 runtime: $ver"
+          if ([string]::IsNullOrWhiteSpace($ver)) { throw "WebView2 の版が取れない" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "msedgedriver.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "msedgedriver"
+          $url = "https://msedgedriver.microsoft.com/$ver/edgedriver_win64.zip"
+          try {
+            Invoke-WebRequest -Uri $url -OutFile $zip -ErrorAction Stop
+          } catch {
+            $major = ($ver -split '\.')[0]
+            $stable = (Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/LATEST_RELEASE_$major" -UseBasicParsing).Content.Trim()
+            Write-Host "fallback msedgedriver: $stable"
+            Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$stable/edgedriver_win64.zip" -OutFile $zip
+          }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $driver = Get-ChildItem $dir -Filter "msedgedriver.exe" -Recurse | Select-Object -First 1
+          if ($null -eq $driver) { throw "msedgedriver.exe が見つからない" }
+          Write-Host "driver: $($driver.FullName)"
+
+          $exe.FullName | Out-File -Encoding utf8 exe-path.txt
+          $driver.FullName | Out-File -Encoding utf8 driver-path.txt
+
+      - name: run gui smoke (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAURI_NATIVE_DRIVER: ""
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
+          $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
+          node e2e/gui-smoke2.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # ── Linux: .deb を入れて WebKitWebDriver で操作する ──
+      - name: install the app and WebKitWebDriver (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb webkit2gtk-driver
+          deb="$(ls pkg/*.deb | head -n1)"
+          echo "installing $deb"
+          sudo apt-get install -y -qq "$deb"
+          command -v win-dev
+
+      - name: run gui smoke (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WIN_DEV_BIN="$(command -v win-dev)"
+          xvfb-run -a -s "-screen 0 1280x800x24" node e2e/gui-smoke2.mjs
+
+      # ── macOS: .dmg を展開して osascript で操作する（tauri-driver 非対応） ──
+      - name: install the app (macos)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$(ls pkg/*.dmg | head -n1)"
+          mount=/tmp/win-dev-dmg
+          hdiutil attach "$dmg" -nobrowse -quiet -mountpoint "$mount"
+          app="$(ls -d "$mount"/*.app | head -n1)"
+          mkdir -p "$HOME/Applications"
+          ditto "$app" "$HOME/Applications/win-dev.app"
+          hdiutil detach "$mount" -quiet || true
+          xattr -dr com.apple.quarantine "$HOME/Applications/win-dev.app" || true
+          bin="$(find "$HOME/Applications/win-dev.app/Contents/MacOS" -type f -perm +111 | head -n1)"
+          echo "app binary: $bin"
+          echo "$bin" > mac-bin.txt
+          "$bin" --version || true
+
+      - name: run gui smoke (macos)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WIN_DEV_BIN="$(cat mac-bin.txt)"
+          node e2e/gui-smoke2.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-smoke2-${{ matrix.os }}
+          path: |
+            gui-shots2
+            gui-smoke2-result.json
+          if-no-files-found: warn
