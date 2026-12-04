@@ -47,6 +47,8 @@ import {
 import { cn } from "@/lib/utils"
 import { normalizeEvent } from "@/lib/events"
 import { describeError } from "@/lib/messages"
+import { PairingPanel } from "@/components/PairingPanel"
+import { type PairingState, IDLE, beginPairing, failPairing, finishPairing } from "@/lib/pairing"
 import type {
   CardAction,
   Cards,
@@ -80,7 +82,7 @@ export default function App() {
   const [detail, setDetail] = React.useState<Detail | null>(null)
   const [settings, setSettings] = React.useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
-  const [pairing, setPairing] = React.useState(false)
+  const [pairing, setPairing] = React.useState<PairingState>(IDLE)
   const pairingRef = React.useRef(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
@@ -129,18 +131,19 @@ export default function App() {
           setCards(event.data)
           break
         case "error": {
-          const message = describeError(event.data, pairingRef.current ? "pair" : "other")
+          const wasPairing = pairingRef.current
+          const message = describeError(event.data, wasPairing ? "pair" : "other")
           setStatus(message)
           toast.error(message)
           setBusy(false)
           pairingRef.current = false
-          setPairing(false)
+          setPairing(wasPairing ? failPairing(message) : IDLE)
           break
         }
         case "done":
           setBusy(false)
           pairingRef.current = false
-          setPairing(false)
+          setPairing((before) => (before.status === "waiting" ? finishPairing() : before))
           break
       }
     })
@@ -230,17 +233,30 @@ export default function App() {
   const sending = input.trim() !== "" && mention === null
   const targetName = target ?? DEFAULT_TARGET
 
+  const startPairing = React.useCallback(() => {
+    pairingRef.current = true
+    setPairing(beginPairing())
+    setBusy(true)
+  }, [])
+
   const submitText = React.useCallback(
     (text: string) => {
       const value = (target ? `@${target} ` : "") + text
       setInput("")
       setBusy(true)
+      // `pair` の単独入力と `pair dsbot://...` はどちらもバックエンドでペアリングになる。
+      if (target === null && /^pair(\s|$)/.test(text.trim())) {
+        startPairing()
+      } else {
+        // 別の操作を始めたら、前回のペアリング失敗の案内は片付ける。
+        setPairing((before) => (before.status === "failed" ? IDLE : before))
+      }
       invoke("submit", { input: value }).catch((error) => {
         toast.error(String(error))
         setBusy(false)
       })
     },
-    [target],
+    [target, startPairing],
   )
 
   const runAction = React.useCallback((action: "status" | "pair" | "settings" | "quit") => {
@@ -258,13 +274,16 @@ export default function App() {
       invoke("submit", { input: "status" }).catch((error) => toast.error(String(error)))
     }
     if (action === "pair") {
-      setBusy(true)
+      startPairing()
       invoke("pair_from_clipboard").catch((error) => {
-        toast.error(String(error))
+        const message = describeError(String(error), "pair")
+        pairingRef.current = false
+        setPairing(failPairing(message))
+        toast.error(message)
         setBusy(false)
       })
     }
-  }, [])
+  }, [startPairing])
 
   const selectBot = (name: string) => {
     setTarget(name)
@@ -348,15 +367,7 @@ export default function App() {
               </div>
 
               <div className="relative min-h-0">
-              {pairing && (
-                <div
-                  data-testid="pairing-progress"
-                  className="mx-2 mt-2 flex items-center gap-2.5 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-[13px] text-muted-foreground"
-                >
-                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                  DS Bot の応答を待っています…
-                </div>
-              )}
+              <PairingPanel state={pairing} />
               <Command.List className="overflow-y-auto px-2 py-2" style={{ maxHeight: 418 }}>
                 <Command.Empty className="px-3 py-8 text-center text-[14px] text-muted-foreground">
                   該当なし
