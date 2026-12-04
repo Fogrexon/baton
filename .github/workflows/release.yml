@@ -1,0 +1,163 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-cross:
+    name: build linux + windows (self-hosted)
+    runs-on: [self-hosted, winci]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: read version
+        id: ver
+        shell: bash
+        run: echo "version=$(sed -n 's/^version = \"\(.*\)\"/\1/p' app/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+
+      - name: build linux x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path app/Cargo.toml --target x86_64-unknown-linux-gnu
+          mkdir -p dist
+          cp -v app/target/x86_64-unknown-linux-gnu/release/win-dev dist/win-dev-linux-x86_64
+
+      - name: build windows x86_64 (gnu)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path app/Cargo.toml --target x86_64-pc-windows-gnu
+          cp -v app/target/x86_64-pc-windows-gnu/release/win-dev.exe dist/win-dev-windows-x86_64.exe
+
+      - name: run linux binary and check output
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="Hello, Windows! (win-dev ${{ steps.ver.outputs.version }})"
+          out="$(./dist/win-dev-linux-x86_64)"
+          echo "linux output: $out"
+          echo "expected    : $expected"
+          [ "$out" = "$expected" ] || { echo "::error::linux output mismatch"; exit 1; }
+          echo "LINUX RUN OK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-windows
+          path: |
+            dist/win-dev-linux-x86_64
+            dist/win-dev-windows-x86_64.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: build macos aarch64 + x86_64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: read version
+        id: ver
+        shell: bash
+        run: echo "version=$(sed -n 's/^version = \"\(.*\)\"/\1/p' app/Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+
+      - name: add rust targets
+        shell: bash
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: build and run both architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="Hello, Windows! (win-dev ${{ steps.ver.outputs.version }})"
+          mkdir -p dist
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            case "$t" in
+              aarch64-apple-darwin) out="dist/win-dev-macos-aarch64" ;;
+              x86_64-apple-darwin)  out="dist/win-dev-macos-x86_64" ;;
+            esac
+            cargo build --release --locked --manifest-path app/Cargo.toml --target "$t"
+            cp -v "app/target/$t/release/win-dev" "$out"
+            got="$("$out")"
+            echo "$t output: $got"
+            [ "$got" = "$expected" ] || { echo "::error::macos output mismatch for $t"; exit 1; }
+          done
+          file dist/win-dev-macos-aarch64 dist/win-dev-macos-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: |
+            dist/win-dev-macos-aarch64
+            dist/win-dev-macos-x86_64
+          if-no-files-found: error
+
+  verify-windows:
+    name: verify on real Windows
+    needs: build-cross
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-windows
+          path: dist
+
+      - name: run windows exe and check output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "OS: $([Environment]::OSVersion.VersionString)"
+          $version = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $expected = "Hello, Windows! (win-dev $version)"
+          $out = & ".\dist\win-dev-windows-x86_64.exe"
+          $code = $LASTEXITCODE
+          Write-Host "windows output: $out"
+          Write-Host "expected      : $expected"
+          Write-Host "exit code     : $code"
+          if ($code -ne 0) { throw "non-zero exit code: $code" }
+          if ($out -ne $expected) { throw "output mismatch: expected '$expected', got '$out'" }
+          Write-Host "WINDOWS RUN OK"
+
+  release:
+    name: publish GitHub Release
+    needs: [build-cross, build-macos, verify-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: collect artifacts and build SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f -name 'win-dev-*' -exec cp -v {} dist/ \;
+          cd dist
+          sha256sum win-dev-* | tee SHA256SUMS
+          ls -l
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: win-dev ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/win-dev-linux-x86_64
+            dist/win-dev-windows-x86_64.exe
+            dist/win-dev-macos-aarch64
+            dist/win-dev-macos-x86_64
+            dist/SHA256SUMS
