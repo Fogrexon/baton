@@ -533,41 +533,6 @@ try {
     return { detail: `action=${reply.action} fields=${JSON.stringify(fields)}` }
   })
 
-  // ── 5b. GUI: 誤ったコードで pair → 案内 ────────────────────
-  // 本物の DS Bot は「受付中に誤ったコード」だと拒否フレームを返さずトンネルを切る。
-  // コマンドパレットの pair 行（クリップボードの QR を読む）から同じ状況を作り、
-  // 進捗表示（pairing-progress）→ 案内文（QR コードが古い / 設定 → Connect → Phone）を確かめる。
-  await step('5b. GUI: 誤ったコードで pair → 案内', async () => {
-    const guard = guardWebDriver()
-    if (guard !== undefined) return guard
-    host.silentWrongCode(true)
-    const pairing = host.newPairing()
-    const badUri = pairing.uri.replace(/([?&]code=)[^&]*/, '$1gui-stale-code')
-    const png = join(work, 'stale-qr.png')
-    await writePairingQr(badUri, png)
-    const clipboard = await setClipboardImage(png)
-    if (clipboard.ok !== true) return { skip: true, reason: clipboard.reason }
-    try {
-      const row = await driver.waitForElement(`${testid('cmd-row')}[data-id="pair"]`, { timeoutMs: 15_000 })
-      assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
-      await driver.click(row)
-      const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
-      if (progress === undefined) {
-        show('body', String(await driver.bodyText()).slice(0, 400))
-      }
-      assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
-      await screenshot('pair-progress')
-      const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
-      await screenshot('pair-guidance')
-      assert(text !== undefined, '案内文（QR コードが古い…）が出ない')
-      assert(text.includes('設定 → Connect → Phone'), '案内文に「設定 → Connect → Phone」が無い')
-      return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
-    } finally {
-      clipboard.release?.()
-      host.silentWrongCode(false)
-    }
-  })
-
   // ── 6. 設定画面 ─────────────────────────────────────────────
   await step('6. 設定画面を開く', async () => {
     const guard = guardWebDriver()
@@ -598,6 +563,48 @@ try {
       detail: shown === true ? '隠れている間の新着が窓に反映された' : 'プロセスは生存（本文の反映は未確認・トーストは自動判定しない）',
     }
   })
+  // ── 8. GUI: 誤ったコードで pair → 案内 ────────────────────
+  // GUI の端末は段 1 の CLI と同じ設定ディレクトリ＝すでに mock-host にペアリング済み。
+  // 既知の端末はコードを見ずに通ってしまう（registry.authorize が matches で true）ので、
+  // 別のホスト（別の鍵）を立てて「未登録の端末 × 誤ったコード」を作る。
+  // 本番のリレー越しでは拒否フレームが届かずホストは黙る（W201 の実測）ので、同じ見え方にする。
+  await step('8. GUI: 誤ったコードで pair → 案内', async () => {
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const other = await startMockHost({ relayUrl: relay.url })
+    other.silentWrongCode(true)
+    const pairing = other.newPairing()
+    const badUri = pairing.uri.replace(/([?&]code=)[^&]*/, '$1gui-stale-code')
+    const png = join(work, 'stale-qr.png')
+    await writePairingQr(badUri, png)
+    const clipboard = await setClipboardImage(png)
+    if (clipboard.ok !== true) {
+      other.silentWrongCode(false)
+      await other.stop()
+      return { skip: true, reason: clipboard.reason }
+    }
+    try {
+      const row = await driver.waitForElement(`${testid('cmd-row')}[data-id="pair"]`, { timeoutMs: 15_000 })
+      assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
+      await driver.click(row)
+      const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
+      if (progress === undefined) {
+        show('body', String(await driver.bodyText()).slice(0, 400))
+      }
+      assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
+      await screenshot('pair-progress')
+      const text = await driver.waitForText('QR コードが古い', { timeoutMs: 30_000 })
+      await screenshot('pair-guidance')
+      assert(text !== undefined, '案内文（QR コードが古い…）が出ない')
+      assert(text.includes('設定 → Connect → Phone'), '案内文に「設定 → Connect → Phone」が無い')
+      return { detail: 'pairing-progress → 案内文（QR コードが古い / 設定 → Connect → Phone）' }
+    } finally {
+      clipboard.release?.()
+      other.silentWrongCode(false)
+      await other.stop()
+    }
+  })
+
 } catch (error) {
   console.error('')
   console.error(`GUI smoke harness error: ${error.stack ?? error}`)
