@@ -349,7 +349,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$PWD/../ui/node_modules/.bin:$PATH"
+          export PATH="$PWD/ui/node_modules/.bin:$PATH"
           tauri build --bundles ${{ matrix.bundles }} ${{ matrix.target_flag || '' }}
 
       - uses: actions/upload-artifact@v4
