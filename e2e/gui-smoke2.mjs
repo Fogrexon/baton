@@ -581,9 +581,15 @@ try {
       const clipboard = await setClipboardImage(png)
       if (clipboard.ok !== true) return { skip: true, reason: clipboard.reason }
       try {
-        const row = await driver.waitForElement(`${testid('cmd-row')}[data-id="pair"]`, { timeoutMs: 15_000 })
+        const selector = `${testid('cmd-row')}[data-id="pair"]`
+        const row = await driver.waitForElement(selector, { timeoutMs: 15_000 })
         assert(row !== undefined, 'コマンドパレットに pair 行（data-id="pair"）が無い')
-        await driver.click(row)
+        // WebDriver のクリックは、リストのスクロール位置によっては要素が掴めず
+        // メッセージ無しのエラーで落ちる。DOM のクリックに切り替える（cmdk は onClick で選ぶ）。
+        const clicked = await driver.js(
+          `const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true`,
+        )
+        assert(clicked === true, 'pair 行をクリックできない')
         const progress = await driver.waitForElement(testid('pairing-progress'), { timeoutMs: 8_000 })
         if (progress === undefined) show('body', String(await driver.bodyText()).slice(0, 400))
         assert(progress !== undefined, 'pairing-progress が出ない（ペアリング中の表示が無い）')
