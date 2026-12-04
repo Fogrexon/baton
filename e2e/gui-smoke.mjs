@@ -1,0 +1,321 @@
+#!/usr/bin/env node
+// GUI スモーク。実バイナリの GUI（引数なし起動）を OS の外側から操作して確かめる。
+//
+//   Windows: PowerShell（SendKeys / SetCursorPos+mouse_event / CopyFromScreen）
+//   macOS  : osascript（System Events）と screencapture
+//   Linux  : xdotool / scrot（CI のmatrix には入れない。手元の Xvfb 用）
+//
+// 段: 起動 → ホットキー → 入力して送信 → 回答カードに回答 → 通知（参考）
+// その環境で原理的に操作できない段は skip にして理由を残す（黙って緑にしない）。
+//
+// 使い方: WIN_DEV_BIN=/path/to/win-dev node e2e/gui-smoke.mjs
+// 終了コード: 0 = fail なし（skip は許す）/ 1 = fail あり
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { startRelay } from './lib/relay.mjs'
+import { startMockHost } from './lib/mock-host.mjs'
+import { runCli, sleep, waitFor } from './lib/proc.mjs'
+import { launchGui, platformGui } from './lib/gui/os.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const binary = process.env.WIN_DEV_BIN
+if (typeof binary !== 'string' || binary.trim() === '') {
+  console.error('WIN_DEV_BIN is required (path to the win-dev binary for this OS)')
+  process.exit(2)
+}
+const binPath = resolve(binary)
+
+const shotsDir = process.env.GUI_SHOTS || join(process.cwd(), 'gui-shots')
+const resultPath = process.env.GUI_RESULT || join(process.cwd(), 'gui-smoke-result.json')
+mkdirSync(shotsDir, { recursive: true })
+
+const work = mkdtempSync(join(tmpdir(), 'win-dev-gui-'))
+const gui = platformGui()
+if (gui === undefined) {
+  console.error(`GUI smoke is not implemented for ${process.platform}`)
+  process.exit(2)
+}
+
+const results = []
+let current = null
+let shotIndex = 0
+
+function paint(text, color) {
+  const codes = { red: 31, green: 32, yellow: 33, bold: 1 }
+  return process.stdout.isTTY ? `\u001b[${codes[color] ?? 0}m${text}\u001b[0m` : text
+}
+
+function show(label, text) {
+  if (current !== null) current.output.push({ label, text })
+  const body = String(text).trimEnd()
+  if (body === '') return
+  for (const line of body.split('\n')) console.log(`    │ ${line}`)
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+async function screenshot(label) {
+  shotIndex += 1
+  const name = `${process.platform}-${String(shotIndex).padStart(2, '0')}-${label}.png`
+  const path = join(shotsDir, name)
+  const shot = await gui.screenshot(path)
+  if (shot.ok !== true) {
+    show('screenshot', shot.reason)
+    return undefined
+  }
+  show('screenshot', path)
+  if (current !== null) current.screenshots.push(path)
+  return path
+}
+
+async function step(name, fn) {
+  current = { name, commands: [], output: [], screenshots: [], detail: '', reason: '' }
+  const started = Date.now()
+  console.log('')
+  console.log(`── ${name} ${'─'.repeat(Math.max(0, 56 - name.length))}`)
+  let record
+  try {
+    const outcome = (await fn()) ?? {}
+    if (outcome.skip === true) {
+      record = { ...current, status: 'skip', reason: outcome.reason ?? '理由の記録なし' }
+      console.log(`  ${paint('SKIP', 'yellow')}: ${record.reason}`)
+    } else {
+      record = { ...current, status: 'pass', detail: outcome.detail ?? '' }
+      console.log(`  ${paint('PASS', 'green')}${record.detail === '' ? '' : `: ${record.detail}`}`)
+    }
+  } catch (error) {
+    record = { ...current, status: 'fail', detail: String(error.message ?? error) }
+    console.log(`  ${paint('FAIL', 'red')}: ${record.detail}`)
+  }
+  record.ms = Date.now() - started
+  results.push(record)
+  current = null
+  return record
+}
+
+/** GUI の窓の位置。取れなければ画面サイズから中央寄せで推定する。 */
+async function windowOrigin() {
+  const window = await gui.window()
+  if (window.ok === true && window.rect !== undefined) return { x: window.rect.left, y: window.rect.top }
+  const screen = await gui.screenSize()
+  if (screen.ok !== true) return undefined
+  return { x: Math.max(0, Math.round((screen.width - 820) / 2)), y: Math.max(0, Math.round((screen.height - 720) / 2)) }
+}
+
+let relay
+let host
+let guiProcess
+let cleanedUp = false
+
+async function cleanup() {
+  if (cleanedUp) return
+  cleanedUp = true
+  try {
+    await gui.kill()
+  } catch {
+    /* 終了できなくても結果は変えない */
+  }
+  guiProcess?.child.kill('SIGKILL')
+  try {
+    if (host !== undefined) await host.stop()
+  } catch {
+    /* 同上 */
+  }
+  try {
+    if (relay !== undefined) await relay.close()
+  } catch {
+    /* 同上 */
+  }
+  rmSync(work, { recursive: true, force: true })
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, async () => {
+    await cleanup()
+    process.exit(130)
+  })
+}
+
+function summary() {
+  const width = Math.max(...results.map((result) => result.name.length), 8)
+  console.log('')
+  console.log('=== 合否 ===')
+  for (const result of results) {
+    const tag =
+      result.status === 'pass'
+        ? paint('PASS', 'green')
+        : result.status === 'fail'
+          ? paint('FAIL', 'red')
+          : paint('SKIP', 'yellow')
+    const tail = result.status === 'skip' ? result.reason : result.detail
+    console.log(`  ${result.name.padEnd(width)}  ${tag}  ${tail}`)
+  }
+  const failed = results.filter((result) => result.status === 'fail').length
+  const skipped = results.filter((result) => result.status === 'skip').length
+  const passed = results.filter((result) => result.status === 'pass').length
+  console.log('')
+  console.log(`pass=${passed} fail=${failed} skip=${skipped} / platform=${process.platform} arch=${process.arch}`)
+  return failed
+}
+
+try {
+  console.log(`win-dev GUI smoke — binary: ${binPath}`)
+  console.log(`platform: ${process.platform} ${process.arch} / node ${process.version}`)
+  console.log(`config dir: ${work}`)
+
+  relay = await startRelay({})
+  host = await startMockHost({ relayUrl: relay.url })
+  console.log(`relay: ${relay.url} / mock host: ${host.stats().deviceId}`)
+
+  // ペアリング済みの設定を作る（GUI は config.json を読むだけ）。
+  const pairing = host.newPairing()
+  const paired = await runCli(binPath, ['pair', pairing.uri], { configDir: work, show: (line) => console.log(`    ${line}`) })
+  assert(paired.code === 0, `CLI でのペアリングに失敗した: ${paired.stderr.trim()}`)
+  console.log('paired (CLI)')
+
+  // ── 1. 起動 + ホットキー ────────────────────────────────────
+  await step('1. 起動（隠し）+ Alt+Space で窓が出る', async () => {
+    guiProcess = launchGui(binPath, { configDir: work })
+    await sleep(6000)
+    assert(await gui.alive(), 'GUI プロセスが起動していない')
+    let before = await gui.window()
+    show('window before hotkey', JSON.stringify(before))
+    if (before.ok === false) {
+      return { skip: true, reason: before.reason }
+    }
+    // 起動直後に見えている = ホットキーを登録できずに自分で出した可能性が高い。
+    // 一度 Escape で隠してから、ホットキーで出せるかを見る（隠す→出すの検証になる）。
+    let recovered = false
+    if (before.visible === true) {
+      const escaped = await gui.key('escape')
+      if (escaped.ok !== true) return { skip: true, reason: escaped.reason }
+      await sleep(1500)
+      if ((await gui.window()).visible === true) {
+        return { skip: true, reason: '起動直後から窓が見えていて、Escape でも隠れない（ホットキー経路を試せない）' }
+      }
+      recovered = true
+      show('note', '起動直後から見えていたので、Escape で隠してからホットキーを試す')
+    }
+    await screenshot('before-hotkey')
+    const hotkey = await gui.hotkey()
+    if (hotkey.ok !== true) return { skip: true, reason: hotkey.reason }
+    const appeared = await waitFor(async () => {
+      const window = await gui.window()
+      return window.ok === true && window.visible === true ? window : undefined
+    }, { timeoutMs: 8000, intervalMs: 500 })
+    await screenshot('after-hotkey')
+    const logs = `${guiProcess?.captured.stdout ?? ''}${guiProcess?.captured.stderr ?? ''}`.trim()
+    if (logs !== '') show('gui output', logs.slice(0, 2000))
+    assert(appeared !== undefined, 'Alt+Space の後に窓が出てこない')
+    return { detail: `window ${JSON.stringify(appeared.rect ?? {})}${recovered ? '（起動時から可視→隠して再表示）' : ''}` }
+  })
+
+  // ── 2. 入力して送信 ─────────────────────────────────────────
+  await step('2. 入力して送信（模擬ホストが受信）', async () => {
+    const text = 'e2e gui ping'
+    const focus = await gui.focus()
+    if (focus.ok !== true) return { skip: true, reason: focus.reason }
+    const typed = await gui.typeText(text)
+    if (typed.ok !== true) return { skip: true, reason: typed.reason }
+    const entered = await gui.key('enter')
+    if (entered.ok !== true) return { skip: true, reason: entered.reason }
+    const received = await waitFor(() => host.sent().includes(text), { timeoutMs: 25_000, intervalMs: 500 })
+    await sleep(2500)
+    await screenshot('after-send')
+    assert(received !== undefined, `模擬ホストが "${text}" を受信しない（入力が届いていない）`)
+    return { detail: `host received "${text}"` }
+  })
+
+  // ── 3. 回答待ちカードに回答 ─────────────────────────────────
+  await step('3. 回答待ちカードを出して回答', async () => {
+    const before = host.answers().length
+    host.askQuestion({ question: 'e2e から質問です。押して答えてください。', options: [{ label: 'はい' }] })
+    show('card', 'ask_user 1 件を state.questions に置いた')
+    // GUI の監視は 10 秒間隔で state を読む。
+    await sleep(13_000)
+    await screenshot('card')
+
+    const answered = async () => host.answers().length > before
+
+    // (a) キーボード: Tab でフォーカスを移してから Enter / Space
+    for (const attempt of ['tab-enter', 'tab-space']) {
+      await gui.key('tab')
+      await sleep(300)
+      await gui.key(attempt.endsWith('enter') ? 'enter' : 'space')
+      if (await waitFor(answered, { timeoutMs: 2500, intervalMs: 250 })) {
+        await sleep(1500)
+        await screenshot('answered')
+        return { detail: `answered via keyboard (${attempt})`, }
+      }
+    }
+
+    // (b) 座標クリック: 窓の左上を基準に、カードのボタンがありそうな範囲を総当たりする。
+    const origin = await windowOrigin()
+    if (origin === undefined) return { skip: true, reason: '窓の位置が取れないのでクリックできない' }
+    show('window origin', JSON.stringify(origin))
+    for (const dy of [135, 150, 165, 180, 195]) {
+      for (const dx of [25, 40, 55, 70]) {
+        const click = await gui.click(origin.x + dx, origin.y + dy)
+        if (click.ok !== true) return { skip: true, reason: click.reason }
+        if (await waitFor(answered, { timeoutMs: 700, intervalMs: 200 })) {
+          await sleep(1500)
+          await screenshot('answered')
+          return { detail: `answered via click (+${dx},+${dy})` }
+        }
+      }
+    }
+    await screenshot('card-unanswered')
+    throw new Error('カードのボタンを押せなかった（キーボードもクリックも不発）')
+  })
+
+  // ── 4. 通知（参考） ─────────────────────────────────────────
+  await step('4. 通知（隠している間の新着）', async () => {
+    const hidden = await gui.key('escape')
+    if (hidden.ok !== true) return { skip: true, reason: hidden.reason }
+    await sleep(1200)
+    host.postBotMessage('通知のテストです（GUI は隠れています）')
+    show('host', '新着を 1 件積んだ。監視は 10 秒間隔。')
+    await sleep(13_000)
+    const shot = await screenshot('notify')
+    assert(await gui.alive(), '通知の段で GUI プロセスが落ちた')
+    return {
+      detail:
+        shot === undefined
+          ? 'プロセスは生存（スクショは取れず）'
+          : 'プロセスは生存。トーストの見た目はスクショで確認する（自動判定はしない）',
+    }
+  })
+} catch (error) {
+  console.error('')
+  console.error(`GUI smoke harness error: ${error.stack ?? error}`)
+  results.push({ name: 'harness', status: 'fail', detail: String(error.message ?? error), commands: [], output: [], screenshots: [], reason: '', ms: 0 })
+} finally {
+  const failed = summary()
+  const payload = {
+    binary: binPath,
+    platform: process.platform,
+    arch: process.arch,
+    node: process.version,
+    finishedAt: new Date().toISOString(),
+    pass: results.filter((result) => result.status === 'pass').length,
+    fail: results.filter((result) => result.status === 'fail').length,
+    skip: results.filter((result) => result.status === 'skip').length,
+    steps: results,
+    screenshots: results.flatMap((result) => result.screenshots ?? []),
+    host: host === undefined ? null : host.stats(),
+  }
+  try {
+    writeFileSync(resultPath, `${JSON.stringify(payload, null, 2)}\n`)
+    console.log(`result json: ${resultPath}`)
+  } catch (error) {
+    console.error(`could not write ${resultPath}: ${error.message}`)
+  }
+  await cleanup()
+  process.exit(failed === 0 ? 0 : 1)
+}

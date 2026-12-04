@@ -4,6 +4,8 @@
 //   state → Bot 3 体（総指揮 / 秘書 / pilot）
 //   send  → true（会話に user + bot の 2 項目を積む）
 //   chat  → その会話（kind: user / bot）
+//   state.questions → GUI の「回答待ちカード」用（askQuestion() で 1 枚置く）
+//   answer-question → 回答を受け取って記録し、カードを消す
 // それ以外の endpoint は bot/refused を返す（本物の host と同じく黙って成功にしない）。
 
 import { WebSocket } from 'ws'
@@ -51,6 +53,11 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
   const chats = Object.fromEntries(BOTS.map((bot) => [bot.id, []]))
   /** @type {string[]} */
   const sentTexts = []
+  /** @type {Record<string, object>} sessionId -> 回答待ちカード */
+  const questions = {}
+  /** @type {Array<{sessionId: string, questionId: string, answer: unknown}>} */
+  const answers = []
+  let questionSeq = 0
   let revision = 7
 
   const state = () => ({
@@ -60,6 +67,7 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
     bots: BOTS,
     work: { bots: {} },
     prefs: {},
+    questions,
   })
 
   function answer(endpoint, payload) {
@@ -90,6 +98,22 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
           return { ok: false, error: { code: 'bot/not-found', message: 'Unknown Bot', details: {} } }
         }
         return { ok: true, value: { sessionId: bot.sessionId, items: chats[bot.id], cursor: null } }
+      }
+      case 'answer-question': {
+        const sessionId = payload?.sessionId
+        const questionId = payload?.questionId
+        if (typeof sessionId !== 'string' || typeof questionId !== 'string') {
+          return { ok: false, error: { code: 'bot/invalid', message: 'No question to answer', details: {} } }
+        }
+        const card = questions[sessionId]
+        if (card === undefined || card.id !== questionId) {
+          return { ok: false, error: { code: 'bot/not-found', message: 'That question is gone', details: {} } }
+        }
+        answers.push({ sessionId, questionId, answer: payload?.answer })
+        delete questions[sessionId]
+        revision += 1
+        log({ event: 'bot.answer-question', questionId, answer: payload?.answer })
+        return { ok: true, value: true }
       }
       default:
         return {
@@ -135,8 +159,32 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
       }
     },
     sent: () => [...sentTexts],
+    /** 回答待ちカードを 1 枚置く（GUI は 10 秒間隔の state ポーリングで拾う）。 */
+    askQuestion({
+      question = 'e2e の確認です。よろしいですか？',
+      options = [{ label: 'はい' }, { label: 'いいえ' }],
+      multiSelect = false,
+      allowCustom = false,
+      sessionId = 'sess-main',
+    } = {}) {
+      questionSeq += 1
+      const id = `q-${questionSeq}`
+      questions[sessionId] = { id, question, options, multiSelect, allowCustom, askedAt: Date.now() }
+      log({ event: 'host.ask', id })
+      return id
+    },
+    answers: () => [...answers],
+    /** 監視（新着通知）の試験用: 総指揮の会話に bot 発言を 1 件積む。 */
+    postBotMessage(text) {
+      chats['bot-main'].push({ kind: 'bot', text, time: Date.now() })
+      revision += 1
+      log({ event: 'host.post', chars: text.length })
+      return true
+    },
     stats: () => ({
       deviceId: identity.deviceId,
+      questions: Object.keys(questions).length,
+      answers: answers.length,
       paired: registry.list().length,
       revision,
       connected: link.connectedDevices().length,

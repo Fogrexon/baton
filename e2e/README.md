@@ -56,6 +56,32 @@ runner の都合でその段が原理的に試せない場合（例: その環�
 本物の DS Bot（会長のデスクトップ）へのペアリングはここでは行わない。
 それは会長の GUI 操作が要るので、この試験の範囲外。
 
+## GUI スモーク（gui-smoke.mjs）
+
+実バイナリの GUI（引数なし起動）を OS の外側から操作する。CI では `workflow_dispatch` のときだけ、
+windows-latest / macos-latest で走る**参考ジョブ**（`continue-on-error`、release の needs には入れない）。
+
+```sh
+WIN_DEV_BIN=/path/to/win-dev node gui-smoke.mjs
+```
+
+段と確認方法:
+
+| 段 | 何をするか | 何で判定するか |
+|---|---|---|
+| 1. 起動 + ホットキー | 隠した状態から Alt+Space | 窓が可視になる（OS のウィンドウ情報）+ スクショ |
+| 2. 入力して送信 | 文字を打って Enter | 模擬ホストが同じ文を受信した |
+| 3. 回答待ちカード | state.questions に 1 枚置き、Tab+Enter（だめなら座標クリック） | 模擬ホストが answer-question を受信した |
+| 4. 通知（参考） | Escape で隠し、新着を 1 件積む | プロセスが生存 + スクショ（トーストの見た目は自動判定しない） |
+
+操作は OS ごとに:
+- Windows: PowerShell（SendKeys / SetCursorPos+mouse_event / CopyFromScreen）。`lib/gui/win-ui.ps1`
+- macOS: osascript（System Events）と `screencapture`
+- Linux: xdotool / scrot（手元の Xvfb 用。CI の matrix には入れない）
+
+権限などでその環境では操作できない段は skip にして理由を残す（例: macOS のアクセシビリティ権限）。
+「操作できたのに結果が違う」は fail。
+
 ## 同梱物
 
 `vendor/link.js` は DS Bot 本体の `link.js`（Apache-2.0）を無改変で同梱している。
