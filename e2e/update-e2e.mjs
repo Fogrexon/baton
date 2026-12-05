@@ -80,6 +80,7 @@ async function step(name, fn) {
     const ms = Date.now() - started
     results.push({ name, status: 'fail', detail: String(error?.message ?? error), ms })
     console.log(`  FAIL: ${String(error?.message ?? error)}`)
+    if (error?.stack) console.log(error.stack.split('\n').slice(1, 6).join('\n'))
     return false
   }
 }
@@ -251,18 +252,40 @@ async function closeSettings() {
   })
 }
 
+/** WebKitWebDriver はたまに 20 秒で切れる。読み取り系は 1 回だけやり直す。 */
+async function safeJs(script, args = []) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await driver.js(script, args)
+    } catch (error) {
+      if (attempt >= 1) throw error
+      console.log(`    │ js retry: ${String(error?.message ?? error)}`)
+      await sleep(800)
+    }
+  }
+}
+
 async function textOf(testid) {
-  return driver.js(`var el = document.querySelector('[data-testid="${testid}"]'); return el ? el.innerText : ''`)
+  return safeJs(`var el = document.querySelector('[data-testid="${testid}"]'); return el ? el.innerText : ''`)
 }
 
 async function present(testid) {
-  return driver.js(`return document.querySelector('[data-testid="${testid}"]') !== null`)
+  return safeJs(`return document.querySelector('[data-testid="${testid}"]') !== null`)
 }
 
 async function clickTestId(name, { timeoutMs = 20_000 } = {}) {
   const element = await driver.waitForElement(`[data-testid="${name}"]`, { timeoutMs })
   if (element === undefined) throw new Error(`data-testid="${name}" が見つからない`)
-  await driver.click(element)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await driver.click(element)
+      return
+    } catch (error) {
+      if (attempt >= 1) throw error
+      console.log(`    │ click retry (${name}): ${String(error?.message ?? error)}`)
+      await sleep(800)
+    }
+  }
 }
 
 async function readVersion() {
@@ -343,6 +366,7 @@ async function main() {
         if (await present('update-banner')) return '__banner__'
         await openSettings()
         const text = (await textOf('settings-update-message')) || (await textOf('update-status'))
+        console.log(`    │ status: ${String(text).replace(/\s+/g, ' ').slice(0, 120)}`)
         await closeSettings()
         return text && text.trim() !== '' && /失敗|署名|検証|signature|verify/i.test(text) ? text.trim() : undefined
       },
