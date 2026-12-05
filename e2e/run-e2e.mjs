@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { startRelay } from './lib/relay.mjs'
 import { fixedReply, startMockHost } from './lib/mock-host.mjs'
 import { writePairingQr } from './lib/qr.mjs'
-import { setClipboardImage } from './lib/clipboard.mjs'
+import { setClipboardDibv5, setClipboardImage } from './lib/clipboard.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const binary = process.env.WIN_DEV_BIN
@@ -344,6 +344,50 @@ try {
       return { detail: `${ms}ms で失敗、従来の文言のみ` }
     } finally {
       host.stallHandshake(false)
+    }
+  })
+
+  // ── 10. 小さい QR（192px のスクショ相当）──
+  // Windows 実機で失敗した画像と同じ性質（1 マス 3px 未満）の固定データを `pair --qr` に渡す。
+  // 今のアプリは前処理なしで rqrr にかけるので読めない。2 倍に拡大すると読める（e2e/fixtures/README.md）。
+  await step('10. 小さい QR を pair --qr で読む', async () => {
+    const fixture = fileURLToPath(new URL('./fixtures/small-qr-192.png', import.meta.url))
+    const configDir = freshConfig('small-qr')
+    const run = await runCli(['pair', '--qr', fixture], { configDir, timeoutMs: 60_000 })
+    show('stdout', run.stdout)
+    show('stderr', run.stderr)
+    const combined = `${run.stdout}\n${run.stderr}`
+    assert(
+      !combined.includes('QR コードが見つかりません'),
+      '小さい QR を読めていない（前処理なしの rqrr が失敗）',
+    )
+    // 固定データの server は 127.0.0.1:1（どこにも繋がらない）ので、復号できれば接続で失敗する。
+    assert(run.code !== 0, 'ダミーの server に繋がってしまった')
+    return { detail: '復号できた（接続先が無いので pair 自体は失敗）' }
+  })
+
+  // ── 11. Windows: CF_DIBV5 のクリップボード ──────────────
+  // Win+Shift+S の切り取りは CF_DIBV5 を置く。PowerShell の SetImage（CF_BITMAP）ではなく
+  // DIBV5 を直接置いて、arboard の読み込み（向き・alpha）を確かめる。
+  await step('11. Windows: CF_DIBV5 の画像から pair --clipboard', async () => {
+    if (process.platform !== 'win32') {
+      return { skip: true, reason: 'CF_DIBV5 は Windows 専用（Win+Shift+S の形式）' }
+    }
+    const fixture = fileURLToPath(new URL('./fixtures/small-qr-192.png', import.meta.url))
+    const placed = await setClipboardDibv5(fixture)
+    if (placed.ok !== true) return { skip: true, reason: placed.reason }
+    try {
+      const configDir = freshConfig('dibv5')
+      const run = await runCli(['pair', '--clipboard'], { configDir, timeoutMs: 60_000 })
+      show('stdout', run.stdout)
+      show('stderr', run.stderr)
+      const combined = `${run.stdout}\n${run.stderr}`
+      assert(!combined.includes('クリップボードに画像がありません'), 'DIBV5 を画像として読めていない')
+      assert(!combined.includes('QR コードが見つかりません'), 'DIBV5 経由の小さい QR を読めていない')
+      assert(run.code !== 0, 'ダミーの server に繋がってしまった')
+      return { detail: 'DIBV5 として読め、QR も復号できた（接続先が無いので pair は失敗）' }
+    } finally {
+      placed.release?.()
     }
   })
 } catch (error) {

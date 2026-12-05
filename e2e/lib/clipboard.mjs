@@ -8,6 +8,8 @@
 // 明確に区別している。
 
 import { spawn, spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 function commandExists(command) {
   const probe = spawnSync(command, ['-version'], { stdio: 'ignore' })
@@ -114,4 +116,31 @@ export async function setClipboardImage(pngPath) {
   } catch (error) {
     return { ok: false, reason: `クリップボード設定で例外: ${error.message}` }
   }
+}
+
+/**
+ * Windows: PNG を CF_DIBV5 としてクリップボードに置く（Win+Shift+S と同じ形式）。
+ * Clipboard.SetImage は CF_BITMAP になるので、DIBV5 を直接 SetClipboardData する。
+ * 返り値は setClipboardImage と同じ約束。
+ */
+export async function setClipboardDibv5(pngPath) {
+  if (process.platform !== 'win32') {
+    return { ok: false, reason: 'CF_DIBV5 は Windows 専用' }
+  }
+  const script = join(dirname(fileURLToPath(import.meta.url)), 'clipboard-dibv5.ps1')
+  const result = await run('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-STA',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    script,
+    '-Path',
+    pngPath,
+  ])
+  if (result.code !== 0 || !/ok \d+x\d+/.test(result.stdout)) {
+    return { ok: false, reason: `Windows: DIBV5 を置けなかった ${result.stderr.trim()} ${result.stdout.trim()}` }
+  }
+  return { ok: true, detail: result.stdout.trim(), release() {} }
 }
