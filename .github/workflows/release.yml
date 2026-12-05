@@ -244,7 +244,7 @@ jobs:
             bundles: nsis
             rust_targets: ""
           - os: macos-latest
-            bundles: dmg
+            bundles: dmg,app
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
             target_flag: --target universal-apple-darwin
     runs-on: ${{ matrix.os }}
