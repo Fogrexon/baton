@@ -293,6 +293,182 @@ jobs:
             app/desktop/target/universal-apple-darwin/release/bundle
           if-no-files-found: error
 
+  # ── 自動更新の実機試験（0.5.1 → 0.5.99）──
+  # 旧版は「配信元だけ localhost にした試験ビルド」で入れ、新版は本物の鍵で署名して配る。
+  # 見るもの: 改ざんされた更新が適用されないこと / banner → 再起動 → 版が上がること。
+  # アプリの BATON_UPDATE_ENDPOINT は updater まで届かない（未配線）ため、試験ビルドの
+  # tauri.conf.json で配信元を差し替える。アプリのコードには触らない。
+  update-e2e:
+    name: update e2e (${{ matrix.os }})
+    needs: [build-desktop]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundles: appimage
+            platform: linux-x86_64
+          - os: windows-latest
+            bundles: nsis
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      UPDATE_PORT: "8787"
+      UPDATE_VERSION: "0.5.99"
+      UPDATE_TARGET: "0.5.99"
+      GUI_SHOTS: update-shots
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: install e2e dependencies
+        working-directory: e2e
+        shell: bash
+        run: npm ci --no-audit --no-fund
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: app/desktop/ui/package-lock.json
+
+      - name: install linux dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libgtk-3-dev libsoup-3.0-dev build-essential pkg-config libssl-dev \
+            webkit2gtk-driver xvfb openbox xdotool
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: npm ci (ui)
+        working-directory: app/desktop/ui
+        shell: bash
+        run: npm ci
+
+      - name: install tauri-driver (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cargo install tauri-driver --locked
+
+      # 旧版（0.5.1）の配信元だけ localhost に差し替える（アプリ本体のコードは変えない）。
+      - name: patch the updater endpoint for the test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+          const fs = require("fs");
+          const path = "app/desktop/tauri.conf.json";
+          const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+          conf.plugins.updater.endpoints = ["http://127.0.0.1:8787/latest.json"];
+          fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
+          console.log(conf.plugins.updater.endpoints);
+          '
+
+      - name: build the old version (0.5.1)
+        working-directory: app/desktop
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/ui/node_modules/.bin:$PATH"
+          tauri build --bundles ${{ matrix.bundles }}
+          mkdir -p "$GITHUB_WORKSPACE/old"
+          find target/release/bundle -type f \( -name '*.AppImage' -o -name '*setup.exe' \) -exec cp -v {} "$GITHUB_WORKSPACE/old/" \;
+          ls -l "$GITHUB_WORKSPACE/old"
+
+      # 新版（0.5.99）を本物の鍵で署名して作る（バンドル名は version から決まる）。
+      - name: bump the version to the test version
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i 's/^version = "0\.5\.1"$/version = "0.5.99"/' app/Cargo.toml app/desktop/Cargo.toml
+          node -e '
+          const fs = require("fs");
+          const path = "app/desktop/tauri.conf.json";
+          const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+          conf.version = process.env.UPDATE_VERSION;
+          fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
+          console.log("version:", conf.version);
+          '
+          grep -n '^version' app/Cargo.toml app/desktop/Cargo.toml
+
+      - name: build the new version (signed)
+        working-directory: app/desktop
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/ui/node_modules/.bin:$PATH"
+          tauri build --bundles ${{ matrix.bundles }}
+          mkdir -p "$GITHUB_WORKSPACE/updates"
+          find target/release/bundle -type f \( -name "*${UPDATE_VERSION}*.AppImage*" -o -name "*${UPDATE_VERSION}*setup.exe*" \) -exec cp -v {} "$GITHUB_WORKSPACE/updates/" \;
+          ls -l "$GITHUB_WORKSPACE/updates"
+
+      - name: prepare the local update feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$(ls updates/*.AppImage updates/*setup.exe 2>/dev/null | head -n1)"
+          [ -n "$bundle" ] || { echo "::error::更新ファイルが無い"; ls -l updates; exit 1; }
+          node e2e/lib/update-fixture.mjs updates "$UPDATE_VERSION" ${{ matrix.platform }} "$bundle" "$bundle.sig"
+
+      - name: install the old version (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./e2e/lib/gui/install-windows.ps1 -PkgDir old
+
+      - name: install the old version (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x old/*.AppImage
+          ls -l old
+
+      - name: run update e2e (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
+          $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
+          Write-Host "old app: $env:WIN_DEV_BIN"
+          node e2e/update-e2e.mjs
+          exit $LASTEXITCODE
+
+      - name: run update e2e (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WIN_DEV_BIN="$(ls "$PWD"/old/*.AppImage | head -n1)"
+          export TAURI_NATIVE_DRIVER="$(command -v WebKitWebDriver)"
+          echo "old app: $WIN_DEV_BIN"
+          xvfb-run -a -s "-screen 0 1280x800x24" node e2e/update-e2e.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-${{ matrix.os }}
+          path: |
+            update-shots
+            update-result.json
+          if-no-files-found: warn
+
   # ── GUI スモーク（Tauri / WebDriver）──
   # 必須ジョブ。publish はこの成功を needs に含める（失敗したら Release を出さない）。
   # 中身は .github/workflows/gui-smoke2.yml（単独 workflow_dispatch でも回せる）。
@@ -309,7 +485,7 @@ jobs:
 
   release:
     name: publish GitHub Release
-    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, gui-smoke2]
+    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, gui-smoke2, update-e2e]
     # タグ push は本番 publish。workflow_dispatch は dry_run=true のときだけここまで通す
     # （Release は作らない）。
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
