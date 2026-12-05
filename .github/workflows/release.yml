@@ -380,7 +380,9 @@ jobs:
           ls -l "$GITHUB_WORKSPACE/old"
 
       # 旧版（0.5.1）は Windows では同じ run の build-desktop の成果物を使う。
+      # Linux は上のローカルビルドを使う（成果物を混ぜると glibc の違う AppImage を掴む）。
       - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
         with:
           name: ${{ matrix.artifact }}
           path: artifacts
@@ -458,8 +460,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p old
-          find artifacts -type f -name '*.AppImage' ! -name 'linuxdeploy*' -exec cp -v {} old/ \;
           chmod +x old/*.AppImage
           ls -l old
 
