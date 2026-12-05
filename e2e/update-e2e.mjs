@@ -31,11 +31,14 @@ import { run, sleep, waitFor } from './lib/proc.mjs'
 import { startMsedgedriver, startTauriDriver, WebDriverError } from './lib/webdriver.mjs'
 import { launchGui } from './lib/gui/os.mjs'
 
-const appPath = process.env.WIN_DEV_BIN
+let appPath = process.env.WIN_DEV_BIN
 if (typeof appPath !== 'string' || appPath.trim() === '') {
   console.error('WIN_DEV_BIN is required (the installed old-version app)')
   process.exit(2)
 }
+// Linux の AppImage は FUSE/WebDriver の相性が悪いので、展開して素のバイナリとして動かす。
+// 更新は AppImage ファイル（APPIMAGE_PATH）に当たる。
+const appImagePath = process.env.APPIMAGE_PATH
 const updatesDir = process.env.UPDATE_DIR
 if (typeof updatesDir !== 'string' || updatesDir.trim() === '') {
   console.error('UPDATE_DIR is required (directory with the feeds and bundles)')
@@ -175,7 +178,22 @@ async function stopDriverOnly() {
   tauriDriver = undefined
 }
 
+/** AppImage を展開して、中の実行ファイルを appPath にする（更新のたびに呼ぶ）。 */
+async function prepareLinuxBinary() {
+  if (process.platform === 'win32' || !appImagePath) return
+  const file = resolve(appImagePath)
+  if (!existsSync(file)) throw new Error(`AppImage が無い: ${file}`)
+  const dir = mkdtempSync(join(work, 'appdir-'))
+  const result = await run(file, ['--appimage-extract'], { cwd: dir, timeoutMs: 120_000 })
+  if (result.code !== 0) throw new Error(`AppImage を展開できない: ${result.stderr.trim()}`)
+  const candidate = join(dir, 'squashfs-root', 'usr', 'bin', 'baton-desktop')
+  if (!existsSync(candidate)) throw new Error(`展開先に baton-desktop が無い: ${candidate}`)
+  appPath = candidate
+  log(`AppImage を展開: ${appPath}`)
+}
+
 async function startApp() {
+  await prepareLinuxBinary()
   if (process.platform === 'win32') {
     appProcess = launchGui(resolve(appPath), {
       configDir: work,
@@ -194,13 +212,13 @@ async function startApp() {
   } else {
     // FUSE に依存せず起動する（ランナーに libfuse2 が無くても動く）。
     // APPIMAGE は更新の差し替え先として自分で渡す（展開して起動すると自動では入らない）。
-    process.env.APPIMAGE = resolve(appPath)
+    if (appImagePath) process.env.APPIMAGE = resolve(appImagePath)
     tauriDriver = await startTauriDriver({
       nativeDriver: process.env.TAURI_NATIVE_DRIVER || undefined,
       log: (entry) => console.log(JSON.stringify(entry)),
     })
     driver = tauriDriver.driver
-    await driver.newSession(resolve(appPath), { args: ['--appimage-extract-and-run'] })
+    await driver.newSession(resolve(appPath))
   }
   await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
   await sleep(1200)
@@ -215,7 +233,12 @@ async function stopApp() {
   }
   appProcess = undefined
   if (process.platform === 'win32') {
-    await run('taskkill', ['/IM', 'baton-desktop.exe', '/F'], { timeoutMs: 10_000 })
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await run('taskkill', ['/IM', 'baton-desktop.exe', '/F'], { timeoutMs: 10_000 })
+      await sleep(1000)
+      const left = await run('tasklist', ['/FI', 'IMAGENAME eq baton-desktop.exe'], { timeoutMs: 10_000 })
+      if (!left.stdout.includes('baton-desktop')) break
+    }
   } else {
     for (const name of ['baton-desktop', 'tauri-driver', 'WebKitWebDriver']) {
       await run('pkill', ['-x', name], { timeoutMs: 10_000 })
@@ -345,7 +368,8 @@ async function reattachAfterInstall() {
     await driver.newEdgeSession('127.0.0.1:9222')
   } else {
     await stopApp()
-    const after = readFileSync(resolve(appPath))
+    const target = appImagePath ? resolve(appImagePath) : resolve(appPath)
+    const after = readFileSync(target)
     if (after.equals(baseline)) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
     await startApp()
   }
@@ -388,7 +412,8 @@ async function restartAndReattach() {
   } else {
     // AppImage はファイルが置き換わる。旧プロセスを落として差し替わった AppImage を起動し直す。
     await stopApp()
-    const after = readFileSync(resolve(appPath))
+    const target = appImagePath ? resolve(appImagePath) : resolve(appPath)
+    const after = readFileSync(target)
     if (after.equals(baseline)) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
     await startApp()
   }
@@ -406,7 +431,7 @@ async function expectVersion(expected, label) {
 // ── 本体 ───────────────────────────────────────────────────────
 async function main() {
   writeConfig()
-  baseline = readFileSync(resolve(appPath))
+  baseline = readFileSync(appImagePath ? resolve(appImagePath) : resolve(appPath))
   server = await startServer(updatesDir)
   log(`serving ${resolve(updatesDir)} on http://127.0.0.1:${port}`)
 
