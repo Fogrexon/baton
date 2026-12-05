@@ -7,7 +7,10 @@ pub mod autostart;
 pub mod bot;
 pub mod cards;
 pub mod cli;
+#[cfg(windows)]
+pub mod clipboard_win;
 pub mod config;
+pub mod dib;
 pub mod error;
 pub mod fragment;
 pub mod frames;

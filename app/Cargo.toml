@@ -17,6 +17,9 @@ path = "src/lib.rs"
 [workspace]
 exclude = ["desktop"]
 
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5"
+
 [dependencies]
 anyhow = "1"
 auto-launch = "0.5"

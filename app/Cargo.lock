@@ -157,6 +157,7 @@ dependencies = [
  "auto-launch",
  "base64",
  "clap",
+ "clipboard-win",
  "dirs 5.0.1",
  "futures-util",
  "image",

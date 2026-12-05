@@ -22,6 +22,7 @@ pub fn uri_from_file(path: &Path) -> Result<String> {
 }
 
 /// クリップボードの画像から取り出す。
+#[cfg(not(windows))]
 pub fn uri_from_clipboard() -> Result<String> {
     let mut clipboard =
         arboard::Clipboard::new().context("クリップボードを使えません（DISPLAY が無い？）")?;
@@ -49,14 +50,81 @@ pub fn uri_from_clipboard() -> Result<String> {
     uri_from_luma(width, height, &luma)
 }
 
+/// クリップボードの画像から取り出す（Windows）。
+/// arboard は CF_DIBV5 を変換できないので、生の DIB を自前で読む。
+#[cfg(windows)]
+pub fn uri_from_clipboard() -> Result<String> {
+    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+        if let Ok(text) = clipboard.get_text() {
+            let trimmed = text.trim();
+            if trimmed.starts_with("dsbot:") {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    match crate::clipboard_win::read_image_luma() {
+        Ok(Some(bitmap)) => uri_from_luma(bitmap.width, bitmap.height, &bitmap.luma),
+        Ok(None) => Err(crate::clipboard_win::describe_missing()),
+        Err(error) => Err(error),
+    }
+}
+
 /// グレースケール画素から QR を探し、`dsbot://pair` の文字列を返す。
+///
+/// 画面の小さい QR（1 マス 2〜3px 程度）は等倍では rqrr が grid を検出できない。
+/// その場合は 2 倍・3 倍に拡大して再試行する（nearest と Lanczos の両方）。
 pub fn uri_from_luma(width: usize, height: usize, luma: &[u8]) -> Result<String> {
     if width == 0 || height == 0 || luma.len() < width * height {
         bail!("画像の大きさが不正です");
     }
-    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| {
-        luma[y * width + x]
-    });
+    let mut last_error: Option<anyhow::Error> = None;
+    for attempt in attempts() {
+        match decode_with(width, height, luma, attempt) {
+            Ok(uri) => return Ok(uri),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("QR コードが見つかりません")))
+}
+
+/// 試す順番: 等倍 → 2倍 nearest → 3倍 nearest → 2倍 Lanczos → 3倍 Lanczos。
+fn attempts() -> Vec<Scale> {
+    vec![
+        Scale { factor: 1, lanczos: false },
+        Scale { factor: 2, lanczos: false },
+        Scale { factor: 3, lanczos: false },
+        Scale { factor: 2, lanczos: true },
+        Scale { factor: 3, lanczos: true },
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Scale {
+    factor: u32,
+    lanczos: bool,
+}
+
+fn decode_with(width: usize, height: usize, luma: &[u8], scale: Scale) -> Result<String> {
+    let (w, h, pixels) = if scale.factor == 1 {
+        (width, height, luma.to_vec())
+    } else {
+        let gray = image::GrayImage::from_raw(width as u32, height as u32, luma.to_vec())
+            .context("画像の大きさが不正です")?;
+        let filter = if scale.lanczos {
+            image::imageops::FilterType::Lanczos3
+        } else {
+            image::imageops::FilterType::Nearest
+        };
+        let scaled = image::imageops::resize(
+            &gray,
+            (width as u32) * scale.factor,
+            (height as u32) * scale.factor,
+            filter,
+        );
+        (scaled.width() as usize, scaled.height() as usize, scaled.into_raw())
+    };
+
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| pixels[y * w + x]);
     let grids = prepared.detect_grids();
     if grids.is_empty() {
         bail!("QR コードが見つかりません");
@@ -90,6 +158,25 @@ mod tests {
         let offer = crate::uri::parse_pairing_uri(&uri).expect("parse");
         assert_eq!(offer.host_device_id, "d-qqj_9wO1CyKX9PbhNQj3JA");
         assert_eq!(offer.code, "QRTESTCODE123");
+    }
+
+    /// 実物と同じ「1 マス約 3px で等倍では読めない」ダミー QR（e2e の fixture と同一）。
+    const SMALL_QR_PNG: &[u8] = include_bytes!("../../e2e/fixtures/small-qr-192.png");
+
+    #[test]
+    fn decodes_small_qr_that_fails_at_native_scale() {
+        // 等倍では grid が出ない（＝このテストが守っている性質）。
+        let image = image::load_from_memory(SMALL_QR_PNG).expect("png");
+        let luma = image.to_luma8();
+        let (w, h) = (luma.width() as usize, luma.height() as usize);
+        let native = decode_with(w, h, luma.as_raw(), Scale { factor: 1, lanczos: false });
+        assert!(native.is_err(), "this fixture must not decode at 1x");
+
+        let uri = uri_from_image_bytes(SMALL_QR_PNG).expect("decode with upscaling");
+        assert!(uri.starts_with("dsbot://pair?"), "uri: {uri}");
+        let offer = crate::uri::parse_pairing_uri(&uri).expect("parse");
+        assert_eq!(offer.code, "QRTESTCODE123");
+        assert_eq!(offer.host_device_id, "d-qqj_9wO1CyKX9PbhNQj3JA");
     }
 
     #[test]
