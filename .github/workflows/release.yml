@@ -582,7 +582,8 @@ jobs:
               */bundle/deb)
                 case "$file" in *.deb) kept+=("$file") ;; esac ;;
               */bundle/macos)
-                case "$file" in Baton.app.tar.gz|Baton.app.tar.gz.sig) kept+=("$file") ;; esac ;;
+                # ここだけ名前に * が無いので、フルパスに当てる（basename 相当）
+                case "$file" in */Baton.app.tar.gz|*/Baton.app.tar.gz.sig) kept+=("$file") ;; esac ;;
             esac
           done
           echo "candidate files in distribution positions: ${#kept[@]}"
