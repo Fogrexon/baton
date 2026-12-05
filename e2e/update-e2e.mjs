@@ -192,12 +192,15 @@ async function startApp() {
     driver = nativeDriver.driver
     await driver.newEdgeSession('127.0.0.1:9222')
   } else {
+    // FUSE に依存せず起動する（ランナーに libfuse2 が無くても動く）。
+    // APPIMAGE は更新の差し替え先として自分で渡す（展開して起動すると自動では入らない）。
+    process.env.APPIMAGE = resolve(appPath)
     tauriDriver = await startTauriDriver({
       nativeDriver: process.env.TAURI_NATIVE_DRIVER || undefined,
       log: (entry) => console.log(JSON.stringify(entry)),
     })
     driver = tauriDriver.driver
-    await driver.newSession(resolve(appPath))
+    await driver.newSession(resolve(appPath), { args: ['--appimage-extract-and-run'] })
   }
   await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
   await sleep(1200)
@@ -295,6 +298,60 @@ async function readVersion() {
   return match[1]
 }
 
+/** 更新の結果を待つ。banner（ready）か、アプリが落ちて入れ替わる（Windows の NSIS）か。 */
+async function waitForUpdateOutcome(timeoutMs) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    try {
+      if (await present('update-banner')) return 'banner'
+    } catch {
+      // セッションが切れた = アプリが終了してインストーラに交代した
+      return 'exited'
+    }
+    if (process.platform === 'win32') {
+      const alive = await fetch('http://127.0.0.1:9222/json/version')
+        .then((response) => response.ok)
+        .catch(() => false)
+      if (!alive) return 'exited'
+    }
+    await sleep(1000)
+  }
+  throw new Error('update-banner もプロセスの入れ替わりも起きない')
+}
+
+/** 更新のあとでアプリに繋ぎ直す（Windows は devtools、Linux は AppImage を起動し直す）。 */
+async function reattachAfterInstall() {
+  await stopDriverOnly()
+  if (process.platform === 'win32') {
+    let devtools = await waitDevtools(60_000)
+    if (devtools === undefined) {
+      // インストーラが再起動した場合は引数が無く DevTools が開かない。single-instance の
+      // 邪魔をしないよう一度落としてから、こちらの引数で起動し直す。
+      log('再起動後の WebView2 が無い → いったん落として起動し直す')
+      await run('taskkill', ['/IM', 'baton-desktop.exe', '/F'], { timeoutMs: 10_000 })
+      await sleep(1500)
+      appProcess = launchGui(resolve(appPath), {
+        configDir: work,
+        env: { WIN_DEV_E2E: '1' },
+        args: ['--remote-debugging-port=9222'],
+      })
+      devtools = await waitDevtools(90_000)
+    }
+    if (devtools === undefined) throw new Error('再起動後の WebView2 に繋がらない')
+    nativeDriver = await startMsedgedriver(resolve(process.env.TAURI_NATIVE_DRIVER), {
+      log: (entry) => console.log(JSON.stringify(entry)),
+    })
+    driver = nativeDriver.driver
+    await driver.newEdgeSession('127.0.0.1:9222')
+  } else {
+    await stopApp()
+    const after = readFileSync(resolve(appPath))
+    if (after.equals(baseline)) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
+    await startApp()
+  }
+  await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
+}
+
 async function restartAndReattach() {
   await clickTestId('update-restart', { timeoutMs: 30_000 })
   await sleep(3000)
@@ -385,81 +442,100 @@ async function main() {
 
   // 2. 自動の流れ
   useManifest(versionAuto, 'good')
-  await step(`2. 自動: banner → update-restart → v${versionAuto}`, async () => {
+  await step(`2. 自動: 起動時の確認 → v${versionAuto}`, async () => {
+    await stopApp()
     await startApp()
-    const banner = await driver.waitForElement('[data-testid="update-banner"]', { timeoutMs: 240_000 })
-    if (banner === undefined) throw new Error('update-banner が出ない')
-    const bannerText = await driver.textContent('[data-testid="update-banner"]')
-    if (!bannerText.includes(versionAuto)) throw new Error(`banner の版が違う: ${bannerText}`)
-    await screenshot('banner')
-    await restartAndReattach()
+    const outcome = await waitForUpdateOutcome(300_000)
+    if (outcome === 'banner') {
+      const bannerText = await driver.textContent('[data-testid="update-banner"]')
+      if (!bannerText.includes(versionAuto)) throw new Error(`banner の版が違う: ${bannerText}`)
+      await screenshot('banner')
+      await clickTestId('update-restart', { timeoutMs: 30_000 })
+      await sleep(3000)
+      await reattachAfterInstall()
+    } else {
+      // Windows の NSIS はダウンロード後に自分でアプリを落として入れ替える（banner は出ない）
+      log('アプリが入れ替わった（インストーラが再起動する）')
+      await reattachAfterInstall()
+    }
     if (await present('update-banner')) throw new Error('更新後も banner が残っている')
     await expectVersion(versionAuto, 'settings-after-auto')
-    return `v${versionAuto} / banner は消えた`
+    return `v${versionAuto}（${outcome === 'banner' ? 'banner → 再起動' : 'インストーラが入れ替え'}）`
   })
 
-  // 3. 手動の流れ（0.5.99 → 0.5.100）
-  await step(`3. 手動: 確認 → download → progress → ready → v${versionManual}`, async () => {
-    // 起動時の自動確認はまだ 0.5.99 を見る（最新）。そのあと配信を 0.5.100 に差し替える。
-    await openSettings()
+  // 3. 手動の流れ（自動で上がった版 → もう 1 段上）
+  await step(`3. 手動: 確認 → download → progress → v${versionManual}`, async () => {
     useManifest(versionManual, 'good')
+    await stopApp()
+    await startApp()
+    await openSettings()
 
-    // パレットの更新コマンドがあること
+    // パレットの更新コマンド
     await closeSettings()
-    await driver.clear(await driver.find('[data-testid="cmd-input"]'))
-    await driver.type(await driver.find('[data-testid="cmd-input"]'), 'update')
+    const input = await driver.find('[data-testid="cmd-input"]')
+    await driver.clear(input)
+    await driver.type(input, 'update')
     await sleep(600)
-    const palette = await present('cmd-row')
-    const updateRow = await driver.js(
-      `return document.querySelector('[data-testid="cmd-row"][data-id="update"]') !== null`,
-    )
-    if (!palette || !updateRow) throw new Error('パレットに update の行が無い')
+    const updateRow = await safeJs(`return document.querySelector('[data-testid="cmd-row"][data-id="update"]') !== null`)
+    if (!updateRow) throw new Error('パレットに update の行が無い')
     await screenshot('palette-update')
-    await driver.clear(await driver.find('[data-testid="cmd-input"]'))
+    await driver.clear(input)
     await sleep(400)
 
     await openSettings()
     await clickTestId('settings-update-check')
 
-    // 確認 → available（notes 付き）
-    await waitFor(async () => (await present('update-download')) === true, { timeoutMs: 60_000, intervalMs: 500 })
+    // 確認 → available（版と notes）
+    await waitFor(async () => (await present('update-download')) === true, { timeoutMs: 90_000, intervalMs: 500 })
     const status = (await textOf('update-status')) || ''
     if (!status.includes(versionManual)) throw new Error(`update-status に版が出ない: ${status}`)
-    const notes = (await textOf('update-notes')) || ''
-    if (notes.trim() === '') throw new Error('update-notes が出ない')
+    if (((await textOf('update-notes')) || '').trim() === '') throw new Error('update-notes が出ない')
     await screenshot('settings-available')
 
+    // ダウンロード。進捗が見えたら控える。
     await clickTestId('update-download')
-
-    // 進捗が見えること（ダウンロードが速い環境でも、少なくとも一度は描画される）
     let sawProgress = false
-    await waitFor(
-      async () => {
-        if (await present('update-progress')) {
-          sawProgress = true
-          return true
+    const started = Date.now()
+    let outcome = undefined
+    while (Date.now() - started < 300_000) {
+      if (await present('update-progress')) {
+        if (!sawProgress) await screenshot('settings-progress')
+        sawProgress = true
+      }
+      if (await present('update-restart')) {
+        outcome = 'banner'
+        break
+      }
+      if (process.platform === 'win32') {
+        const alive = await fetch('http://127.0.0.1:9222/json/version')
+          .then((response) => response.ok)
+          .catch(() => false)
+        if (!alive) {
+          outcome = 'exited'
+          break
         }
-        return (await present('update-restart')) === true ? true : undefined
-      },
-      { timeoutMs: 240_000, intervalMs: 150 },
-    )
-    if (sawProgress) {
-      await screenshot('settings-progress')
+      }
+      await sleep(400)
     }
-    await waitFor(async () => (await present('update-restart')) === true, { timeoutMs: 240_000, intervalMs: 500 })
+    if (outcome === undefined) throw new Error('ダウンロードが終わらない（ready も入れ替わりも起きない）')
 
-    // 取得済みでもう一度確認しても二重にダウンロードしない
-    await clickTestId('settings-update-check')
-    await sleep(2500)
-    if (await present('update-progress')) throw new Error('取得済みなのに再ダウンロードが始まった')
-    if (!(await present('update-restart'))) throw new Error('再確認で ready が消えた')
-    await screenshot('settings-ready')
-
-    await closeSettings()
-    await restartAndReattach()
+    if (outcome === 'banner') {
+      // 取得済みでもう一度確認しても二重に落とさない
+      await clickTestId('settings-update-check')
+      await sleep(2500)
+      if (await present('update-progress')) throw new Error('取得済みなのに再ダウンロードが始まった')
+      if (!(await present('update-restart'))) throw new Error('再確認で ready が消えた')
+      await screenshot('settings-ready')
+      await closeSettings()
+      await clickTestId('update-restart', { timeoutMs: 30_000 })
+      await sleep(3000)
+      await reattachAfterInstall()
+    } else {
+      await reattachAfterInstall()
+    }
     if (await present('update-banner')) throw new Error('更新後も banner が残っている')
     await expectVersion(versionManual, 'settings-after-manual')
-    return `v${versionManual} / progress 観測=${sawProgress}`
+    return `v${versionManual} / progress 観測=${sawProgress} / ${outcome === 'banner' ? 'ready → 再起動' : 'インストーラが入れ替え'}`
   })
 
   await stopApp()
