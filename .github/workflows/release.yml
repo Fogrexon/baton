@@ -276,6 +276,10 @@ jobs:
       - name: build bundles
         working-directory: app/desktop
         shell: bash
+        env:
+          # 自動更新の署名。createUpdaterArtifacts が有効なとき、この env が無いと落ちる。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           export PATH="$PWD/ui/node_modules/.bin:$PATH"
@@ -337,9 +341,13 @@ jobs:
             "baton-macos-x86_64"
             "baton-windows-x86_64.exe"
             "Baton_${ver}_x64-setup.exe"
+            "Baton_${ver}_x64-setup.exe.sig"
             "Baton_${ver}_universal.dmg"
             "Baton_${ver}_amd64.AppImage"
+            "Baton_${ver}_amd64.AppImage.sig"
             "Baton_${ver}_amd64.deb"
+            "Baton.app.tar.gz"
+            "Baton.app.tar.gz.sig"
           )
           printf 'allowlist:\n'; printf '  %s\n' "${allowed[@]}"
 
@@ -351,6 +359,7 @@ jobs:
               find artifacts -type f -path '*/bundle/dmg/*'
               find artifacts -type f -path '*/bundle/appimage/*'
               find artifacts -type f -path '*/bundle/deb/*'
+              find artifacts -type f -path '*/bundle/macos/*'
             } | sort -u
           )
           kept=()
@@ -360,13 +369,15 @@ jobs:
               */dist-linux-windows|*/dist-macos)
                 kept+=("$file") ;;
               */bundle/nsis)
-                case "$file" in *-setup.exe) kept+=("$file") ;; esac ;;
+                case "$file" in *-setup.exe|*-setup.exe.sig) kept+=("$file") ;; esac ;;
               */bundle/dmg)
                 case "$file" in *.dmg) kept+=("$file") ;; esac ;;
               */bundle/appimage)
-                case "$file" in *.AppImage) kept+=("$file") ;; esac ;;
+                case "$file" in *.AppImage|*.AppImage.sig) kept+=("$file") ;; esac ;;
               */bundle/deb)
                 case "$file" in *.deb) kept+=("$file") ;; esac ;;
+              */bundle/macos)
+                case "$file" in Baton.app.tar.gz|Baton.app.tar.gz.sig) kept+=("$file") ;; esac ;;
             esac
           done
           echo "candidate files in distribution positions: ${#kept[@]}"
@@ -402,7 +413,7 @@ jobs:
               problems=1
             fi
           done
-          [ "$problems" -eq 0 ] || { echo "::error::the 8 allowed artifacts are not all present exactly once"; exit 1; }
+          [ "$problems" -eq 0 ] || { echo "::error::the ${#allowed[@]} allowed artifacts are not all present exactly once"; exit 1; }
 
           if [ "${#unexpected[@]}" -gt 0 ]; then
             echo "::error::unexpected file(s) in the distribution positions (not in the allowlist):"
@@ -417,21 +428,41 @@ jobs:
 
           count="$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')"
           echo "collected: $count file(s) in dist/"
-          if [ "$count" -ne 8 ]; then
-            echo "::error::expected exactly 8 artifacts in dist/, got $count"
+          if [ "$count" -ne ${#allowed[@]} ]; then
+            echo "::error::expected exactly ${#allowed[@]} artifacts in dist/, got $count"
             ls -l dist
             exit 1
           fi
 
+      # 自動更新のマニフェスト。署名は各 .sig の中身をそのまま入れる（改変しない）。
+      # 中身の組み立てと検査は e2e/lib/latest-json.mjs（CI と手元で同じものを使う）。
+      - name: write latest.json (updater manifest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
+          node e2e/lib/latest-json.mjs write dist "$ver"
+
+      - name: verify latest.json signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
+          node e2e/lib/latest-json.mjs verify dist "$ver"
+
+      - name: checksums
+        shell: bash
+        run: |
+          set -euo pipefail
           cd dist
           sha256sum * | tee SHA256SUMS
           ls -l
           total="$(find . -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          if [ "$total" -ne 9 ]; then
-            echo "::error::expected 8 artifacts + SHA256SUMS (9 files), got $total"
+          if [ "$total" -ne 14 ]; then
+            echo "::error::expected 12 artifacts + latest.json + SHA256SUMS (14 files), got $total"
             exit 1
           fi
-          echo "OK: exactly 8 artifacts + SHA256SUMS"
+          echo "OK: 12 artifacts + latest.json + SHA256SUMS"
 
       - name: dry run notice
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
