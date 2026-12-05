@@ -64,6 +64,7 @@ let appProcess
 let server
 let cleaned = false
 let shotIndex = 0
+let linuxCandidates = []
 let baseline
 
 function log(text) {
@@ -217,13 +218,14 @@ async function prepareLinuxBinary() {
   })
   if (result.code !== 0) throw new Error(`AppImage を展開できない: ${result.stderr.trim()}`)
   const root = join(dir, 'squashfs-root')
-  // AppRun は同梱ライブラリの LD_LIBRARY_PATH を整えてから本体を exec する。
-  // 素のバイナリを直接動かすと、同梱の WebKit とランナーのそれが混ざるので AppRun を優先する。
-  const candidate =
-    ['AppRun', 'usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton']
-      .map((suffix) => join(root, suffix))
-      .find((path) => existsSync(path)) ?? findExecutable(root)
-  if (!candidate) {
+  // まず素のバイナリ（ランナーの WebKit を使う = deb で入れたときと同じ条件）を試し、
+  // セッションが張れなければ AppRun（同梱ライブラリ）に切り替える。
+  const candidates = ['usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton', 'AppRun']
+    .map((suffix) => join(root, suffix))
+    .filter((path) => existsSync(path))
+  const found = findExecutable(root)
+  if (found && !candidates.includes(found)) candidates.push(found)
+  if (candidates.length === 0) {
     const listing = []
     for (const sub of ['', 'usr', 'usr/bin']) {
       const path = join(root, sub)
@@ -232,8 +234,9 @@ async function prepareLinuxBinary() {
     }
     throw new Error(`展開先に実行ファイルが無い（${listing.join(' / ')}）`)
   }
-  appPath = candidate
-  log(`AppImage を展開: ${appPath}`)
+  linuxCandidates = candidates
+  appPath = candidates[0]
+  log(`AppImage を展開: 候補 ${candidates.join(', ')}`)
 }
 
 async function startApp() {
@@ -257,12 +260,27 @@ async function startApp() {
     // FUSE に依存せず起動する（ランナーに libfuse2 が無くても動く）。
     // APPIMAGE は更新の差し替え先として自分で渡す（展開して起動すると自動では入らない）。
     if (appImagePath) process.env.APPIMAGE = resolve(appImagePath)
-    tauriDriver = await startTauriDriver({
-      nativeDriver: process.env.TAURI_NATIVE_DRIVER || undefined,
-      log: (entry) => console.log(JSON.stringify(entry)),
-    })
-    driver = tauriDriver.driver
-    await driver.newSession(resolve(appPath))
+    const candidates = linuxCandidates.length > 0 ? linuxCandidates : [resolve(appPath)]
+    let lastError
+    for (const candidate of candidates) {
+      try {
+        tauriDriver = await startTauriDriver({
+          nativeDriver: process.env.TAURI_NATIVE_DRIVER || undefined,
+          log: (entry) => console.log(JSON.stringify(entry)),
+        })
+        driver = tauriDriver.driver
+        await driver.newSession(resolve(candidate))
+        appPath = candidate
+        log(`起動: ${candidate}`)
+        lastError = undefined
+        break
+      } catch (error) {
+        lastError = error
+        log(`起動できず（${candidate}）: ${String(error?.message ?? error)}`)
+        await stopDriverOnly()
+      }
+    }
+    if (lastError) throw lastError
   }
   await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
   await sleep(1200)
@@ -277,11 +295,14 @@ async function stopApp() {
   }
   appProcess = undefined
   if (process.platform === 'win32') {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // インストーラが入れ替えたあとは、こちらの kill の後に別プロセスが立ち上がることがある。
+    // 3 秒連続で居なくなるまで待ってから次に進む。
+    let quiet = 0
+    for (let attempt = 0; attempt < 20 && quiet < 3; attempt += 1) {
       await run('taskkill', ['/IM', 'baton-desktop.exe', '/F'], { timeoutMs: 10_000 })
       await sleep(1000)
       const left = await run('tasklist', ['/FI', 'IMAGENAME eq baton-desktop.exe'], { timeoutMs: 10_000 })
-      if (!left.stdout.includes('baton-desktop')) break
+      quiet = left.stdout.includes('baton-desktop') ? 0 : quiet + 1
     }
   } else {
     for (const name of ['baton-desktop', 'tauri-driver', 'WebKitWebDriver']) {
@@ -535,7 +556,8 @@ async function main() {
   // 3. 手動の流れ（自動で上がった版 → もう 1 段上）
   await step(`3. 手動: 確認 → download → progress → v${versionManual}`, async () => {
     useManifest(versionManual, 'good')
-    if (driver === undefined) throw new Error('前の段のアプリに繋がっていない')
+    await stopApp()
+    await startApp()
     await openSettings()
 
     // パレットの更新コマンド
