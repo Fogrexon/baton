@@ -45,7 +45,8 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyMzYwM0Y0NUY0NjQzQzgKUldUSVEwWmY5QU0yNHNlaFdxcFE5ZFpINnZiZFRzNU1ManZZditXcit4YXBwY1ZPSSsrR2hOT1YK",
       "windows": {
         "installMode": "passive"
-      }
+      },
+      "dangerousInsecureTransportProtocol": true
     }
   }
 }

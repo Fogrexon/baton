@@ -79,13 +79,26 @@ export type WorkerEvent =
   | { kind: "error"; data: string }
   | { kind: "done"; data: null }
 
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "latest"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "error"
+
 export type UpdateState = {
-  status: "idle" | "checking" | "downloading" | "ready" | "error"
+  status: UpdateStatus
   version?: string | null
   notes?: string | null
   message?: string | null
   lastChecked?: number | null
   endpoint: string
+  canSelfUpdate: boolean
+  downloadUrl: string
+  downloaded?: number | null
+  total?: number | null
 }
 
 export type Settings = {

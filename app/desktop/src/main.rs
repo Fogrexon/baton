@@ -287,8 +287,37 @@ async fn update_check(app: AppHandle) -> Result<updater::UpdateState, String> {
 }
 
 #[tauri::command]
+fn update_download(app: AppHandle) {
+    updater::start_download(app);
+}
+
+#[tauri::command]
+fn update_cancel(app: AppHandle) -> updater::UpdateState {
+    updater::cancel(&app);
+    updater::snapshot(&app)
+}
+
+#[tauri::command]
 fn update_restart(app: AppHandle) {
     updater::restart(&app);
+}
+
+/// 外部ブラウザで URL を開く（.deb のときに Release ページを出す）。
+#[tauri::command]
+fn open_release_page(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("https の URL だけ開けます".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(&url)
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(&url).spawn();
+    spawned.map(|_| ()).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -323,7 +352,7 @@ pub fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(updater::Updates(std::sync::Mutex::new(updater::UpdateState::default())))
+        .manage(updater::Updates::new())
         .manage(AppState {
             tx,
             hotkey: Mutex::new(
@@ -349,7 +378,10 @@ pub fn main() {
             quit_app,
             update_status,
             update_check,
-            update_restart
+            update_download,
+            update_cancel,
+            update_restart,
+            open_release_page
         ])
         .setup(move |app| {
             // macOS: Dock に出さない（常駐ランチャー）。

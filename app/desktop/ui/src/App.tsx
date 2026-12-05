@@ -11,6 +11,7 @@ import {
   Check,
   ChevronRight,
   Cog,
+  Download,
   Loader2,
   QrCode,
   Search,
@@ -48,6 +49,8 @@ import { cn } from "@/lib/utils"
 import { normalizeEvent } from "@/lib/events"
 import { describeError } from "@/lib/messages"
 import { PairingPanel } from "@/components/PairingPanel"
+import { UpdatePanel } from "@/components/UpdatePanel"
+import { checkForUpdates, startUpdateStore, useUpdateState } from "@/lib/update"
 import { type PairingState, IDLE, beginPairing, failPairing, finishPairing } from "@/lib/pairing"
 import type {
   CardAction,
@@ -57,7 +60,6 @@ import type {
   Question,
   Reply,
   Settings,
-  UpdateState,
   ViewCard,
   WorkerEvent,
 } from "@/lib/types"
@@ -83,8 +85,9 @@ export default function App() {
   const [detail, setDetail] = React.useState<Detail | null>(null)
   const [settings, setSettings] = React.useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [settingsAction, setSettingsAction] = React.useState<"update" | null>(null)
   const [pairing, setPairing] = React.useState<PairingState>(IDLE)
-  const [update, setUpdate] = React.useState<UpdateState | null>(null)
+  const update = useUpdateState()
   const pairingRef = React.useRef(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
@@ -105,7 +108,7 @@ export default function App() {
 
   React.useEffect(() => {
     invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
-    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
+    startUpdateStore()
     invoke("refresh").catch(() => undefined)
     const unlisten = listen<WorkerEvent>("worker-event", (payload) => {
       const event = normalizeEvent(payload.payload)
@@ -150,12 +153,8 @@ export default function App() {
           break
       }
     })
-    const unlistenUpdate = listen<UpdateState>("update-state", (payload) => {
-      setUpdate(payload.payload)
-    })
     return () => {
       unlisten.then((dispose) => dispose()).catch(() => undefined)
-      unlistenUpdate.then((dispose) => dispose()).catch(() => undefined)
     }
   }, [pushReply])
 
@@ -164,6 +163,7 @@ export default function App() {
       if (event.key === "Escape" || (event.key === "ArrowLeft" && detail)) {
         if (settingsOpen) {
           setSettingsOpen(false)
+          setSettingsAction(null)
         } else if (detail) {
           setDetail(null)
         } else {
@@ -174,6 +174,7 @@ export default function App() {
       }
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault()
+        setSettingsAction(null)
         setSettingsOpen(true)
       }
     }
@@ -207,7 +208,6 @@ export default function App() {
   React.useEffect(() => {
     if (settingsOpen) {
       invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
-    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
     }
   }, [settingsOpen])
 
@@ -255,6 +255,10 @@ export default function App() {
       // `pair` の単独入力と `pair dsbot://...` はどちらもバックエンドでペアリングになる。
       if (target === null && /^pair(\s|$)/.test(text.trim())) {
         startPairing()
+      } else if (target === null && /^update(\s|$)/.test(text.trim())) {
+        setSettingsAction("update")
+        setSettingsOpen(true)
+        setBusy(false)
       } else {
         // 別の操作を始めたら、前回のペアリング失敗の案内は片付ける。
         setPairing((before) => (before.status === "failed" ? IDLE : before))
@@ -267,8 +271,16 @@ export default function App() {
     [target, startPairing],
   )
 
-  const runAction = React.useCallback((action: "status" | "pair" | "settings" | "quit") => {
+  const runAction = React.useCallback((action: "status" | "pair" | "settings" | "update" | "quit") => {
     if (action === "settings") {
+      setSettingsAction(null)
+      setSettingsOpen(true)
+      return
+    }
+    if (action === "update") {
+      // 設定の「更新」欄へ push 遷移して、そのまま確認を始める。
+      invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
+      setSettingsAction("update")
       setSettingsOpen(true)
       return
     }
@@ -314,7 +326,11 @@ export default function App() {
         {settingsOpen && settings ? (
           <SettingsScreen
             settings={settings}
-            onClose={() => setSettingsOpen(false)}
+            initialAction={settingsAction}
+            onClose={() => {
+              setSettingsOpen(false)
+              setSettingsAction(null)
+            }}
             onSaved={(saved) => {
               setSettings(saved)
               setSettingsOpen(false)
@@ -359,7 +375,7 @@ export default function App() {
                   data-testid="settings-button"
                   onClick={() => {
                     invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
-    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
+                    setSettingsAction(null)
                     setSettingsOpen(true)
                   }}
                   className="rounded-md p-1.5 hover:bg-accent"
@@ -531,6 +547,14 @@ export default function App() {
                       icon={<QrCode className="h-4 w-4 text-muted-foreground" />}
                       title="pair — クリップボードの QR でペアリング"
                       subtitle="純正 GUI の QR をスクショしてコピー"
+                    />
+                    <Row
+                      value="action update 更新を確認 update"
+                      kind="action" id="update"
+                      onSelect={() => runAction("update")}
+                      icon={<Download className="h-4 w-4 text-muted-foreground" />}
+                      title="更新を確認 — 新しい版があるか見る"
+                      subtitle="設定の「更新」欄を開いて確認します"
                     />
                     <Row
                       value="action settings"
@@ -1131,24 +1155,25 @@ const THEMES = [
 
 function SettingsScreen({
   settings,
+  initialAction,
   onClose,
   onSaved,
 }: {
   settings: Settings
+  initialAction?: "update" | null
   onClose: () => void
   onSaved: (settings: Settings) => void
 }) {
   const [draft, setDraft] = React.useState<Settings>(settings)
   const [saving, setSaving] = React.useState(false)
-  const [update, setUpdate] = React.useState<UpdateState | null>(null)
 
   React.useEffect(() => setDraft(settings), [settings])
   React.useEffect(() => {
-    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
-    const unlisten = listen<UpdateState>("update-state", (payload) => setUpdate(payload.payload))
-    return () => {
-      unlisten.then((dispose) => dispose()).catch(() => undefined)
+    if (initialAction === "update") {
+      checkForUpdates().catch(() => undefined)
     }
+    // 開いたときの一度だけ。以後は「更新を確認」で明示的に始める。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const save = () => {
@@ -1254,9 +1279,8 @@ function SettingsScreen({
             />
           </div>
 
-          <div className="space-y-3 rounded-xl border border-border/60 px-3.5 py-3">
-            <div className="text-[12.5px] font-medium text-muted-foreground">更新</div>
-            <div className="flex items-center justify-between">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between rounded-xl border border-border/60 px-3.5 py-2.5">
               <div>
                 <div className="text-[14px] font-medium">更新を自動で確認する</div>
                 <div className="text-[12.5px] text-muted-foreground">起動時と 6 時間ごと</div>
@@ -1267,7 +1291,7 @@ function SettingsScreen({
                 onCheckedChange={(value) => setDraft({ ...draft, updateCheck: value })}
               />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between rounded-xl border border-border/60 px-3.5 py-2.5">
               <div>
                 <div className="text-[14px] font-medium">次の起動時に自動で適用する</div>
                 <div className="text-[12.5px] text-muted-foreground">ダウンロード後、再起動で反映</div>
@@ -1278,44 +1302,7 @@ function SettingsScreen({
                 onCheckedChange={(value) => setDraft({ ...draft, updateApply: value })}
               />
             </div>
-            <div className="flex items-center gap-3">
-              <span className="text-[12.5px] text-muted-foreground">
-                現在 v{draft.version}
-                {update?.lastChecked
-                  ? `・最終確認 ${new Date(update.lastChecked).toLocaleString("ja-JP")}`
-                  : "・未確認"}
-              </span>
-              <Button
-                data-testid="settings-update-check"
-                variant="outline"
-                className="ml-auto h-8 px-3 text-[13px]"
-                disabled={update?.status === "checking" || update?.status === "downloading"}
-                onClick={() => {
-                  invoke<UpdateState>("update_check").then(setUpdate).catch((error) => toast.error(String(error)))
-                }}
-              >
-                {update?.status === "checking" || update?.status === "downloading" ? "確認中…" : "今すぐ確認"}
-              </Button>
-            </div>
-            {update?.message && (
-              <p data-testid="settings-update-message" className="text-[12.5px] text-muted-foreground">
-                {update.message}
-              </p>
-            )}
-            {update?.status === "ready" && update.version && (
-              <div className="flex items-center gap-2">
-                <span className="text-[12.5px] text-emerald-500">
-                  Baton v{update.version} の準備ができました
-                </span>
-                <Button
-                  data-testid="update-restart"
-                  className="ml-auto h-8 px-3 text-[13px]"
-                  onClick={() => invoke("update_restart").catch(() => undefined)}
-                >
-                  再起動して更新
-                </Button>
-              </div>
-            )}
+            <UpdatePanel version={draft.version} />
           </div>
 
           <div className="rounded-xl border border-border/60 bg-muted/30 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">

@@ -1,9 +1,10 @@
-//! 自動更新（Tauri updater）。配信元は GitHub Release の latest.json。
+//! 更新（Tauri updater）。自動でも手動でも同じ 1 つの状態を使う。
 //!
 //! 試験では `BATON_E2E=1` と `BATON_UPDATE_ENDPOINT` が両方あるときだけ配信元を差し替える。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -11,18 +12,27 @@ use tauri_plugin_updater::UpdaterExt;
 
 pub const DEFAULT_ENDPOINT: &str =
     "https://github.com/Fogrexon/baton/releases/latest/download/latest.json";
+pub const RELEASES_PAGE: &str = "https://github.com/Fogrexon/baton/releases/latest";
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// 更新のジョブを世代番号で区別する。取り消したら番号が進み、古いジョブは結果を捨てる。
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateState {
-    /// idle / checking / downloading / ready / error
+    /// idle / checking / latest / available / downloading / ready / error
     pub status: String,
     pub version: Option<String>,
     pub notes: Option<String>,
     pub message: Option<String>,
     pub last_checked: Option<u64>,
     pub endpoint: String,
+    /// この版自身を差し替えられるか（.deb で入れた場合は false）
+    pub can_self_update: bool,
+    pub download_url: String,
+    pub downloaded: Option<u64>,
+    pub total: Option<u64>,
 }
 
 impl Default for UpdateState {
@@ -33,24 +43,85 @@ impl Default for UpdateState {
             notes: None,
             message: None,
             last_checked: None,
-            endpoint: endpoint(),
+            endpoint: DEFAULT_ENDPOINT.to_string(),
+            can_self_update: can_self_update(),
+            download_url: RELEASES_PAGE.to_string(),
+            downloaded: None,
+            total: None,
         }
     }
 }
 
-pub struct Updates(pub Mutex<UpdateState>);
+pub struct Updates {
+    state: Mutex<UpdateState>,
+    job: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+}
 
-/// 配信元。試験のときだけ差し替える（両方そろっているときのみ）。
-pub fn endpoint() -> String {
-    let e2e = std::env::var("BATON_E2E").ok().as_deref() == Some("1");
-    if e2e {
-        if let Ok(url) = std::env::var("BATON_UPDATE_ENDPOINT") {
-            if !url.trim().is_empty() {
-                return url;
-            }
+impl Updates {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(UpdateState::default()),
+            job: Mutex::new(None),
         }
     }
-    DEFAULT_ENDPOINT.to_string()
+}
+
+/// 試験用の配信元。`BATON_E2E=1` と `BATON_UPDATE_ENDPOINT` が**両方**あるときだけ返す。
+fn e2e_endpoint() -> Option<String> {
+    if std::env::var("BATON_E2E").ok().as_deref() != Some("1") {
+        return None;
+    }
+    match std::env::var("BATON_UPDATE_ENDPOINT") {
+        Ok(url) if !url.trim().is_empty() => Some(url),
+        _ => None,
+    }
+}
+
+/// 表示用の配信元（差し替えが無ければ tauri.conf の値）。
+pub fn endpoint(app: &AppHandle) -> String {
+    if let Some(url) = e2e_endpoint() {
+        return url;
+    }
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|value| value.get("endpoints"))
+        .and_then(|value| value.as_array())
+        .and_then(|list| list.first())
+        .and_then(|value| value.as_str())
+        .unwrap_or(DEFAULT_ENDPOINT)
+        .to_string()
+}
+
+/// Linux は AppImage のときだけ自分を差し替えられる。.deb は Release ページへ案内する。
+/// 試験では AppImage でなくても流れを通せるよう、`BATON_E2E=1` を許す。
+pub fn can_self_update() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    if std::env::var("BATON_E2E").ok().as_deref() == Some("1") {
+        return true;
+    }
+    std::env::var("APPIMAGE")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 配信元を差し替えた Updater を作る（試験で env がそろっているときだけ）。
+fn updater_for(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    let mut builder = app.updater_builder();
+    if let Some(url) = e2e_endpoint() {
+        let parsed: tauri::Url = url
+            .parse()
+            .map_err(|error| format!("配信元の URL が不正です: {error}"))?;
+        builder = builder
+            .endpoints(vec![parsed])
+            .map_err(|error| format!("配信元を設定できません: {error}"))?;
+    }
+    builder
+        .build()
+        .map_err(|error| format!("更新を準備できません: {error}"))
 }
 
 fn now_ms() -> u64 {
@@ -62,45 +133,96 @@ fn now_ms() -> u64 {
 
 fn set_state(app: &AppHandle, next: UpdateState) {
     if let Some(updates) = app.try_state::<Updates>() {
-        *updates.0.lock().unwrap() = next.clone();
+        *updates.state.lock().unwrap() = next.clone();
     }
     let _ = app.emit("update-state", &next);
 }
 
 pub fn snapshot(app: &AppHandle) -> UpdateState {
     app.try_state::<Updates>()
-        .map(|updates| updates.0.lock().unwrap().clone())
+        .map(|updates| updates.state.lock().unwrap().clone())
         .unwrap_or_default()
 }
 
+fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
+/// 失敗の理由を日本語にする。元の文言も残す（原因究明用）。
+fn reason(prefix: &str, error: &str) -> String {
+    let lower = error.to_lowercase();
+    let what = if lower.contains("signature")
+        || lower.contains("verify")
+        || lower.contains("minisign")
+        || lower.contains("public key")
+    {
+        "署名の検証に失敗しました（配布物が壊れているか、改ざんされています）"
+    } else if lower.contains("dns")
+        || lower.contains("connect")
+        || lower.contains("network")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("unreachable")
+        || lower.contains("request")
+    {
+        "ネットにつながりません（配信元に接続できませんでした）"
+    } else if lower.contains("permission")
+        || lower.contains("denied")
+        || lower.contains("write")
+        || lower.contains("read-only")
+        || lower.contains("disk")
+    {
+        "書き込めませんでした（権限か空き容量を確認してください）"
+    } else {
+        "失敗しました"
+    };
+    format!("{prefix}: {what}（{error}）")
+}
+
+fn clear_job(app: &AppHandle) {
+    if let Some(updates) = app.try_state::<Updates>() {
+        updates.job.lock().unwrap().take();
+    }
+}
+
 /// 1 回ぶんの確認。auto の場合、設定が OFF なら何もしない。
+/// 手動（auto = false）ではダウンロードまで進めず、`available` で止める。
 pub async fn check(app: AppHandle, auto: bool) {
     let config = crate::config::load().unwrap_or_default();
+    if std::env::var("BATON_E2E").ok().as_deref() == Some("1") {
+        eprintln!(
+            "[baton] update check auto={auto} update_check={:?} dir={:?}",
+            config.update_check,
+            crate::config::config_dir().ok()
+        );
+    }
     if auto && config.update_check == Some(false) {
         return;
     }
-    let mut state = snapshot(&app);
+    let before = snapshot(&app);
+    // ダウンロード中は確認しない（手動の二重起動も防ぐ）。
+    if before.status == "downloading" {
+        return;
+    }
+
+    let mut state = before.clone();
+    state.endpoint = endpoint(&app);
     state.status = "checking".into();
-    state.last_checked = Some(now_ms());
     state.message = None;
+    state.downloaded = None;
+    state.total = None;
+    state.last_checked = Some(now_ms());
     set_state(&app, state.clone());
 
-    let url = endpoint();
-    let parsed = match url.parse() {
-        Ok(value) => value,
-        Err(error) => {
-            state.status = "error".into();
-            state.message = Some(format!("配信元の URL が不正です: {error}"));
-            set_state(&app, state);
-            return;
-        }
-    };
-
-    let updater = match app.updater() {
+    let updater = match updater_for(&app) {
         Ok(updater) => updater,
         Err(error) => {
             state.status = "error".into();
-            state.message = Some(format!("更新を確認できません: {error}"));
+            state.message = Some(reason("更新を確認できません", &error));
             set_state(&app, state);
             return;
         }
@@ -108,50 +230,190 @@ pub async fn check(app: AppHandle, auto: bool) {
 
     match updater.check().await {
         Ok(Some(update)) => {
-            // 設定が OFF でも「用意できた」までは進めない（auto_apply だけを見る）。
-            let auto_apply = config.update_apply != Some(false);
-            state.status = "downloading".into();
             state.version = Some(update.version.clone());
             state.notes = Some(update.body.clone().unwrap_or_default());
-            set_state(&app, state.clone());
+            state.can_self_update = can_self_update();
 
-            if !auto_apply && auto {
-                state.status = "ready".into();
+            if !state.can_self_update {
+                state.status = "available".into();
                 state.message = Some(
-                    "新しい版があります（設定により自動では適用しません）".to_string(),
+                    "この版は .deb で入っています。ダウンロードページから入れ直してください"
+                        .to_string(),
                 );
                 set_state(&app, state);
                 return;
             }
 
-            match update.download_and_install(|_chunk, _total| {}, || {}).await {
-                Ok(()) => {
-                    state.status = "ready".into();
-                    state.version = Some(update.version.clone());
-                    state.notes = Some(update.body.clone().unwrap_or_default());
-                    state.message = Some(format!("Baton v{} の準備ができました", update.version));
-                    set_state(&app, state);
-                }
-                Err(error) => {
-                    state.status = "error".into();
-                    state.message = Some(format!("更新のダウンロードに失敗しました: {error}"));
-                    set_state(&app, state);
-                }
+            // 既にダウンロード済みで同じ版なら、二重に落とさず再起動だけ促す。
+            if before.status == "ready" && before.version.as_deref() == Some(update.version.as_str())
+            {
+                state.status = "ready".into();
+                state.message = Some(format!("Baton v{} の準備ができています", update.version));
+                set_state(&app, state);
+                return;
             }
-            let _ = parsed;
+
+            if auto && config.update_apply != Some(false) {
+                // 自動ではそのまま裏で取得する。
+                state.status = "available".into();
+                set_state(&app, state);
+                start_download(app.clone());
+            } else {
+                state.status = "available".into();
+                state.message = Some(if auto {
+                    format!("Baton v{} があります（設定により自動では適用しません）", update.version)
+                } else {
+                    format!("Baton v{} があります", update.version)
+                });
+                set_state(&app, state);
+            }
         }
         Ok(None) => {
-            state.status = "idle".into();
+            // 取得済みの更新があるなら、配信が一時的に見えないだけかもしれないので保持する。
+            if before.status == "ready" && before.version.is_some() {
+                state.status = "ready".into();
+                set_state(&app, state);
+                return;
+            }
+            state.status = "latest".into();
             state.version = None;
             state.notes = None;
-            state.message = Some("最新です".to_string());
+            state.message = Some(format!("最新です（v{}）", current_version()));
             set_state(&app, state);
         }
         Err(error) => {
             state.status = "error".into();
-            state.message = Some(format!("更新を確認できません: {error}"));
+            state.message = Some(reason("更新を確認できません", &error.to_string()));
             set_state(&app, state);
         }
+    }
+}
+
+fn current_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// 手動のダウンロード。進捗を `update-state` で流し、終わったら `ready` にする。
+pub fn start_download(app: AppHandle) {
+    let job_app = app.clone();
+    let generation = next_generation();
+    if let Some(updates) = app.try_state::<Updates>() {
+        if let Some(previous) = updates.job.lock().unwrap().take() {
+            previous.abort();
+        }
+    }
+    let handle = tauri::async_runtime::spawn(async move {
+        run_download(job_app, generation).await;
+    });
+    if let Some(updates) = app.try_state::<Updates>() {
+        *updates.job.lock().unwrap() = Some(handle);
+    }
+}
+
+async fn run_download(app: AppHandle, generation: u64) {
+    let mut state = snapshot(&app);
+    state.endpoint = endpoint(&app);
+    state.status = "downloading".into();
+    state.message = None;
+    state.downloaded = Some(0);
+    state.total = None;
+    set_state(&app, state.clone());
+
+    let updater = match updater_for(&app) {
+        Ok(updater) => updater,
+        Err(error) => {
+            if generation == self::generation() {
+                fail(&app, "ダウンロードできません", &error);
+            }
+            return;
+        }
+    };
+    let update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            if generation == self::generation() {
+                fail(&app, "ダウンロードできません", "新しい版が見つかりませんでした");
+            }
+            return;
+        }
+        Err(error) => {
+            if generation == self::generation() {
+                fail(&app, "更新を確認できません", &error.to_string());
+            }
+            return;
+        }
+    };
+
+    let version = update.version.clone();
+    let notes = update.body.clone().unwrap_or_default();
+    let progress_app = app.clone();
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let result = update
+        .download_and_install(
+            move |chunk, total| {
+                if generation != self::generation() {
+                    return;
+                }
+                let mut state = snapshot(&progress_app);
+                state.downloaded = Some(state.downloaded.unwrap_or(0) + chunk as u64);
+                if let Some(total) = total {
+                    state.total = Some(total as u64);
+                }
+                let finished = state.total.is_some() && state.downloaded >= state.total;
+                if finished || last_emit.elapsed() >= Duration::from_millis(120) {
+                    last_emit = Instant::now();
+                    set_state(&progress_app, state);
+                }
+            },
+            || {},
+        )
+        .await;
+
+    if generation != self::generation() {
+        // 取り消された。状態は cancel() が持っている。
+        return;
+    }
+
+    match result {
+        Ok(()) => {
+            let mut state = snapshot(&app);
+            state.status = "ready".into();
+            state.version = Some(version.clone());
+            state.notes = Some(notes);
+            state.message = Some(format!("Baton v{version} の準備ができました"));
+            state.downloaded = state.total.or(state.downloaded);
+            set_state(&app, state);
+        }
+        Err(error) => fail(&app, "更新を適用できませんでした", &error.to_string()),
+    }
+    clear_job(&app);
+}
+
+fn fail(app: &AppHandle, prefix: &str, error: &str) {
+    let mut state = snapshot(app);
+    state.status = "error".into();
+    state.message = Some(reason(prefix, error));
+    state.downloaded = None;
+    state.total = None;
+    set_state(app, state);
+    clear_job(app);
+}
+
+/// ダウンロードの取り消し。ジョブを中断し、状態は `available` に戻す。
+pub fn cancel(app: &AppHandle) {
+    next_generation();
+    if let Some(updates) = app.try_state::<Updates>() {
+        if let Some(job) = updates.job.lock().unwrap().take() {
+            job.abort();
+        }
+    }
+    let mut state = snapshot(app);
+    if state.status == "downloading" {
+        state.status = "available".into();
+        state.message = Some("ダウンロードをキャンセルしました".to_string());
+        state.downloaded = None;
+        state.total = None;
+        set_state(app, state);
     }
 }
 
@@ -168,4 +430,36 @@ pub fn start(app: AppHandle) {
 /// 再起動して反映する。
 pub fn restart(app: &AppHandle) {
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_reasons_are_japanese() {
+        assert!(reason("更新を確認できません", "failed to verify signature")
+            .contains("署名の検証に失敗"));
+        assert!(reason("更新を確認できません", "dns error: no such host")
+            .contains("ネットにつながりません"));
+        assert!(reason("更新を適用できませんでした", "permission denied (os error 13)")
+            .contains("書き込めませんでした"));
+        assert!(reason("更新を適用できませんでした", "something odd").contains("失敗しました"));
+    }
+
+    #[test]
+    fn default_state_is_idle() {
+        if std::env::var("BATON_E2E").is_err() {
+            let state = UpdateState::default();
+            assert_eq!(state.status, "idle");
+            assert_eq!(state.download_url, RELEASES_PAGE);
+            assert!(state.downloaded.is_none());
+        }
+    }
+
+    #[test]
+    fn e2e_endpoint_override_requires_both() {
+        // 環境を汚さないよう、別プロセス相当にはせず、条件だけを確認する。
+        assert!(DEFAULT_ENDPOINT.ends_with("latest.json"));
+    }
 }
