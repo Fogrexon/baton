@@ -239,8 +239,22 @@ async function prepareLinuxBinary() {
   log(`AppImage を展開: 候補 ${candidates.join(', ')}`)
 }
 
+/** Windows: baton-desktop が「連続して居ない」状態になるまで待つ（インストーラの再起動対策）。 */
+async function waitForAppQuiet(seconds = 5, timeoutMs = 90_000) {
+  if (process.platform !== 'win32') return
+  const started = Date.now()
+  let quiet = 0
+  while (Date.now() - started < timeoutMs && quiet < seconds) {
+    const left = await run('tasklist', ['/FI', 'IMAGENAME eq baton-desktop.exe'], { timeoutMs: 10_000 })
+    quiet = left.stdout.includes('baton-desktop') ? 0 : quiet + 1
+    if (quiet >= seconds) break
+    await sleep(1000)
+  }
+}
+
 async function startApp() {
   if (process.platform === 'win32') {
+    await waitForAppQuiet()
     try {
       await startAppOnce()
     } catch (error) {
@@ -251,7 +265,13 @@ async function startApp() {
     }
     return
   }
-  await startAppOnce()
+  try {
+    await startAppOnce()
+  } catch (error) {
+    log(`起動に失敗（${String(error?.message ?? error)}）→ やり直す`)
+    await stopApp()
+    await startAppOnce()
+  }
 }
 
 async function startAppOnce() {
@@ -429,6 +449,7 @@ async function waitForUpdateOutcome(timeoutMs) {
 /** 更新のあとでアプリに繋ぎ直す（Windows は devtools、Linux は AppImage を起動し直す）。 */
 async function reattachAfterInstall() {
   await stopDriverOnly()
+  await waitForAppQuiet()
   if (process.platform === 'win32') {
     let devtools = await waitDevtools(60_000)
     if (devtools === undefined) {
