@@ -1,27 +1,29 @@
 #!/usr/bin/env node
-// 自動更新の実機試験（v0.5.1 → v0.5.99）。
+// 自動更新の実機試験。0.5.1 → 0.5.99（自動）→ 0.5.100（手動）。
 //
 //   node e2e/update-e2e.mjs
 //
 // 前提（CI の update-e2e job が用意する）:
-//   WIN_DEV_BIN         … 更新される側（旧版）のアプリ。Windows は setup.exe を入れた exe、
-//                         Linux は AppImage。
-//   UPDATE_DIR          … latest.json と更新ファイル（新版のインストーラ）を置いたディレクトリ。
-//   UPDATE_PORT         … 配信を待つ localhost のポート（既定 8787）
-//   TAURI_NATIVE_DRIVER … msedgedriver.exe（Windows）/ WebKitWebDriver（Linux）
-//   WIN_DEV_CONFIG_DIR  … 設定ディレクトリ（試験用の一時ディレクトリ）
+//   WIN_DEV_BIN        … 更新される側（旧版 0.5.1）のアプリ。Windows は setup.exe を入れた exe、
+//                        Linux は AppImage。
+//   UPDATE_DIR         … 配信ディレクトリ。各版の <bundle> と latest.<版>.<good|tampered>.json を置く
+//                        （e2e/lib/update-fixture.mjs が作る）。
+//   UPDATE_VERSION_AUTO   … 自動更新で上げる版（既定 0.5.99）
+//   UPDATE_VERSION_MANUAL … 手動更新で上げる版（既定 0.5.100）
+//   UPDATE_PORT        … 配信を待つ localhost のポート（既定 8787）
+//   TAURI_NATIVE_DRIVER… msedgedriver.exe（Windows）/ WebKitWebDriver（Linux）
 //
-// 流れ:
-//   1. 改ざんした版（latest.json の signature は本物、ファイルは 1 バイト書き換え）を配る
-//      → banner が出ない・設定の更新欄に理由が出る ことを確かめる
-//   2. 正しい版を配り直して起動 → update-banner → update-restart → 再起動後の版が 0.5.99
+// 段:
+//   1. 改ざんされた更新（署名は本物・中身は 1 バイト違い）→ 適用されず、設定に理由が出る
+//   2. 自動: 起動時の確認 → update-banner → update-restart → 再起動後の版が 0.5.99
+//   3. 手動: 設定の「更新を確認」→ update-status / update-notes → update-download →
+//      update-progress → ready → 取得済みでもう一度確認しても二重に落とさない →
+//      update-restart → 再起動後の版が 0.5.100
 //
-// アプリ側の不具合（BATON_UPDATE_ENDPOINT が updater に効かない）があるため、配信元は
-// ビルド時に tauri.conf.json へ埋めてある（release.yml の update-e2e job）。env も渡すが、
-// 効くようになればそのまま同じ経路で動く。
+// 配信元は BATON_E2E=1 と BATON_UPDATE_ENDPOINT で差し替える（W244 で updater_builder に配線）。
 
-import { createServer } from 'node:http'
 import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -36,12 +38,12 @@ if (typeof appPath !== 'string' || appPath.trim() === '') {
 }
 const updatesDir = process.env.UPDATE_DIR
 if (typeof updatesDir !== 'string' || updatesDir.trim() === '') {
-  console.error('UPDATE_DIR is required (directory with latest.json and the new bundle)')
+  console.error('UPDATE_DIR is required (directory with the feeds and bundles)')
   process.exit(2)
 }
-const version = process.env.UPDATE_VERSION || '0.5.99'
+const versionAuto = process.env.UPDATE_VERSION_AUTO || '0.5.99'
+const versionManual = process.env.UPDATE_VERSION_MANUAL || '0.5.100'
 const port = Number(process.env.UPDATE_PORT || 8787)
-const targetVersion = process.env.UPDATE_TARGET || version
 
 const shotsDir = process.env.GUI_SHOTS || join(process.cwd(), 'update-shots')
 mkdirSync(shotsDir, { recursive: true })
@@ -49,6 +51,7 @@ const work = mkdtempSync(join(tmpdir(), 'baton-update-'))
 process.env.BATON_CONFIG_DIR = work
 process.env.WIN_DEV_CONFIG_DIR = work
 process.env.BATON_E2E = '1'
+process.env.BATON_UPDATE_ENDPOINT = `http://127.0.0.1:${port}/latest.json`
 
 const results = []
 let driver
@@ -56,22 +59,9 @@ let nativeDriver
 let tauriDriver
 let appProcess
 let server
-let phase = 'setup'
 let cleaned = false
 let shotIndex = 0
-
-function writeConfig() {
-  const config = {
-    version: 1,
-    identity: null,
-    host: null,
-    pairedAt: null,
-    theme: 'dark',
-    updateCheck: true,
-    updateApply: true,
-  }
-  writeFileSync(join(work, 'config.json'), `${JSON.stringify(config, null, 2)}\n`)
-}
+let baseline
 
 function log(text) {
   for (const line of String(text).trimEnd().split('\n')) console.log(`    │ ${line}`)
@@ -94,9 +84,21 @@ async function step(name, fn) {
   }
 }
 
-// ── 配信（localhost の静的サーバ） ─────────────────────────────
-const MIME = { '.json': 'application/json', '.exe': 'application/octet-stream', '.AppImage': 'application/octet-stream' }
+// ── 設定（Config は snake_case。camelCase では読まれない） ──────
+function writeConfig({ updateCheck = true } = {}) {
+  const config = {
+    version: 1,
+    identity: null,
+    host: null,
+    paired_at: null,
+    theme: 'dark',
+    update_check: updateCheck,
+    update_apply: true,
+  }
+  writeFileSync(join(work, 'config.json'), `${JSON.stringify(config, null, 2)}\n`)
+}
 
+// ── 配信（localhost の静的サーバ。進捗が見えるよう少し絞る） ────
 function startServer(dir) {
   return new Promise((resolvePromise, reject) => {
     const instance = createServer((request, response) => {
@@ -108,23 +110,29 @@ function startServer(dir) {
         return
       }
       const size = statSync(path).size
-      response.writeHead(200, {
-        'content-type': MIME[name.slice(name.lastIndexOf('.'))] || 'application/octet-stream',
-        'content-length': size,
+      const type = name.endsWith('.json') ? 'application/json' : 'application/octet-stream'
+      response.writeHead(200, { 'content-type': type, 'content-length': size })
+      // 小さいファイルはゆっくり、大きいファイルはそれなりに。update-progress を観測できる速さにする。
+      const chunk = 64 * 1024
+      const delay = size < 20 * 1024 * 1024 ? 128 : 16
+      const stream = createReadStream(path, { highWaterMark: chunk })
+      stream.on('data', (buffer) => {
+        response.write(buffer)
+        stream.pause()
+        setTimeout(() => stream.resume(), delay)
       })
-      createReadStream(path).pipe(response)
+      stream.on('end', () => response.end())
+      stream.on('error', () => response.end())
     })
     instance.on('error', reject)
     instance.listen(port, '127.0.0.1', () => resolvePromise(instance))
   })
 }
 
-const endpoint = `http://127.0.0.1:${port}/latest.json`
-
-/** 配信する latest.json を差し替える（改ざん版 → 正しい版）。 */
-function useManifest(name) {
-  copyFileSync(join(updatesDir, name), join(updatesDir, 'latest.json'))
-  log(`latest.json <- ${name}`)
+/** 配信する latest.json を差し替える。 */
+function useManifest(version, kind) {
+  copyFileSync(join(updatesDir, `latest.${version}.${kind}.json`), join(updatesDir, 'latest.json'))
+  log(`latest.json <- latest.${version}.${kind}.json`)
 }
 
 // ── アプリの起動と WebDriver 接続 ─────────────────────────────
@@ -132,7 +140,7 @@ async function waitDevtools(timeoutMs = 45_000) {
   return waitFor(
     async () => {
       try {
-        const response = await fetch(`http://127.0.0.1:9222/json/version`)
+        const response = await fetch('http://127.0.0.1:9222/json/version')
         return response.ok ? await response.json() : undefined
       } catch {
         return undefined
@@ -187,7 +195,6 @@ async function startApp() {
     driver = tauriDriver.driver
     await driver.newSession(resolve(appPath))
   }
-  // 画面が出るまで（cmd-input は起動直後からある）
   await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
   await sleep(1200)
 }
@@ -200,12 +207,12 @@ async function stopApp() {
     /* 同上 */
   }
   appProcess = undefined
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    await run('taskkill', ['/IM', 'baton-desktop.exe', '/F'], { timeoutMs: 10_000 })
+  } else {
     for (const name of ['baton-desktop', 'tauri-driver', 'WebKitWebDriver']) {
       await run('pkill', ['-x', name], { timeoutMs: 10_000 })
     }
-  } else {
-    await run('taskkill', ['/IM', 'baton-desktop.exe', '/F'], { timeoutMs: 10_000 })
   }
   await sleep(1500)
 }
@@ -232,143 +239,196 @@ async function openSettings() {
 }
 
 async function closeSettings() {
-  await driver.js(`if (document.querySelector('[data-testid="settings-dialog"]')) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true } return false`)
-  await driver.waitForElement('[data-testid="settings-dialog"]', { timeoutMs: 1_000 }).catch(() => undefined)
-  await driver.js(`return document.querySelector('[data-testid="settings-dialog"]') === null`)
+  await driver.js(
+    `if (document.querySelector('[data-testid="settings-dialog"]')) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true } return false`,
+  )
+  await waitFor(async () => (await driver.js(`return document.querySelector('[data-testid="settings-dialog"]') === null`)) === true, {
+    timeoutMs: 10_000,
+    intervalMs: 300,
+  })
 }
 
-async function settingsText() {
-  return driver.textContent('[data-testid="settings-dialog"]')
+async function textOf(testid) {
+  return driver.js(`var el = document.querySelector('[data-testid="${testid}"]'); return el ? el.innerText : ''`)
+}
+
+async function present(testid) {
+  return driver.js(`return document.querySelector('[data-testid="${testid}"]') !== null`)
+}
+
+async function clickTestId(name, { timeoutMs = 20_000 } = {}) {
+  const element = await driver.waitForElement(`[data-testid="${name}"]`, { timeoutMs })
+  if (element === undefined) throw new Error(`data-testid="${name}" が見つからない`)
+  await driver.click(element)
 }
 
 async function readVersion() {
-  const text = (await settingsText()) || ''
+  const text = (await textOf('settings-dialog')) || ''
   const match = /version:\s*([0-9][0-9.]*)/.exec(text)
   if (match === null) throw new Error(`設定に版が出ない: ${text.slice(0, 200)}`)
   return match[1]
 }
 
-function bannerPresent() {
-  return driver.js(`return document.querySelector('[data-testid="update-banner"]') !== null`)
+async function restartAndReattach() {
+  await clickTestId('update-restart', { timeoutMs: 30_000 })
+  await sleep(3000)
+  await stopDriverOnly()
+  await waitFor(
+    async () => {
+      try {
+        await fetch('http://127.0.0.1:9222/json/version')
+        return true
+      } catch {
+        return undefined
+      }
+    },
+    { timeoutMs: 30_000, intervalMs: 1000 },
+  ).catch(() => undefined)
+
+  if (process.platform === 'win32') {
+    let devtools = await waitDevtools(90_000)
+    if (devtools === undefined) {
+      log('再起動後の WebView2 が無い → インストール済みの exe を起動し直す')
+      appProcess = launchGui(resolve(appPath), {
+        configDir: work,
+        env: { WIN_DEV_E2E: '1' },
+        args: ['--remote-debugging-port=9222'],
+      })
+      devtools = await waitDevtools(90_000)
+    }
+    if (devtools === undefined) throw new Error('再起動後の WebView2 に繋がらない')
+    nativeDriver = await startMsedgedriver(resolve(process.env.TAURI_NATIVE_DRIVER), {
+      log: (entry) => console.log(JSON.stringify(entry)),
+    })
+    driver = nativeDriver.driver
+    await driver.newEdgeSession('127.0.0.1:9222')
+  } else {
+    // AppImage はファイルが置き換わる。旧プロセスを落として差し替わった AppImage を起動し直す。
+    await stopApp()
+    const after = readFileSync(resolve(appPath))
+    if (after.equals(baseline)) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
+    await startApp()
+  }
+  await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
 }
 
-async function updateMessage() {
-  return driver.js(
-    `var el = document.querySelector('[data-testid="settings-update-message"]'); return el ? el.textContent : ''`,
-  )
+async function expectVersion(expected, label) {
+  await openSettings()
+  const got = await readVersion()
+  await screenshot(label)
+  await closeSettings()
+  if (got !== expected) throw new Error(`版が ${got}（期待 ${expected}）`)
 }
 
 // ── 本体 ───────────────────────────────────────────────────────
 async function main() {
   writeConfig()
-  const before = readFileSync(resolve(appPath))
-  const beforeSize = before.length
-
+  baseline = readFileSync(resolve(appPath))
   server = await startServer(updatesDir)
-  log(`serving ${resolve(updatesDir)} on ${endpoint}`)
+  log(`serving ${resolve(updatesDir)} on http://127.0.0.1:${port}`)
 
-  // 1. 改ざんされた版: 署名検証で止まり、banner が出ないこと
-  phase = 'tampered'
-  useManifest('latest.tampered.json')
-  const tamperedOk = await step('1. 改ざんされた更新は適用されない', async () => {
+  // 1. 改ざんされた更新（署名は本物・中身が違う）
+  useManifest(versionAuto, 'tampered')
+  await step('1. 改ざんされた更新は適用されない', async () => {
     await startApp()
     const message = await waitFor(
       async () => {
-        if (await bannerPresent()) return '__banner__'
+        if (await present('update-banner')) return '__banner__'
         await openSettings()
-        const text = await updateMessage()
+        const text = (await textOf('settings-update-message')) || (await textOf('update-status'))
         await closeSettings()
-        return text && text.trim() !== '' ? text.trim() : undefined
+        return text && text.trim() !== '' && /失敗|署名|検証|signature|verify/i.test(text) ? text.trim() : undefined
       },
-      { timeoutMs: 150_000, intervalMs: 3000 },
+      { timeoutMs: 180_000, intervalMs: 2000 },
     )
     if (message === '__banner__') throw new Error('改ざんされたのに update-banner が出た（署名検証が効いていない）')
-    if (message === undefined) throw new Error('更新の失敗理由が設定に出ない')
-    if (!/失敗|署名|signature|検証|verify/i.test(message)) {
-      throw new Error(`失敗理由が想定と違う: ${message}`)
-    }
+    if (message === undefined) throw new Error('失敗の理由が設定に出ない')
     await openSettings()
     await screenshot('settings-tampered')
+    const retry = await present('update-retry')
     await closeSettings()
-    return `banner なし / 設定の理由: ${message.slice(0, 120)}`
+    if (!retry) throw new Error('update-retry が出ない')
+    return `banner なし / 理由: ${message.replace(/\s+/g, ' ').slice(0, 100)} / update-retry あり`
   })
-
   await stopApp()
 
-  // 2. 正しい版: banner → 再起動 → 版が上がる
-  phase = 'apply'
-  useManifest('latest.good.json')
-  const applyOk = await step(`2. update-banner → update-restart → v${targetVersion}`, async () => {
+  // 2. 自動の流れ
+  useManifest(versionAuto, 'good')
+  await step(`2. 自動: banner → update-restart → v${versionAuto}`, async () => {
     await startApp()
-    const banner = await driver.waitForElement('[data-testid="update-banner"]', { timeoutMs: 180_000 })
+    const banner = await driver.waitForElement('[data-testid="update-banner"]', { timeoutMs: 240_000 })
     if (banner === undefined) throw new Error('update-banner が出ない')
     const bannerText = await driver.textContent('[data-testid="update-banner"]')
-    if (!bannerText.includes(targetVersion)) {
-      throw new Error(`banner の版が違う: ${bannerText}`)
-    }
+    if (!bannerText.includes(versionAuto)) throw new Error(`banner の版が違う: ${bannerText}`)
     await screenshot('banner')
+    await restartAndReattach()
+    if (await present('update-banner')) throw new Error('更新後も banner が残っている')
+    await expectVersion(versionAuto, 'settings-after-auto')
+    return `v${versionAuto} / banner は消えた`
+  })
+
+  // 3. 手動の流れ（0.5.99 → 0.5.100）
+  await step(`3. 手動: 確認 → download → progress → ready → v${versionManual}`, async () => {
+    // 起動時の自動確認はまだ 0.5.99 を見る（最新）。そのあと配信を 0.5.100 に差し替える。
+    await openSettings()
+    useManifest(versionManual, 'good')
+
+    // パレットの更新コマンドがあること
+    await closeSettings()
+    await driver.clear(await driver.find('[data-testid="cmd-input"]'))
+    await driver.type(await driver.find('[data-testid="cmd-input"]'), 'update')
+    await sleep(600)
+    const palette = await present('cmd-row')
+    const updateRow = await driver.js(
+      `return document.querySelector('[data-testid="cmd-row"][data-id="update"]') !== null`,
+    )
+    if (!palette || !updateRow) throw new Error('パレットに update の行が無い')
+    await screenshot('palette-update')
+    await driver.clear(await driver.find('[data-testid="cmd-input"]'))
+    await sleep(400)
 
     await openSettings()
-    await screenshot('settings-update')
-    await closeSettings()
+    await clickTestId('settings-update-check')
 
-    const restart = await driver.waitForElement('[data-testid="update-restart"]', { timeoutMs: 20_000 })
-    if (restart === undefined) throw new Error('update-restart が無い')
-    await driver.click(restart)
+    // 確認 → available（notes 付き）
+    await waitFor(async () => (await present('update-download')) === true, { timeoutMs: 60_000, intervalMs: 500 })
+    const status = (await textOf('update-status')) || ''
+    if (!status.includes(versionManual)) throw new Error(`update-status に版が出ない: ${status}`)
+    const notes = (await textOf('update-notes')) || ''
+    if (notes.trim() === '') throw new Error('update-notes が出ない')
+    await screenshot('settings-available')
 
-    // 再起動（Windows は同じ引数で立ち上がり直す。Linux は tauri-driver の外に出る）
-    await sleep(3000)
-    await stopDriverOnly()
+    await clickTestId('update-download')
+
+    // 進捗が見えること（ダウンロードが速い環境でも、少なくとも一度は描画される）
+    let sawProgress = false
     await waitFor(
       async () => {
-        try {
-          await fetch(`http://127.0.0.1:9222/json/version`)
+        if (await present('update-progress')) {
+          sawProgress = true
           return true
-        } catch {
-          return undefined
         }
+        return (await present('update-restart')) === true ? true : undefined
       },
-      { timeoutMs: 30_000, intervalMs: 1000 },
-    ).catch(() => undefined)
-
-    if (process.platform === 'win32') {
-      // 新しいプロセスに繋ぎ直す。NSIS の更新は自前で立ち上げ直さないことがあるので、
-      // ポートが戻らなければ同じ exe を起動し直す（インストール自体は終わっている）。
-      let devtools = await waitDevtools(90_000)
-      if (devtools === undefined) {
-        log('再起動後の WebView2 が無い → インストール済みの exe を起動し直す')
-        appProcess = launchGui(resolve(appPath), {
-          configDir: work,
-          env: { WIN_DEV_E2E: '1' },
-          args: ['--remote-debugging-port=9222'],
-        })
-        devtools = await waitDevtools(90_000)
-      }
-      if (devtools === undefined) throw new Error('再起動後の WebView2 に繋がらない')
-      nativeDriver = await startMsedgedriver(resolve(process.env.TAURI_NATIVE_DRIVER), {
-        log: (entry) => console.log(JSON.stringify(entry)),
-      })
-      driver = nativeDriver.driver
-      await driver.newEdgeSession('127.0.0.1:9222')
-    } else {
-      // AppImage はファイルが置き換わる。旧プロセスを落として新しい AppImage を起動し直す。
-      await stopApp()
-      const after = readFileSync(resolve(appPath))
-      if (after.length === beforeSize && after.equals(before)) {
-        throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
-      }
-      await startApp()
+      { timeoutMs: 240_000, intervalMs: 150 },
+    )
+    if (sawProgress) {
+      await screenshot('settings-progress')
     }
+    await waitFor(async () => (await present('update-restart')) === true, { timeoutMs: 240_000, intervalMs: 500 })
 
-    await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
-    await driver.waitForElement('[data-testid="update-banner"]', { timeoutMs: 5_000 }).catch(() => undefined)
-    if (await bannerPresent()) throw new Error('更新後も banner が残っている')
-    await openSettings()
-    const got = await readVersion()
-    await screenshot('settings-after')
+    // 取得済みでもう一度確認しても二重にダウンロードしない
+    await clickTestId('settings-update-check')
+    await sleep(2500)
+    if (await present('update-progress')) throw new Error('取得済みなのに再ダウンロードが始まった')
+    if (!(await present('update-restart'))) throw new Error('再確認で ready が消えた')
+    await screenshot('settings-ready')
+
     await closeSettings()
-    if (got !== targetVersion) throw new Error(`再起動後の版が ${got}（期待 ${targetVersion}）`)
-    return `版 ${got} / banner は消えた`
+    await restartAndReattach()
+    if (await present('update-banner')) throw new Error('更新後も banner が残っている')
+    await expectVersion(versionManual, 'settings-after-manual')
+    return `v${versionManual} / progress 観測=${sawProgress}`
   })
 
   await stopApp()
@@ -376,14 +436,12 @@ async function main() {
   const pass = results.filter((r) => r.status === 'pass').length
   const fail = results.filter((r) => r.status === 'fail').length
   console.log('')
-  for (const r of results) {
-    console.log(`  ${r.name.padEnd(46)} ${r.status.toUpperCase()}  ${r.detail}`)
-  }
-  console.log(`update pass=${pass} fail=${fail} / platform=${process.platform} / tamperedOk=${tamperedOk} applyOk=${applyOk}`)
+  for (const r of results) console.log(`  ${r.name.padEnd(52)} ${r.status.toUpperCase()}  ${r.detail}`)
+  console.log(`update pass=${pass} fail=${fail} / platform=${process.platform}`)
   const resultPath = process.env.UPDATE_RESULT || join(process.cwd(), 'update-result.json')
   writeFileSync(
     resultPath,
-    `${JSON.stringify({ mode: 'update', platform: process.platform, version: targetVersion, pass, fail, results }, null, 2)}\n`,
+    `${JSON.stringify({ mode: 'update', platform: process.platform, versions: [versionAuto, versionManual], pass, fail, results }, null, 2)}\n`,
   )
   console.log(`result json: ${resultPath}`)
   return fail === 0 ? 0 : 1

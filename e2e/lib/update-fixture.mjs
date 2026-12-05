@@ -51,7 +51,8 @@ const manifest = (file) => ({
   },
 })
 
-writeFileSync(join(dir, 'latest.good.json'), `${JSON.stringify(manifest(name), null, 2)}\n`)
-writeFileSync(join(dir, 'latest.tampered.json'), `${JSON.stringify(manifest(tamperedName), null, 2)}\n`)
-writeFileSync(join(dir, 'latest.json'), `${JSON.stringify(manifest(name), null, 2)}\n`)
-console.log(`prepared ${dir}: ${name} + ${tamperedName} (${bytes.length} bytes) for ${platform}`)
+// 版ごとに latest.<版>.good.json / latest.<版>.tampered.json を置く。
+// 試験側が latest.json にコピーして配信を切り替える（1 つのサーバで複数版を扱う）。
+writeFileSync(join(dir, `latest.${version}.good.json`), `${JSON.stringify(manifest(name), null, 2)}\n`)
+writeFileSync(join(dir, `latest.${version}.tampered.json`), `${JSON.stringify(manifest(tamperedName), null, 2)}\n`)
+console.log(`prepared ${dir}: ${name} + ${tamperedName} (${bytes.length} bytes) for ${platform} v${version}`)
