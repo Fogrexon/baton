@@ -307,14 +307,17 @@ jobs:
           - os: ubuntu-24.04
             bundles: appimage
             platform: linux-x86_64
+            artifact: desktop-ubuntu-latest
           - os: windows-latest
             bundles: nsis
             platform: windows-x86_64
+            artifact: desktop-windows-latest
     runs-on: ${{ matrix.os }}
     env:
       UPDATE_PORT: "8787"
       UPDATE_VERSION_AUTO: "0.5.99"
       UPDATE_VERSION_MANUAL: "0.5.100"
+      UPDATE_DIR: updates
       GUI_SHOTS: update-shots
     steps:
       - uses: actions/checkout@v4
@@ -362,7 +365,7 @@ jobs:
       # 旧版（0.5.1）は同じ run の build-desktop の成果物を使う。
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: ${{ matrix.artifact }}
           path: artifacts
 
       - name: build the update target (${{ env.UPDATE_VERSION_AUTO }})
