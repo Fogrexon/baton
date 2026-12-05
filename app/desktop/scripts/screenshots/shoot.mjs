@@ -181,6 +181,17 @@ async function diagnose(driver, label) {
   return info
 }
 
+/** 画面外だとクリックが失敗するので、必ず中央にスクロールしてから押す。 */
+async function clickElement(driver, selector, options = {}) {
+  const elementId = await driver.waitForElement(selector, options)
+  await driver.js(
+    'const el = document.querySelector(arguments[0]); if (el) el.scrollIntoView({ block: "center", inline: "center" }); return true',
+    [selector],
+  )
+  await sleep(150)
+  await driver.click(elementId)
+}
+
 async function setInput(driver, text) {
   const el = await driver.waitForElement(INPUT)
   await driver.clear(el)
@@ -222,7 +233,7 @@ async function runStates(driver, tag) {
   await step('04-status', async () => {
     await setInput(driver, 'status')
     await sleep(300)
-    await driver.click(await driver.waitForElement(row('action', 'status'), { timeoutMs: 15_000 }))
+    await clickElement(driver, row('action', 'status'), { timeoutMs: 15_000 })
     await waitText(driver, 'revision', 20_000)
     await sleep(600)
     await capture(driver, `${tag}-04-status`)
@@ -231,7 +242,7 @@ async function runStates(driver, tag) {
   await step('05-waiting', async () => {
     await setInput(driver, 'show the agenda')
     await sleep(300)
-    await driver.click(await driver.waitForElement(row('action', 'send'), { timeoutMs: 15_000 }))
+    await clickElement(driver, row('action', 'send'), { timeoutMs: 15_000 })
     await waitText(driver, '処理中', 10_000)
     await capture(driver, `${tag}-05-waiting`)
   })
@@ -243,7 +254,7 @@ async function runStates(driver, tag) {
     await waitText(driver, '返信', 10_000)
     await sleep(500)
     await capture(driver, `${tag}-06-reply`)
-    await driver.click(await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 }))
+    await clickElement(driver, '[data-testid="detail-back"]', { timeoutMs: 10_000 })
   })
 
   await step('07-cards', async () => {
@@ -253,24 +264,24 @@ async function runStates(driver, tag) {
   })
 
   await step('08-card-multi', async () => {
-    await driver.click(await driver.waitForElement(row('card', 'question-multi'), { timeoutMs: 15_000 }))
+    await clickElement(driver, row('card', 'question-multi'), { timeoutMs: 15_000 })
     await driver.waitForElement('[data-testid="action-submit"]', { timeoutMs: 10_000 })
     await driver.waitForElement('[data-testid="card-option"]', { timeoutMs: 10_000 })
     await sleep(400)
     await capture(driver, `${tag}-08-card-multi`)
-    await driver.click(await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 }))
+    await clickElement(driver, '[data-testid="detail-back"]', { timeoutMs: 10_000 })
   })
 
   await step('09-card-form', async () => {
-    await driver.click(await driver.waitForElement(row('card', 'view-form'), { timeoutMs: 15_000 }))
+    await clickElement(driver, row('card', 'view-form'), { timeoutMs: 15_000 })
     await driver.waitForElement('[data-testid="form-field-name"]', { timeoutMs: 10_000 })
     await sleep(400)
     await capture(driver, `${tag}-09-card-form`)
-    await driver.click(await driver.waitForElement('[data-testid="detail-back"]', { timeoutMs: 10_000 }))
+    await clickElement(driver, '[data-testid="detail-back"]', { timeoutMs: 10_000 })
   })
 
   await step('10-settings', async () => {
-    await driver.click(await driver.waitForElement('[data-testid="settings-button"]', { timeoutMs: 10_000 }))
+    await clickElement(driver, '[data-testid="settings-button"]', { timeoutMs: 10_000 })
     await driver.waitForElement('[data-testid="settings-dialog"]', { timeoutMs: 10_000 })
     await sleep(500)
     await capture(driver, `${tag}-10-settings`)
@@ -337,14 +348,18 @@ async function runTheme(theme) {
   }
   if (!paired) throw lastError
 
+  if (process.env.ONLY === 'pair') {
+    console.log('[only] pair')
+  } else {
   const driver = await openSession(theme)
   try {
     await runStates(driver.driver, theme)
   } finally {
     await driver.driver.deleteSession()
     await driver.stop()
-    try { sh('pkill', ['-x', 'win-dev-desktop']) } catch {}
+    try { sh('pkill', ['-x', 'baton-desktop']) } catch {}
     await sleep(800)
+  }
   }
 
   // 11: ペアリング画面（未ペアリングの設定で起動し直す）
@@ -371,7 +386,7 @@ async function runTheme(theme) {
     await pairDriver.driver.waitForElement(INPUT)
     await setInput(pairDriver.driver, 'pair')
     await sleep(300)
-    await pairDriver.driver.click(await pairDriver.driver.waitForElement(row('action', 'send')))
+    await clickElement(pairDriver.driver, row('action', 'send'))
     await sleep(1500)
     const errors = await pairDriver.driver.js('return window.__winDevErrors || []')
     console.log('[pair-errors]', JSON.stringify(errors).slice(0, 2000))
