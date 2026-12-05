@@ -73,13 +73,13 @@ for ($y = 0; $y -lt $h; $y++) {
 if (-not [W.Native]::OpenClipboard([IntPtr]::Zero)) { throw "OpenClipboard failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
 try {
   if (-not [W.Native]::EmptyClipboard()) { throw "EmptyClipboard failed" }
-  $hMem = [W.Native]::GlobalAlloc($GMEM_MOVEABLE, [UIntPtr]$size)
+  $hMem = [W.Native]::GlobalAlloc([uint32]$GMEM_MOVEABLE, [System.UIntPtr]::new([uint64]$size))
   if ($hMem -eq [IntPtr]::Zero) { throw "GlobalAlloc failed" }
   $ptr = [W.Native]::GlobalLock($hMem)
   if ($ptr -eq [IntPtr]::Zero) { throw "GlobalLock failed" }
   [System.Runtime.InteropServices.Marshal]::Copy($buf, 0, $ptr, $size)
   [void][W.Native]::GlobalUnlock($hMem)
-  if ([W.Native]::SetClipboardData($CF_DIBV5, $hMem) -eq [IntPtr]::Zero) { throw "SetClipboardData failed" }
+  if ([W.Native]::SetClipboardData([uint32]$CF_DIBV5, $hMem) -eq [IntPtr]::Zero) { throw "SetClipboardData failed" }
 } finally {
   [void][W.Native]::CloseClipboard()
 }
