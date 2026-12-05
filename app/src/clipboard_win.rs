@@ -18,6 +18,11 @@ pub fn read_dib() -> Result<Option<Vec<u8>>> {
     let v5 = clipboard_win::raw::register_format("CF_DIBV5")
         .map(|format| format.get())
         .unwrap_or(CF_DIBV5);
+    // raw::get は open 済みのクリップボードを要求する（高レベル API は内部で開く）。
+    if clipboard_win::raw::open().is_err() {
+        return Ok(None);
+    }
+    let mut found: Option<Vec<u8>> = None;
     for format in [v5, CF_DIB] {
         if !clipboard_win::raw::is_format_avail(format) {
             continue;
@@ -32,11 +37,13 @@ pub fn read_dib() -> Result<Option<Vec<u8>>> {
         if let Ok(read) = clipboard_win::raw::get(format, &mut buffer) {
             buffer.truncate(read);
             if buffer.len() >= 40 {
-                return Ok(Some(buffer));
+                found = Some(buffer);
+                break;
             }
         }
     }
-    Ok(None)
+    let _ = clipboard_win::raw::close();
+    Ok(found)
 }
 
 /// クリップボードの画像を輝度にする。画像が無ければ `Ok(None)`。
