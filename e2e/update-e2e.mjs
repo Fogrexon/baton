@@ -212,7 +212,9 @@ async function prepareLinuxBinary() {
   const file = resolve(appImagePath)
   if (!existsSync(file)) throw new Error(`AppImage が無い: ${file}`)
   const dir = mkdtempSync(join(work, 'appdir-'))
-  const result = await run(file, ['--appimage-extract'], { cwd: dir, timeoutMs: 120_000 })
+  const result = await run('sh', ['-c', 'cd "$1" && "$2" --appimage-extract', 'sh', dir, file], {
+    timeoutMs: 180_000,
+  })
   if (result.code !== 0) throw new Error(`AppImage を展開できない: ${result.stderr.trim()}`)
   const root = join(dir, 'squashfs-root')
   const candidate =
