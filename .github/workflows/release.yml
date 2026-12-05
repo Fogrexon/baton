@@ -293,11 +293,10 @@ jobs:
             app/desktop/target/universal-apple-darwin/release/bundle
           if-no-files-found: error
 
-  # ── 自動更新の実機試験（0.5.1 → 0.5.99）──
-  # 旧版は「配信元だけ localhost にした試験ビルド」で入れ、新版は本物の鍵で署名して配る。
-  # 見るもの: 改ざんされた更新が適用されないこと / banner → 再起動 → 版が上がること。
-  # アプリの BATON_UPDATE_ENDPOINT は updater まで届かない（未配線）ため、試験ビルドの
-  # tauri.conf.json で配信元を差し替える。アプリのコードには触らない。
+  # ── 自動更新の実機試験（0.5.1 → 0.5.99 自動 → 0.5.100 手動）──
+  # 旧版は build-desktop の成果物（同じ run の 0.5.1）を入れる。新版は本物の鍵で署名して
+  # localhost で配り、BATON_E2E=1 + BATON_UPDATE_ENDPOINT で配信元を差し替える。
+  # 見るもの: 改ざん検知 / 自動の banner → 再起動 → 版 / 手動の確認 → DL → 進捗 → 再起動 → 版。
   update-e2e:
     name: update e2e (${{ matrix.os }})
     needs: [build-desktop]
@@ -314,8 +313,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       UPDATE_PORT: "8787"
-      UPDATE_VERSION: "0.5.99"
-      UPDATE_TARGET: "0.5.99"
+      UPDATE_VERSION_AUTO: "0.5.99"
+      UPDATE_VERSION_MANUAL: "0.5.100"
       GUI_SHOTS: update-shots
     steps:
       - uses: actions/checkout@v4
@@ -360,21 +359,13 @@ jobs:
         shell: bash
         run: cargo install tauri-driver --locked
 
-      # 旧版（0.5.1）の配信元だけ localhost に差し替える（アプリ本体のコードは変えない）。
-      - name: patch the updater endpoint for the test build
-        shell: bash
-        run: |
-          set -euo pipefail
-          node -e '
-          const fs = require("fs");
-          const path = "app/desktop/tauri.conf.json";
-          const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-          conf.plugins.updater.endpoints = ["http://127.0.0.1:8787/latest.json"];
-          fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
-          console.log(conf.plugins.updater.endpoints);
-          '
+      # 旧版（0.5.1）は同じ run の build-desktop の成果物を使う。
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: artifacts
 
-      - name: build the old version (0.5.1)
+      - name: build the update target (${{ env.UPDATE_VERSION_AUTO }})
         working-directory: app/desktop
         shell: bash
         env:
@@ -383,28 +374,22 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          tauri build --bundles ${{ matrix.bundles }}
-          mkdir -p "$GITHUB_WORKSPACE/old"
-          find target/release/bundle -type f \( -name '*.AppImage' -o -name '*setup.exe' \) -exec cp -v {} "$GITHUB_WORKSPACE/old/" \;
-          ls -l "$GITHUB_WORKSPACE/old"
-
-      # 新版（0.5.99）を本物の鍵で署名して作る（バンドル名は version から決まる）。
-      - name: bump the version to the test version
-        shell: bash
-        run: |
-          set -euo pipefail
-          sed -i 's/^version = "0\.5\.1"$/version = "0.5.99"/' app/Cargo.toml app/desktop/Cargo.toml
+          sed -i "s/^version = \"0\.5\.1\"$/version = \"${UPDATE_VERSION_AUTO}\"/" ../Cargo.toml Cargo.toml
           node -e '
           const fs = require("fs");
-          const path = "app/desktop/tauri.conf.json";
+          const path = "tauri.conf.json";
           const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-          conf.version = process.env.UPDATE_VERSION;
+          conf.version = process.env.UPDATE_VERSION_AUTO;
           fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
           console.log("version:", conf.version);
           '
-          grep -n '^version' app/Cargo.toml app/desktop/Cargo.toml
+          tauri build --bundles ${{ matrix.bundles }}
+          mkdir -p "$GITHUB_WORKSPACE/updates"
+          find target/release/bundle -type f \( -name "*${UPDATE_VERSION_AUTO}*.AppImage*" -o -name "*${UPDATE_VERSION_AUTO}*setup.exe*" \) -exec cp -v {} "$GITHUB_WORKSPACE/updates/" \;
+          ls -l "$GITHUB_WORKSPACE/updates"
 
-      - name: build the new version (signed)
+      # 手動の流れ用にもう 1 段上の版を作る（差分ビルドなので数十秒〜2 分）。
+      - name: build the manual update target (${{ env.UPDATE_VERSION_MANUAL }})
         working-directory: app/desktop
         shell: bash
         env:
@@ -413,29 +398,48 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/ui/node_modules/.bin:$PATH"
+          sed -i "s/^version = \"${UPDATE_VERSION_AUTO}\"$/version = \"${UPDATE_VERSION_MANUAL}\"/" ../Cargo.toml Cargo.toml
+          node -e '
+          const fs = require("fs");
+          const path = "tauri.conf.json";
+          const conf = JSON.parse(fs.readFileSync(path, "utf8"));
+          conf.version = process.env.UPDATE_VERSION_MANUAL;
+          fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
+          console.log("version:", conf.version);
+          '
           tauri build --bundles ${{ matrix.bundles }}
-          mkdir -p "$GITHUB_WORKSPACE/updates"
-          find target/release/bundle -type f \( -name "*${UPDATE_VERSION}*.AppImage*" -o -name "*${UPDATE_VERSION}*setup.exe*" \) -exec cp -v {} "$GITHUB_WORKSPACE/updates/" \;
+          find target/release/bundle -type f \( -name "*${UPDATE_VERSION_MANUAL}*.AppImage*" -o -name "*${UPDATE_VERSION_MANUAL}*setup.exe*" \) -exec cp -v {} "$GITHUB_WORKSPACE/updates/" \;
           ls -l "$GITHUB_WORKSPACE/updates"
 
-      - name: prepare the local update feed
+      - name: prepare the local update feeds
         shell: bash
         run: |
           set -euo pipefail
-          bundle="$(ls updates/*.AppImage updates/*setup.exe 2>/dev/null | head -n1)"
-          [ -n "$bundle" ] || { echo "::error::更新ファイルが無い"; ls -l updates; exit 1; }
-          node e2e/lib/update-fixture.mjs updates "$UPDATE_VERSION" ${{ matrix.platform }} "$bundle" "$bundle.sig"
+          for ver in "$UPDATE_VERSION_AUTO" "$UPDATE_VERSION_MANUAL"; do
+            bundle="$(ls updates/*"$ver"*.AppImage updates/*"$ver"*setup.exe 2>/dev/null | head -n1)"
+            [ -n "$bundle" ] || { echo "::error::$ver の更新ファイルが無い"; ls -l updates; exit 1; }
+            node e2e/lib/update-fixture.mjs updates "$ver" ${{ matrix.platform }} "$bundle" "$bundle.sig"
+          done
+          ls -l updates
 
       - name: install the old version (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./e2e/lib/gui/install-windows.ps1 -PkgDir old
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          $setup = Get-ChildItem artifacts -Recurse -Filter "*setup.exe" | Select-Object -First 1
+          if ($null -eq $setup) { throw "0.5.1 の setup.exe が artifact に無い" }
+          Copy-Item $setup.FullName pkg/
+          ./e2e/lib/gui/install-windows.ps1 -PkgDir pkg
 
       - name: install the old version (linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p old
+          find artifacts -type f -name '*.AppImage' ! -name 'linuxdeploy*' -exec cp -v {} old/ \;
           chmod +x old/*.AppImage
           ls -l old
 
