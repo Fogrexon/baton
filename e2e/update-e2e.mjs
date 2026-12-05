@@ -237,6 +237,13 @@ async function prepareLinuxBinary() {
   linuxCandidates = candidates
   appPath = candidates[0]
   log(`AppImage を展開: 候補 ${candidates.join(', ')}`)
+  // 初回起動は WebKit の初期化で異常に遅いことがある。WebDriver の前に 5 秒だけ素で動かす。
+  if (process.env.LINUX_WARMUP !== '0') {
+    await run('sh', ['-c', `"${candidates[0]}" >/dev/null 2>&1 & pid=$!; sleep 5; kill $pid 2>/dev/null; wait $pid 2>/dev/null; true`], {
+      timeoutMs: 30_000,
+    })
+    log('Linux: 起動のウォームアップを行った')
+  }
 }
 
 /** Windows: baton-desktop が「連続して居ない」状態になるまで待つ（インストーラの再起動対策）。 */
@@ -385,9 +392,14 @@ async function openSettings() {
 }
 
 async function closeSettings() {
-  await driver.js(
-    `if (document.querySelector('[data-testid="settings-dialog"]')) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true } return false`,
-  )
+  // Escape はアプリ全体のショートカットに拾われることがあるので、戻る（action-cancel）を押す。
+  if (await present('action-cancel')) {
+    await clickTestId('action-cancel', { timeoutMs: 10_000 })
+  } else {
+    await safeJs(
+      `if (document.querySelector('[data-testid="settings-dialog"]')) { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true } return false`,
+    )
+  }
   await waitFor(async () => (await driver.js(`return document.querySelector('[data-testid="settings-dialog"]') === null`)) === true, {
     timeoutMs: 10_000,
     intervalMs: 300,
