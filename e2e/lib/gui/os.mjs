@@ -16,6 +16,10 @@ import { run } from '../proc.mjs'
 const WIN_KILLER = 'baton-desktop'
 const APPLESCRIPT = 'osascript'
 
+// macOS の System Events から見たプロセス名。バンドル名（productName）が基本で、
+// 実行ファイル名で立てた場合はこのどれかになる。上から順に試す。
+const MAC_PROCESS_NAMES = ['Baton', 'baton-desktop', 'baton']
+
 function lines(text) {
   return text
     .split('\n')
