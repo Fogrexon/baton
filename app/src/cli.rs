@@ -42,6 +42,12 @@ enum Command {
         #[arg(default_value = "status")]
         action: String,
     },
+    /// 新しい版があるかを確認する（CLI 自身は自己更新しない）
+    Update {
+        /// 確認だけする（既定）
+        #[arg(long, default_value_t = true)]
+        check: bool,
+    },
     /// 指示文を送り、返信を待って表示する
     Send {
         /// 送信先の Bot 名（既定: 総指揮）
@@ -74,6 +80,10 @@ pub async fn run() -> Result<bool> {
         }
         Some(Command::Status) => {
             status().await?;
+            Ok(true)
+        }
+        Some(Command::Update { check: _ }) => {
+            update_check().await?;
             Ok(true)
         }
         Some(Command::Send {
@@ -261,6 +271,55 @@ pub async fn send(to: &str, text: &str, no_wait: bool, timeout: Duration) -> Res
             std::process::exit(3);
         }
     }
+}
+
+/// GitHub の latest.json を見て、新しい版があるかを表示する。
+pub async fn update_check() -> Result<()> {
+    let url = update_endpoint();
+    println!("checking {url}");
+    let text = fetch_text(&url).await?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| "latest.json を読めません")?;
+    let latest = value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("-");
+    let current = env!("CARGO_PKG_VERSION");
+    println!("current: {current}");
+    println!("latest:  {latest}");
+    if latest != current {
+        println!("new version available: {latest}");
+        println!("download: https://github.com/Fogrexon/baton/releases/latest");
+    } else {
+        println!("up to date");
+    }
+    Ok(())
+}
+
+/// 配信元。試験では BATON_E2E=1 と BATON_UPDATE_ENDPOINT の両方が要る。
+fn update_endpoint() -> String {
+    if std::env::var("BATON_E2E").ok().as_deref() == Some("1") {
+        if let Ok(url) = std::env::var("BATON_UPDATE_ENDPOINT") {
+            if !url.trim().is_empty() {
+                return url;
+            }
+        }
+    }
+    "https://github.com/Fogrexon/baton/releases/latest/download/latest.json".to_string()
+}
+
+async fn fetch_text(url: &str) -> Result<String> {
+    let url = url.to_string();
+    tokio::task::spawn_blocking(move || -> Result<String> {
+        let response = ureq::get(&url)
+            .set("User-Agent", &format!("baton/{}", env!("CARGO_PKG_VERSION")))
+            .set("Accept", "application/json")
+            .call()
+            .with_context(|| format!("取得に失敗しました: {url}"))?;
+        response.into_string().context("本文を読めません")
+    })
+    .await
+    .context("取得タスクが落ちました")?
 }
 
 pub fn resolve_bot<'a>(bots: &'a [BotSummary], name: &str) -> Result<&'a BotSummary> {

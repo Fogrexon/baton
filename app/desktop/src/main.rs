@@ -1,6 +1,8 @@
 //! baton デスクトップ（Tauri v2）。Rust 側は `baton` ライブラリの worker を使う。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod updater;
+
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
@@ -55,6 +57,8 @@ struct Settings {
     host_name: String,
     device_id: String,
     version: String,
+    update_check: bool,
+    update_apply: bool,
 }
 
 fn settings_now() -> Settings {
@@ -73,6 +77,8 @@ fn settings_now() -> Settings {
             .map(|identity| identity.device_id.clone())
             .unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        update_check: config.update_check != Some(false),
+        update_apply: config.update_apply != Some(false),
     }
 }
 
@@ -208,6 +214,8 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     config.accent = Some(settings.accent.clone());
     config.theme = Some(settings.theme.clone());
     config.autostart = Some(settings.autostart);
+    config.update_check = Some(settings.update_check);
+    config.update_apply = Some(settings.update_apply);
     config::save(&config).map_err(|error| error.to_string())?;
 
     register_hotkey(&app, &settings.hotkey)?;
@@ -268,6 +276,22 @@ fn pair_uri(state: State<AppState>, uri: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn update_status(app: AppHandle) -> updater::UpdateState {
+    updater::snapshot(&app)
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<updater::UpdateState, String> {
+    updater::check(app.clone(), false).await;
+    Ok(updater::snapshot(&app))
+}
+
+#[tauri::command]
+fn update_restart(app: AppHandle) {
+    updater::restart(&app);
+}
+
+#[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
 }
@@ -297,6 +321,9 @@ pub fn main() {
             None,
         ))
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .manage(updater::Updates(std::sync::Mutex::new(updater::UpdateState::default())))
         .manage(AppState {
             tx,
             hotkey: Mutex::new(
@@ -319,7 +346,10 @@ pub fn main() {
             save_settings,
             pair_from_clipboard,
             pair_uri,
-            quit_app
+            quit_app,
+            update_status,
+            update_check,
+            update_restart
         ])
         .setup(move |app| {
             // macOS: Dock に出さない（常駐ランチャー）。
@@ -354,6 +384,8 @@ pub fn main() {
                 let window = builder.build()?;
                 let _ = window.center();
             }
+
+            updater::start(handle.clone());
 
             // 起動引数 --show: 常駐を待たずに窓を出す（試験・ホットキーなし環境用）。
             if std::env::args().any(|arg| arg == "--show") {

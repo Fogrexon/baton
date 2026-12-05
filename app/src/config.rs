@@ -54,6 +54,18 @@ pub struct Config {
     /// 画面テーマ（system / dark / light）。
     #[serde(default)]
     pub theme: Option<String>,
+    /// 更新を自動で確認する（既定 ON）。
+    #[serde(default)]
+    pub update_check: Option<bool>,
+    /// 次の起動時に自動で適用する（既定 ON）。
+    #[serde(default)]
+    pub update_apply: Option<bool>,
+    /// 最後に更新を確認した時刻（ms）。
+    #[serde(default)]
+    pub last_update_check: Option<u64>,
+    /// 準備できた更新の版（あれば）。
+    #[serde(default)]
+    pub pending_update: Option<String>,
 }
 
 impl Default for Config {
@@ -68,6 +80,10 @@ impl Default for Config {
             autostart: None,
             accent: None,
             theme: None,
+            update_check: None,
+            update_apply: None,
+            last_update_check: None,
+            pending_update: None,
         }
     }
 }

@@ -57,6 +57,7 @@ import type {
   Question,
   Reply,
   Settings,
+  UpdateState,
   ViewCard,
   WorkerEvent,
 } from "@/lib/types"
@@ -83,6 +84,7 @@ export default function App() {
   const [settings, setSettings] = React.useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
   const [pairing, setPairing] = React.useState<PairingState>(IDLE)
+  const [update, setUpdate] = React.useState<UpdateState | null>(null)
   const pairingRef = React.useRef(false)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
@@ -103,6 +105,7 @@ export default function App() {
 
   React.useEffect(() => {
     invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
+    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
     invoke("refresh").catch(() => undefined)
     const unlisten = listen<WorkerEvent>("worker-event", (payload) => {
       const event = normalizeEvent(payload.payload)
@@ -147,8 +150,12 @@ export default function App() {
           break
       }
     })
+    const unlistenUpdate = listen<UpdateState>("update-state", (payload) => {
+      setUpdate(payload.payload)
+    })
     return () => {
       unlisten.then((dispose) => dispose()).catch(() => undefined)
+      unlistenUpdate.then((dispose) => dispose()).catch(() => undefined)
     }
   }, [pushReply])
 
@@ -200,6 +207,7 @@ export default function App() {
   React.useEffect(() => {
     if (settingsOpen) {
       invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
+    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
     }
   }, [settingsOpen])
 
@@ -351,6 +359,7 @@ export default function App() {
                   data-testid="settings-button"
                   onClick={() => {
                     invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
+    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
                     setSettingsOpen(true)
                   }}
                   className="rounded-md p-1.5 hover:bg-accent"
@@ -377,6 +386,23 @@ export default function App() {
 
               <div className="relative min-h-0">
               <PairingPanel state={pairing} />
+              {update?.status === "ready" && update.version ? (
+                <div
+                  data-testid="update-banner"
+                  className="mx-2 mt-2 flex items-center gap-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[13px]"
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    Baton v{update.version} の準備ができました
+                  </span>
+                  <Button
+                    data-testid="update-restart"
+                    className="h-8 px-3 text-[13px]"
+                    onClick={() => invoke("update_restart").catch(() => undefined)}
+                  >
+                    再起動して更新
+                  </Button>
+                </div>
+              ) : null}
               <Command.List className="overflow-y-auto px-2 py-2" style={{ maxHeight: 418 }}>
                 <Command.Empty className="px-3 py-8 text-center text-[14px] text-muted-foreground">
                   該当なし
@@ -1114,8 +1140,16 @@ function SettingsScreen({
 }) {
   const [draft, setDraft] = React.useState<Settings>(settings)
   const [saving, setSaving] = React.useState(false)
+  const [update, setUpdate] = React.useState<UpdateState | null>(null)
 
   React.useEffect(() => setDraft(settings), [settings])
+  React.useEffect(() => {
+    invoke<UpdateState>("update_status").then(setUpdate).catch(() => undefined)
+    const unlisten = listen<UpdateState>("update-state", (payload) => setUpdate(payload.payload))
+    return () => {
+      unlisten.then((dispose) => dispose()).catch(() => undefined)
+    }
+  }, [])
 
   const save = () => {
     setSaving(true)
@@ -1218,6 +1252,70 @@ function SettingsScreen({
               checked={draft.autostart}
               onCheckedChange={(value) => setDraft({ ...draft, autostart: value })}
             />
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-border/60 px-3.5 py-3">
+            <div className="text-[12.5px] font-medium text-muted-foreground">更新</div>
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[14px] font-medium">更新を自動で確認する</div>
+                <div className="text-[12.5px] text-muted-foreground">起動時と 6 時間ごと</div>
+              </div>
+              <Switch
+                data-testid="settings-update-auto"
+                checked={draft.updateCheck}
+                onCheckedChange={(value) => setDraft({ ...draft, updateCheck: value })}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[14px] font-medium">次の起動時に自動で適用する</div>
+                <div className="text-[12.5px] text-muted-foreground">ダウンロード後、再起動で反映</div>
+              </div>
+              <Switch
+                data-testid="settings-update-apply"
+                checked={draft.updateApply}
+                onCheckedChange={(value) => setDraft({ ...draft, updateApply: value })}
+              />
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-[12.5px] text-muted-foreground">
+                現在 v{draft.version}
+                {update?.lastChecked
+                  ? `・最終確認 ${new Date(update.lastChecked).toLocaleString("ja-JP")}`
+                  : "・未確認"}
+              </span>
+              <Button
+                data-testid="settings-update-check"
+                variant="outline"
+                className="ml-auto h-8 px-3 text-[13px]"
+                disabled={update?.status === "checking" || update?.status === "downloading"}
+                onClick={() => {
+                  invoke<UpdateState>("update_check").then(setUpdate).catch((error) => toast.error(String(error)))
+                }}
+              >
+                {update?.status === "checking" || update?.status === "downloading" ? "確認中…" : "今すぐ確認"}
+              </Button>
+            </div>
+            {update?.message && (
+              <p data-testid="settings-update-message" className="text-[12.5px] text-muted-foreground">
+                {update.message}
+              </p>
+            )}
+            {update?.status === "ready" && update.version && (
+              <div className="flex items-center gap-2">
+                <span className="text-[12.5px] text-emerald-500">
+                  Baton v{update.version} の準備ができました
+                </span>
+                <Button
+                  data-testid="update-restart"
+                  className="ml-auto h-8 px-3 text-[13px]"
+                  onClick={() => invoke("update_restart").catch(() => undefined)}
+                >
+                  再起動して更新
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl border border-border/60 bg-muted/30 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">

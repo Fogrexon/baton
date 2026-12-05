@@ -79,6 +79,15 @@ export type WorkerEvent =
   | { kind: "error"; data: string }
   | { kind: "done"; data: null }
 
+export type UpdateState = {
+  status: "idle" | "checking" | "downloading" | "ready" | "error"
+  version?: string | null
+  notes?: string | null
+  message?: string | null
+  lastChecked?: number | null
+  endpoint: string
+}
+
 export type Settings = {
   hotkey: string
   watchBot: string
@@ -89,6 +98,8 @@ export type Settings = {
   hostName: string
   deviceId: string
   version: string
+  updateCheck: boolean
+  updateApply: boolean
 }
 
 export type Reply = { id: number; bot: string; text: string; at: number }

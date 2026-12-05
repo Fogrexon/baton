@@ -1,6 +1,6 @@
 [package]
 name = "baton"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 rust-version = "1.80"
 description = "baton: DS Bot remote launcher (Tauri GUI + CLI, relay link protocol v1)"
@@ -40,6 +40,7 @@ thiserror = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 url = "2"
+ureq = { version = "2", features = ["json"] }
 
 
 [profile.release]
