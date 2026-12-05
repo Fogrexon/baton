@@ -240,6 +240,21 @@ async function prepareLinuxBinary() {
 }
 
 async function startApp() {
+  if (process.platform === 'win32') {
+    try {
+      await startAppOnce()
+    } catch (error) {
+      // インストーラの再起動と競合すると 2 本目が単一インスタンスで落ちる。1 回だけやり直す。
+      log(`起動に失敗（${String(error?.message ?? error)}）→ 落としてやり直す`)
+      await stopApp()
+      await startAppOnce()
+    }
+    return
+  }
+  await startAppOnce()
+}
+
+async function startAppOnce() {
   await prepareLinuxBinary()
   if (process.platform === 'win32') {
     appProcess = launchGui(resolve(appPath), {
@@ -278,6 +293,10 @@ async function startApp() {
         lastError = error
         log(`起動できず（${candidate}）: ${String(error?.message ?? error)}`)
         await stopDriverOnly()
+        // セッションが張れない原因を見るため、アプリを単体で 8 秒だけ動かす
+        const probe = await run('sh', ['-c', `timeout 8 "${candidate}" 2>&1 | head -30`], { timeoutMs: 20_000 })
+        if (probe.stdout.trim() !== '') log(`アプリ単体の出力:\n${probe.stdout.trim()}`)
+        else log(`アプリ単体の出力: （なし・終了コード ${probe.code}）`)
       }
     }
     if (lastError) throw lastError
