@@ -10,6 +10,7 @@ mkdir -p "$HOME/Applications"
 ditto "$app" "$HOME/Applications/Baton.app"
 hdiutil detach "$mount" -quiet || true
 xattr -dr com.apple.quarantine "$HOME/Applications/Baton.app" || true
+chmod +x "$PKG_DIR"/*macos-aarch64 "$PKG_DIR"/*macos-x86_64 2>/dev/null || true
 bin="$(find "$HOME/Applications/Baton.app/Contents/MacOS" -type f -perm +111 | head -n1)"
 echo "app binary: $bin"
 echo "$bin" > mac-bin.txt
