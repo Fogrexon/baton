@@ -44,9 +44,13 @@ const macos = {
   },
 
   async window() {
-    const result = await osascript(
-      'tell application "System Events" to tell process "win-dev" to get {position, size} of window 1',
-    )
+    let result
+    for (const name of MAC_PROCESS_NAMES) {
+      result = await osascript(
+        `tell application "System Events" to tell process "${name}" to get {position, size} of window 1`,
+      )
+      if (result.code === 0) break
+    }
     if (result.code !== 0) {
       return failure(`ウィンドウを取れない: ${result.stderr.trim()}`)
     }
@@ -62,7 +66,11 @@ const macos = {
   },
 
   async focus() {
-    const result = await osascript('tell application "System Events" to set frontmost of process "win-dev" to true')
+    let result
+    for (const name of MAC_PROCESS_NAMES) {
+      result = await osascript(`tell application "System Events" to set frontmost of process "${name}" to true`)
+      if (result.code === 0) break
+    }
     return result.code === 0 ? { ok: true } : failure(`フォーカスできない: ${result.stderr.trim()}`)
   },
 
@@ -121,7 +129,7 @@ const linux = {
   },
 
   async window() {
-    const result = await run('xdotool', ['search', '--onlyvisible', '--name', '^win-dev$'], { timeoutMs: 20_000 })
+    const result = await run('xdotool', ['search', '--onlyvisible', '--name', '^Baton$'], { timeoutMs: 20_000 })
     const id = lines(result.stdout)[0]
     if (id === undefined) return { ok: true, visible: false, rect: undefined }
     const geometry = await run('xdotool', ['getwindowgeometry', '--shell', id], { timeoutMs: 20_000 })
@@ -139,7 +147,7 @@ const linux = {
   },
 
   async focus() {
-    const result = await run('xdotool', ['search', '--onlyvisible', '--name', '^win-dev$', 'windowactivate', '--sync'], {
+    const result = await run('xdotool', ['search', '--onlyvisible', '--name', '^Baton$', 'windowactivate', '--sync'], {
       timeoutMs: 20_000,
     })
     return result.code === 0 ? { ok: true } : failure(`フォーカスできない: ${result.stderr.trim()}`)
@@ -176,12 +184,12 @@ const linux = {
 
   async alive() {
     // Linux の comm は 15 文字で切られるので、実行ファイル名で引く。
-    const result = await run('pgrep', ['-f', 'win-dev-linux-x86_64'], { timeoutMs: 15_000 })
+    const result = await run('pgrep', ['-f', 'baton-linux-x86_64'], { timeoutMs: 15_000 })
     return result.code === 0
   },
 
   async kill() {
-    await run('pkill', ['-f', 'win-dev-linux-x86_64'], { timeoutMs: 15_000 })
+    await run('pkill', ['-f', 'baton-linux-x86_64'], { timeoutMs: 15_000 })
   },
 }
 
