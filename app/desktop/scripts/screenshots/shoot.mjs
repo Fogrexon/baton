@@ -26,6 +26,7 @@ for (let i = 0; i < args.length; i += 1) {
 const APP = opt('app')
 const CLI = opt('cli')
 const OUT = opt('out')
+const PREFIX = opt('prefix', 'design-0.5.0')
 const WORK = opt('work')
 const HERE = new URL('.', import.meta.url).pathname
 
@@ -87,7 +88,7 @@ async function windowId() {
 }
 
 async function capture(driver, tag) {
-  const path = join(OUT, `design-0.4.2-${tag}.png`)
+  const path = join(OUT, `${PREFIX}-${tag}.png`)
   // 初回描画直後はスクショが失敗することがあるので数回試す。
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {

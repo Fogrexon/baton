@@ -47,7 +47,7 @@ impl BotClient {
         let host = config
             .host
             .as_ref()
-            .context("this device is not paired. Run `win-dev pair <dsbot://...>` first")?;
+            .context("this device is not paired. Run `baton pair <dsbot://...>` first")?;
         let private_key = B64.decode(&identity.private_key).context("the private key is invalid")?;
         let host_key = B64.decode(&host.identity_key).context("the host key is invalid")?;
 

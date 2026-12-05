@@ -1,6 +1,6 @@
 [package]
-name = "win-dev-desktop"
-version = "0.4.3"
+name = "baton-desktop"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.80"
 description = "win-dev desktop launcher (Tauri v2 + React)"
@@ -10,7 +10,7 @@ license = "MIT"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-win-dev = { path = ".." }
+baton = { path = ".." }
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"

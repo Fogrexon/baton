@@ -1,4 +1,4 @@
-//! win-dev デスクトップ（Tauri v2）。Rust 側は `win-dev` ライブラリの worker を使う。
+//! baton デスクトップ（Tauri v2）。Rust 側は `baton` ライブラリの worker を使う。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::sync::mpsc::Sender;
@@ -9,10 +9,10 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
-use win_dev::cards::Cards;
-use win_dev::config;
-use win_dev::launcher::{self, Action};
-use win_dev::worker::{self, Event, Request};
+use baton::cards::Cards;
+use baton::config;
+use baton::launcher::{self, Action};
+use baton::worker::{self, Event, Request};
 
 const DEFAULT_HOTKEY: &str = "Alt+Space";
 const DEFAULT_WATCH: &str = "総指揮";
@@ -30,7 +30,7 @@ fn e2e_remote_debugging_arg() -> Option<String> {
     let port = requested?;
     if std::env::var("WIN_DEV_E2E").ok().as_deref() != Some("1") {
         eprintln!(
-            "win-dev: --remote-debugging-port={port} ignored (set WIN_DEV_E2E=1 to enable WebDriver testing)"
+            "baton: --remote-debugging-port={port} ignored (set WIN_DEV_E2E=1 to enable WebDriver testing)"
         );
         return None;
     }
@@ -252,7 +252,7 @@ fn pair_from_clipboard(app: AppHandle, state: State<AppState>) -> Result<(), Str
             + 255.0 * (1.0 - alpha);
         luma.push(value.clamp(0.0, 255.0) as u8);
     }
-    let uri = win_dev::qr::uri_from_luma(width, height, &luma).map_err(|error| error.to_string())?;
+    let uri = baton::qr::uri_from_luma(width, height, &luma).map_err(|error| error.to_string())?;
     state
         .tx
         .send(Request::Action(Action::Pair { uri: Some(uri) }))
@@ -274,7 +274,11 @@ fn quit_app(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn main() {
-    win_dev::install_crypto_provider();
+    baton::install_crypto_provider();
+    if let Err(error) = baton::config::migrate_legacy() {
+        eprintln!("baton: cannot migrate the old settings: {error}");
+    }
+    baton::autostart::cleanup_legacy();
     let worker = worker::spawn();
     let tx = worker.tx.clone();
     let events = worker.rx;
@@ -333,7 +337,7 @@ pub fn main() {
                     "main",
                     WebviewUrl::App("index.html".into()),
                 )
-                .title("win-dev")
+                .title("Baton")
                 .inner_size(800.0, 420.0)
                 .min_inner_size(620.0, 320.0)
                 .decorations(false)
@@ -364,7 +368,7 @@ pub fn main() {
                 let quit = MenuItem::with_id(&handle, "quit", "終了", true, None::<&str>)?;
                 let menu = Menu::with_items(&handle, &[&show, &quit])?;
                 let mut tray = TrayIconBuilder::with_id("main-tray")
-                    .tooltip("win-dev")
+                    .tooltip("Baton")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
@@ -391,7 +395,7 @@ pub fn main() {
                 .unwrap()
                 .clone();
             if let Err(error) = register_hotkey(&handle, &hotkey) {
-                eprintln!("win-dev: cannot register the global shortcut {hotkey}: {error}");
+                eprintln!("baton: cannot register the global shortcut {hotkey}: {error}");
             }
 
             // フォーカスを失ったら隠す（トレイや他アプリへ移ったとき）。
@@ -438,5 +442,5 @@ pub fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running win-dev");
+        .expect("error while running baton");
 }

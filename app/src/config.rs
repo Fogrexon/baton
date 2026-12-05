@@ -1,7 +1,11 @@
 //! 端末鍵とペアリング済みホストの保存。
 //!
-//! OS 標準の設定ディレクトリ（dirs クレート）配下 `win-dev/config.json` に置き、
-//! Unix では 0600 で作る。`WIN_DEV_CONFIG_DIR` があればそこを使う（試験用）。
+//! OS 標準の設定ディレクトリ（dirs クレート）配下 `baton/config.json` に置き、
+//! Unix では 0600 で作る。`BATON_CONFIG_DIR`（旧 `WIN_DEV_CONFIG_DIR`）があれば
+//! そこを使う（試験用）。
+//!
+//! 旧名 `win-dev` のディレクトリが残っていれば、初回に新しい場所へ移す
+//! （CLI / GUI のどちらが先でも同じ関数を通る）。
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -68,14 +72,85 @@ impl Default for Config {
     }
 }
 
-pub fn config_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("WIN_DEV_CONFIG_DIR") {
-        if !dir.trim().is_empty() {
-            return Ok(PathBuf::from(dir));
+pub const APP_DIR_NAME: &str = "baton";
+pub const LEGACY_DIR_NAME: &str = "win-dev";
+
+fn env_dir() -> Option<PathBuf> {
+    for key in ["BATON_CONFIG_DIR", "WIN_DEV_CONFIG_DIR"] {
+        if let Ok(dir) = std::env::var(key) {
+            if !dir.trim().is_empty() {
+                return Some(PathBuf::from(dir));
+            }
         }
     }
+    None
+}
+
+pub fn config_dir() -> Result<PathBuf> {
+    if let Some(dir) = env_dir() {
+        return Ok(dir);
+    }
     let base = dirs::config_dir().context("this system has no configuration directory")?;
-    Ok(base.join("win-dev"))
+    Ok(base.join(APP_DIR_NAME))
+}
+
+/// 旧名のディレクトリ（移行元）。環境変数で差し替えているときは移行しない。
+pub fn legacy_config_dir() -> Option<PathBuf> {
+    if env_dir().is_some() {
+        return None;
+    }
+    dirs::config_dir().map(|base| base.join(LEGACY_DIR_NAME))
+}
+
+/// 旧ディレクトリがあれば新しい場所へ移す（コピーしてから旧を消す）。
+/// 移したら `true`。CLI でも GUI でも起動の早い段階で 1 回呼ぶ。
+pub fn migrate_legacy() -> Result<bool> {
+    let Some(old) = legacy_config_dir() else {
+        return Ok(false);
+    };
+    let new = config_dir()?;
+    migrate_from(&old, &new)
+}
+
+pub fn migrate_from(old: &std::path::Path, new: &std::path::Path) -> Result<bool> {
+    if !old.is_dir() {
+        return Ok(false);
+    }
+    if new.join("config.json").exists() {
+        return Ok(false);
+    }
+    fs::create_dir_all(new).with_context(|| format!("cannot create {}", new.display()))?;
+    restrict_dir(new)?;
+    for entry in fs::read_dir(old).with_context(|| format!("cannot read {}", old.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let target = new.join(&name);
+        if target.exists() {
+            continue;
+        }
+        fs::copy(entry.path(), &target)
+            .with_context(|| format!("cannot copy {}", entry.path().display()))?;
+        restrict_file(&target)?;
+    }
+    let _ = fs::remove_dir_all(old);
+    eprintln!(
+        "baton: moved the settings from {} to {}",
+        old.display(),
+        new.display()
+    );
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn restrict_file(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_path: &std::path::Path) -> Result<()> {
+    Ok(())
 }
 
 pub fn config_path() -> Result<PathBuf> {
@@ -151,7 +226,7 @@ pub fn peer_name(identity: &Identity) -> String {
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "win-dev".to_string());
+        .unwrap_or_else(|| "baton".to_string());
     let _ = identity;
     host.chars().take(64).collect()
 }
@@ -160,4 +235,61 @@ pub fn mark_paired(config: &mut Config, host: HostInfo) -> Result<()> {
     config.host = Some(host);
     config.paired_at = Some(now_ms());
     save(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_base(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("baton-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn moves_the_legacy_directory_and_drops_the_old_one() {
+        let base = temp_base("migrate");
+        let old = base.join(LEGACY_DIR_NAME);
+        let new = base.join(APP_DIR_NAME);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("config.json"), "{\"version\":1}").unwrap();
+        fs::write(old.join("history.json"), "[]").unwrap();
+
+        assert!(migrate_from(&old, &new).unwrap());
+        assert!(new.join("config.json").exists());
+        assert!(new.join("history.json").exists());
+        assert!(!old.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(new.join("config.json")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keeps_the_new_directory_when_it_already_has_a_config() {
+        let base = temp_base("migrate-keep");
+        let old = base.join(LEGACY_DIR_NAME);
+        let new = base.join(APP_DIR_NAME);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("config.json"), "{\"version\":1}").unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("config.json"), "{\"version\":2}").unwrap();
+
+        assert!(!migrate_from(&old, &new).unwrap());
+        assert_eq!(fs::read_to_string(new.join("config.json")).unwrap(), "{\"version\":2}");
+        assert!(old.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn does_nothing_when_there_is_no_legacy_directory() {
+        let base = temp_base("migrate-none");
+        assert!(!migrate_from(&base.join(LEGACY_DIR_NAME), &base.join(APP_DIR_NAME)).unwrap());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

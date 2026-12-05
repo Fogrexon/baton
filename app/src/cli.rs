@@ -11,10 +11,10 @@ use crate::{autostart, qr, uri};
 
 #[derive(Parser)]
 #[command(
-    name = "win-dev",
+    name = "baton",
     version,
     about = "DS Bot をリモートから操作するランチャー（GUI + CLI, relay link protocol v1）",
-    long_about = "サブコマンド付きで起動すると CLI。引数なしはデスクトップ版（win-dev-desktop）が GUI を開きます。"
+    long_about = "サブコマンド付きで起動すると CLI。引数なしはデスクトップ版（baton-desktop）が GUI を開きます。"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -185,7 +185,7 @@ fn autostart_command(action: &str) -> Result<()> {
 pub async fn status() -> Result<()> {
     let stored = config::load()?;
     if stored.host.is_none() {
-        bail!("this device is not paired. Run `win-dev pair <dsbot://...>` first");
+        bail!("this device is not paired. Run `baton pair <dsbot://...>` first");
     }
     let host = stored.host.as_ref().expect("checked above");
     let client = BotClient::connect(&stored, None, Duration::from_secs(30)).await?;
@@ -231,7 +231,7 @@ pub async fn send(to: &str, text: &str, no_wait: bool, timeout: Duration) -> Res
     }
     let stored = config::load()?;
     if stored.host.is_none() {
-        bail!("this device is not paired. Run `win-dev pair <dsbot://...>` first");
+        bail!("this device is not paired. Run `baton pair <dsbot://...>` first");
     }
     let client = BotClient::connect(&stored, None, Duration::from_secs(30)).await?;
     let state = client.state().await?;

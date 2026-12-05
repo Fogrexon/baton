@@ -19,14 +19,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     const record = `${error.name}: ${error.message}\n${error.stack ?? ""}\n${info.componentStack ?? ""}`
     ;(window as { __winDevErrors?: string[] }).__winDevErrors?.push(`react: ${record}`)
-    console.error("win-dev: render error", error, info)
+    console.error("baton: render error", error, info)
   }
 
   render() {
     const error = this.state.error
     if (error === null) return this.props.children
     return (
-      <div className="win-dev-panel items-center justify-center p-8 text-center">
+      <div className="baton-panel items-center justify-center p-8 text-center">
         <AlertTriangle className="mb-3 h-8 w-8 text-amber-400" />
         <h1 className="text-[16px] font-semibold">問題が起きました</h1>
         <p className="mt-1 max-w-[520px] text-[13px] text-muted-foreground">

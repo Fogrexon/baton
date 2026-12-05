@@ -67,7 +67,7 @@ runner の都合でその段が原理的に試せない場合（例: その環�
 | macOS | `--show` + osascript（tauri-driver 非対応） | 起動と送信のみ（DOM を要する段は skip 理由つき） |
 
 ```sh
-WIN_DEV_BIN=/path/to/win-dev-desktop WIN_DEV_CLI=/path/to/win-dev \
+WIN_DEV_BIN=/path/to/baton-desktop WIN_DEV_CLI=/path/to/baton \
   TAURI_NATIVE_DRIVER=/path/to/msedgedriver node gui-smoke2.mjs
 ```
 

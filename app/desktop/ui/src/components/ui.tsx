@@ -251,13 +251,16 @@ export function SelectContent({
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
+        position="popper"
+        sideOffset={4}
+        collisionPadding={10}
         className={cn(
-          "z-50 overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-lg",
+          "z-50 max-h-[200px] overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-lg",
           className,
         )}
         {...props}
       >
-        <SelectPrimitive.Viewport className="p-1">{children}</SelectPrimitive.Viewport>
+        <SelectPrimitive.Viewport className="max-h-[190px] p-1">{children}</SelectPrimitive.Viewport>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   )

@@ -253,9 +253,9 @@ async function startWindowManager() {
 }
 
 async function connectLinux() {
-  // Linux の comm は 15 文字で切られる（win-dev-desktop → win-dev-deskt）。
+  // Linux の comm は 15 文字で切られる（baton-desktop は 13 文字）。
   // 残骸があると single-instance で 2 本目が即終了し、空の窓を見る事故になる。
-  for (const name of ['win-dev-deskt', 'tauri-driver', 'WebKitWebDriver']) {
+  for (const name of ['baton-desktop', 'tauri-driver', 'WebKitWebDriver']) {
     await run('pkill', ['-x', name], { timeoutMs: 10_000 })
   }
   await sleep(800)

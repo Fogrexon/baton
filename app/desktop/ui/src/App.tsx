@@ -299,11 +299,20 @@ export default function App() {
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div ref={panelRef} className="win-dev-panel">
+      <div ref={panelRef} className="baton-panel">
         <Toaster position="top-center" theme="system" richColors closeButton />
 
         <div ref={contentRef} className="flex flex-col">
-        {detail ? (
+        {settingsOpen && settings ? (
+          <SettingsScreen
+            settings={settings}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={(saved) => {
+              setSettings(saved)
+              setSettingsOpen(false)
+            }}
+          />
+        ) : detail ? (
           <DetailScreen
             detail={detail}
             onBack={() => setDetail(null)}
@@ -319,7 +328,7 @@ export default function App() {
               className="flex h-11 shrink-0 items-center gap-2.5 border-b border-border/60 px-4 text-[13px] text-muted-foreground"
             >
               <span data-tauri-drag-region className="text-[14px] font-semibold text-foreground/90">
-                win-dev
+                Baton
               </span>
               <span className="text-muted-foreground/70">{settings?.version ?? ""}</span>
               <div className="ml-auto flex items-center gap-2" data-tauri-drag-region>
@@ -551,14 +560,6 @@ export default function App() {
         )}
         </div>
 
-        {settingsOpen && settings && (
-          <SettingsDialog
-            open={settingsOpen}
-            settings={settings}
-            onOpenChange={setSettingsOpen}
-            onSaved={setSettings}
-          />
-        )}
       </div>
     </TooltipProvider>
   )
@@ -1102,21 +1103,19 @@ const THEMES = [
   { value: "light", label: "ライト" },
 ]
 
-function SettingsDialog({
-  open,
+function SettingsScreen({
   settings,
-  onOpenChange,
+  onClose,
   onSaved,
 }: {
-  open: boolean
   settings: Settings
-  onOpenChange: (open: boolean) => void
+  onClose: () => void
   onSaved: (settings: Settings) => void
 }) {
   const [draft, setDraft] = React.useState<Settings>(settings)
   const [saving, setSaving] = React.useState(false)
 
-  React.useEffect(() => setDraft(settings), [settings, open])
+  React.useEffect(() => setDraft(settings), [settings])
 
   const save = () => {
     setSaving(true)
@@ -1124,16 +1123,28 @@ function SettingsDialog({
       .then((saved) => {
         onSaved(saved)
         toast.success("設定を保存しました")
-        onOpenChange(false)
       })
       .catch((error) => toast.error(String(error)))
       .finally(() => setSaving(false))
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="settings-dialog" className="w-[560px]">
-        <DialogTitle className="mb-4 text-[15px]">設定</DialogTitle>
+    <div data-testid="settings-dialog" className="flex min-h-0 flex-1 flex-col">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-3">
+        <button
+          data-testid="detail-back"
+          onClick={onClose}
+          className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" /> 戻る
+        </button>
+        <span className="ml-1 text-[14px] font-semibold">設定</span>
+        <span className="ml-auto flex items-center gap-1 text-[11.5px] text-muted-foreground">
+          <Kbd>Esc</Kbd> 戻る
+        </span>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4" style={{ maxHeight: 440 }}>
         <div className="space-y-4">
           <Field label="グローバルホットキー">
             <Select
@@ -1215,17 +1226,18 @@ function SettingsDialog({
             <div>version: {draft.version}</div>
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="ghost" className="h-9 px-3 text-[14px]" onClick={() => onOpenChange(false)}>
-            キャンセル
-          </Button>
-          <Button className="h-9 px-4 text-[14px]" onClick={save} disabled={saving}>
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-            保存
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+
+      <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-card/60 px-4 py-2.5">
+        <Button data-testid="action-cancel" variant="ghost" className="h-9 px-3 text-[14px]" onClick={onClose}>
+          キャンセル
+        </Button>
+        <Button data-testid="action-submit" className="h-9 px-4 text-[14px]" onClick={save} disabled={saving}>
+          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+          保存
+        </Button>
+      </div>
+    </div>
   )
 }
 

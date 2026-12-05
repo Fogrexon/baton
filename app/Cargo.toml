@@ -1,17 +1,17 @@
 [package]
-name = "win-dev"
-version = "0.4.3"
+name = "baton"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.80"
-description = "win-dev: DS Bot remote launcher (Tauri GUI + CLI, relay link protocol v1)"
+description = "baton: DS Bot remote launcher (Tauri GUI + CLI, relay link protocol v1)"
 license = "MIT"
 
 [[bin]]
-name = "win-dev"
+name = "baton"
 path = "src/main.rs"
 
 [lib]
-name = "win_dev"
+name = "baton"
 path = "src/lib.rs"
 
 [workspace]

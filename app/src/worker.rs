@@ -142,7 +142,7 @@ pub fn spawn() -> Worker {
     let (evt_tx, evt_rx) = channel::<Event>();
 
     std::thread::Builder::new()
-        .name("win-dev-worker".into())
+        .name("baton-worker".into())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)

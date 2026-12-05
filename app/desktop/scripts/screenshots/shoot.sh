@@ -7,10 +7,10 @@
 set -u
 THEMES=("$@"); [ ${#THEMES[@]} -eq 0 ] && THEMES=(dark light)
 HERE=$(cd "$(dirname "$0")" && pwd)
-APP=${APP:-$(cd "$HERE/../.." && pwd)/target/release/win-dev-desktop}
-CLI=${CLI:-$(cd "$HERE/../.." && pwd)/../target/release/win-dev}
+APP=${APP:-$(cd "$HERE/../.." && pwd)/target/release/baton-desktop}
+CLI=${CLI:-$(cd "$HERE/../.." && pwd)/../target/release/baton}
 OUT=${OUT:-$HOME/work/win-dev/EVIDENCE}
 WORK=${WORK:-/tmp/win-dev-shots}
 export DISPLAY=:99
 mkdir -p "$OUT" "$WORK"
-node "$HERE/shoot.mjs" --themes "${THEMES[@]}" --app "$APP" --cli "$CLI" --out "$OUT" --work "$WORK"
+node "$HERE/shoot.mjs" --themes "${THEMES[@]}" --app "$APP" --cli "$CLI" --out "$OUT" --work "$WORK" --prefix "${PREFIX:-design-0.5.0}"
