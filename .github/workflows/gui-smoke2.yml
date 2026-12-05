@@ -135,7 +135,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export WIN_DEV_BIN="$(command -v baton-desktop || command -v win-dev-desktop || command -v baton)"
+          export WIN_DEV_BIN="$(command -v baton-desktop || command -v baton)"
           export WIN_DEV_CLI="$(ls "$PWD"/pkg/*linux-x86_64 | head -n1)"
           if [[ "$RELEASE_TAG" == v0.4.0 || "$RELEASE_TAG" == v0.4.1 ]]; then export GUI_SMOKE_MODE=connect; fi
           echo "app: $WIN_DEV_BIN"
