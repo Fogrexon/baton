@@ -100,15 +100,18 @@ function writeConfig({ updateCheck = true } = {}) {
 
 // ── 配信（localhost の静的サーバ。進捗が見えるよう少し絞る） ────
 function startServer(dir) {
+  const root = resolve(dir)
   return new Promise((resolvePromise, reject) => {
     const instance = createServer((request, response) => {
       const name = decodeURIComponent((request.url || '/').split('?')[0]).replace(/^\/+/, '')
-      const path = join(dir, name)
-      if (!path.startsWith(resolve(dir)) || !existsSync(path) || !statSync(path).isFile()) {
+      const path = join(root, name)
+      if (!path.startsWith(root) || !existsSync(path) || !statSync(path).isFile()) {
+        console.log(`    │ 404 ${request.url}`)
         response.writeHead(404, { 'content-type': 'text/plain' })
         response.end('not found')
         return
       }
+      console.log(`    │ 200 ${request.url} (${statSync(path).size} bytes)`)
       const size = statSync(path).size
       const type = name.endsWith('.json') ? 'application/json' : 'application/octet-stream'
       response.writeHead(200, { 'content-type': type, 'content-length': size })
@@ -329,6 +332,10 @@ async function main() {
 
   // 1. 改ざんされた更新（署名は本物・中身が違う）
   useManifest(versionAuto, 'tampered')
+  // 配信の自己チェック（アプリを起動する前に、latest.json が本当に返ることを確かめる）
+  const probe = await fetch(`http://127.0.0.1:${port}/latest.json`)
+  log(`probe latest.json: ${probe.status}`)
+  if (probe.status !== 200) throw new Error(`配信の自己チェックに失敗（${probe.status}）`)
   await step('1. 改ざんされた更新は適用されない', async () => {
     await startApp()
     const message = await waitFor(
