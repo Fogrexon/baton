@@ -304,7 +304,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             bundles: appimage
             platform: linux-x86_64
           - os: windows-latest
@@ -416,7 +416,7 @@ jobs:
         run: |
           set -euo pipefail
           for ver in "$UPDATE_VERSION_AUTO" "$UPDATE_VERSION_MANUAL"; do
-            bundle="$(ls updates/*"$ver"*.AppImage updates/*"$ver"*setup.exe 2>/dev/null | head -n1)"
+            bundle="$(find updates -maxdepth 1 -type f \( -name "*${ver}*.AppImage" -o -name "*${ver}*setup.exe" \) | head -n1)"
             [ -n "$bundle" ] || { echo "::error::$ver の更新ファイルが無い"; ls -l updates; exit 1; }
             node e2e/lib/update-fixture.mjs updates "$ver" ${{ matrix.platform }} "$bundle" "$bundle.sig"
           done
