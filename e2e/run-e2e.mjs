@@ -382,7 +382,10 @@ try {
       show('stdout', run.stdout)
       show('stderr', run.stderr)
       const combined = `${run.stdout}\n${run.stderr}`
-      assert(!combined.includes('クリップボードに画像がありません'), 'DIBV5 を画像として読めていない')
+      assert(
+        !combined.includes('クリップボードに画像がありません'),
+        `DIBV5 を画像として読めていない（${placed.readback ?? 'readback 不明'}）`,
+      )
       assert(!combined.includes('QR コードが見つかりません'), 'DIBV5 経由の小さい QR を読めていない')
       assert(run.code !== 0, 'ダミーの server に繋がってしまった')
       return { detail: 'DIBV5 として読め、QR も復号できた（接続先が無いので pair は失敗）' }

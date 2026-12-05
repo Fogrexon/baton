@@ -84,4 +84,12 @@ try {
   [void][W.Native]::CloseClipboard()
 }
 
+# 置いた内容を Windows 自身にも読ませる（自作 DIBV5 が壊れていないかの自己点検）。
+Add-Type -AssemblyName System.Windows.Forms
+$check = [System.Windows.Forms.Clipboard]::GetImage()
+if ($null -eq $check) {
+  Write-Output "readback none"
+} else {
+  Write-Output "readback $($check.Width)x$($check.Height)"
+}
 Write-Output "ok ${w}x${h}"

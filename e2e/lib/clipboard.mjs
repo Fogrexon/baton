@@ -142,5 +142,6 @@ export async function setClipboardDibv5(pngPath) {
   if (result.code !== 0 || !/ok \d+x\d+/.test(result.stdout)) {
     return { ok: false, reason: `Windows: DIBV5 を置けなかった ${result.stderr.trim()} ${result.stdout.trim()}` }
   }
-  return { ok: true, detail: result.stdout.trim(), release() {} }
+  const readback = /readback none/.test(result.stdout) ? 'readback 失敗（Windows 自身も読めない）' : 'readback 成功（Windows 自身は読める）'
+  return { ok: true, detail: `${result.stdout.trim().replaceAll('\n', ' / ')} / ${readback}`, readback, release() {} }
 }
