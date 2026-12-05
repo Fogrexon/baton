@@ -362,7 +362,24 @@ jobs:
         shell: bash
         run: cargo install tauri-driver --locked
 
-      # 旧版（0.5.1）は同じ run の build-desktop の成果物を使う。
+      # Linux の AppImage はビルドした環境の glibc を要求する。build-desktop は ubuntu-latest
+      # (26.04 / glibc 2.43) で作るので 24.04 では起動しない。旧版も同じランナーで作る。
+      - name: build the old version (linux)
+        if: runner.os == 'Linux'
+        working-directory: app/desktop
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/ui/node_modules/.bin:$PATH"
+          tauri build --bundles appimage
+          mkdir -p "$GITHUB_WORKSPACE/old"
+          find target/release/bundle -type f -name '*.AppImage' ! -name 'linuxdeploy*' -exec cp -v {} "$GITHUB_WORKSPACE/old/" \;
+          ls -l "$GITHUB_WORKSPACE/old"
+
+      # 旧版（0.5.1）は Windows では同じ run の build-desktop の成果物を使う。
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.artifact }}
