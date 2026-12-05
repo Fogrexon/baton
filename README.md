@@ -1,22 +1,25 @@
-# win-dev
+# Baton
 
 DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ホットキーで呼び出して 1 行入力すると、ペアリングした DS Bot ホストの任意の Bot に指示が届き、
 返信・回答カードまでその場で扱える。GUI（Tauri v2 + React + shadcn/ui）と CLI の 2 本立て。
 
-![起動直後の画面](docs/screenshot-0.4.2-01-launcher.png)
+> **0.5.0 でアプリ名を Baton に変更しました**（旧名は win-dev）。
+> 旧 win-dev からの乗り換えは [こちら](#win-dev-から乗り換える方へ)。設定とペアリングは自動で引き継がれます。
+
+![起動直後の画面](docs/screenshot-0.5.0-01-launcher.png)
 
 | 回答カード（form） | 返信 |
 |---|---|
-| ![回答カードの form](docs/screenshot-0.4.2-03-card-form.png) | ![返信の表示](docs/screenshot-0.4.2-02-reply.png) |
+| ![回答カードの form](docs/screenshot-0.5.0-03-card-form.png) | ![返信の表示](docs/screenshot-0.5.0-02-reply.png) |
 
-| 設定 | ライトテーマ |
+| 設定（全画面） | ライトテーマ |
 |---|---|
-| ![設定画面](docs/screenshot-0.4.2-04-settings.png) | ![ライトテーマ](docs/screenshot-0.4.2-05-light.png) |
+| ![設定画面](docs/screenshot-0.5.0-04-settings.png) | ![ライトテーマ](docs/screenshot-0.5.0-05-light.png) |
 
 <!--
-画面写真は v0.4.2 のもの（GUI は 0.4.3 で変わっていない）。ペアリング失敗時の 1 枚は v0.4.3 の実機スモーク撮影。
-差し替えるときは docs/screenshot-<版>-*.png を用意して上の 5 行のパスだけ変える。
+画面写真は v0.5.0 のもの（Linux + 模擬ホストのハーネスで撮影）。
+差し替えるときは docs/screenshot-<版>-*.png を用意して上の 4 行のパスだけ変える。
 -->
 
 ## できること
@@ -24,13 +27,12 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 - グローバルホットキー（既定 `Alt+Space`）で窓を表示/非表示。入力して `Ctrl+Enter` で送信
 - 返信を Markdown（見出し・リスト・コード・リンク）で表示
 - `@` で送信先の Bot を選ぶ（補完候補つき）。既定の宛先は「総指揮」
-- 一覧の項目を選んで `Enter` すると詳細へ **push 遷移**（`Esc` / `←` で戻る）。
-  回答カード / form / multiSelect / 返信の詳細が同じ枠で開く
+- 一覧の項目を選んで `Enter` すると詳細へ **push 遷移**（`Esc` / `←` で戻る）
 - 詳細の下に**固定アクションバー**（やめる / 送信する）。長いフォームでも送信ボタンが隠れない
+- **設定も全画面の push 画面**（`← 戻る` / 保存 / キャンセル）。小さい窓でも切れない
 - Bot が出した `ask_user` の選択カードと `show_view`（確認 / フォーム / スライダー等）に回答
 - 常駐して指定 Bot の新着を OS 通知（既定は「総指揮」）
-- 設定画面でホットキー・監視 Bot・テーマ・アクセント色・自動起動を変更
-- CLI（`pair` / `status` / `send` / `autostart`）と `win-dev-desktop --show`
+- CLI（`pair` / `status` / `send` / `autostart`）と `baton-desktop --show`
 
 通信は DS Bot 純正スマホアプリと同じリンクプロトコル（v1 / Noise IK）。リレーは中身を復号できない。
 仕様は [app/PROTOCOL.md](app/PROTOCOL.md)。
@@ -39,9 +41,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `win-dev_0.4.3_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
-| macOS (Apple Silicon・Intel) | `win-dev_0.4.3_universal.dmg` | universal バイナリ。署名なし |
-| Linux (x86_64) | `win-dev_0.4.3_amd64.deb` / `win-dev_0.4.3_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
+| Windows (x64) | `Baton_0.5.0_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
+| macOS (Apple Silicon・Intel) | `Baton_0.5.0_universal.dmg` | universal バイナリ。署名なし |
+| Linux (x86_64) | `Baton_0.5.0_amd64.deb` / `Baton_0.5.0_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
 
 - macOS / Windows は OS 側の WebView（WebKit / WebView2）で動くため、追加の同梱物はない。
 - Linux の GUI は **webkit2gtk 4.1**（Debian/Ubuntu なら `libwebkit2gtk-4.1-0`）が実行時に必要。
@@ -51,56 +53,58 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 ## 入手
 
-[Releases](https://github.com/Fogrexon/win-dev/releases/latest) から落とす。
-GUI のファイル名は `win-dev_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.4.3。
+[Releases](https://github.com/Fogrexon/baton/releases/latest) から落とす。
+GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.5.0。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `win-dev_0.4.3_x64-setup.exe` | GUI | Windows インストーラ |
-| `win-dev_0.4.3_universal.dmg` | GUI | macOS（`win-dev.app`） |
-| `win-dev_0.4.3_amd64.AppImage` | GUI | Linux ポータブル |
-| `win-dev_0.4.3_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
-| `win-dev-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
-| `win-dev-macos-aarch64` / `win-dev-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
-| `win-dev-linux-x86_64` | CLI | Linux の CLI 単体 |
+| `Baton_0.5.0_x64-setup.exe` | GUI | Windows インストーラ |
+| `Baton_0.5.0_universal.dmg` | GUI | macOS（`Baton.app`） |
+| `Baton_0.5.0_amd64.AppImage` | GUI | Linux ポータブル |
+| `Baton_0.5.0_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `baton-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
+| `baton-macos-aarch64` / `baton-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
+| `baton-linux-x86_64` | CLI | Linux の CLI 単体 |
 | `SHA256SUMS` | — | 全ファイルのハッシュ |
 
 ```sh
 # 直接ダウンロード（<ファイル名> は上の表のもの）
-https://github.com/Fogrexon/win-dev/releases/latest/download/<ファイル名>
+https://github.com/Fogrexon/baton/releases/latest/download/<ファイル名>
 
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\win-dev_0.4.3_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\Baton_0.5.0_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `win-dev_0.4.3_x64-setup.exe` を実行
+1. `Baton_0.5.0_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
-4. スタートメニュー（とデスクトップ）の **win-dev** から起動
+4. スタートメニュー（とデスクトップ）の **Baton** から起動
 
-- インストール先: `%LOCALAPPDATA%\win-dev\`（`win-dev-desktop.exe`、`uninstall.exe`）
+- インストール先: `%LOCALAPPDATA%\Baton\`（`baton-desktop.exe`、`uninstall.exe`）
+- **旧 win-dev が入っている場合は、インストーラが先にアンインストールしてから Baton を入れます**
+  （[乗り換え](#win-dev-から乗り換える方へ)）
 - 初回インストール時、WebView2 ランタイムが無ければ自動で取得します（インターネット接続が必要）。
   オフライン環境では先に [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/) を入れてください。
-- サイレント導入（配布スクリプト向け）: `win-dev_0.4.3_x64-setup.exe /S`
+- サイレント導入（配布スクリプト向け）: `Baton_0.5.0_x64-setup.exe /S`
 
 ### macOS
 
-1. `win-dev_0.4.3_universal.dmg` を開く
-2. `win-dev.app` を **Applications** フォルダへドラッグ
+1. `Baton_0.5.0_universal.dmg` を開く
+2. `Baton.app` を **Applications** フォルダへドラッグ
 3. 署名なしビルドのため、隔離属性を外す:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/win-dev.app
+xattr -dr com.apple.quarantine /Applications/Baton.app
 ```
 
-4. Applications から **win-dev** を起動
-5. ホットキーを使うには **システム設定 → プライバシーとセキュリティ → アクセシビリティ** で win-dev を許可
+4. Applications から **Baton** を起動
+5. ホットキーを使うには **システム設定 → プライバシーとセキュリティ → アクセシビリティ** で Baton を許可
 
 - `universal` なので Apple Silicon でも Intel でも同じ dmg を使えます。
 - 隔離属性を外さずに開くと「開発元を確認できないため開けません」で止まります。
@@ -110,8 +114,8 @@ xattr -dr com.apple.quarantine /Applications/win-dev.app
 **Debian / Ubuntu（.deb・推奨）**
 
 ```sh
-sudo apt install ./win-dev_0.4.3_amd64.deb     # webkit2gtk などの依存も入る
-win-dev-desktop                                 # またはアプリ一覧の win-dev
+sudo apt install ./Baton_0.5.0_amd64.deb     # webkit2gtk などの依存も入る
+baton-desktop                                # またはアプリ一覧の Baton
 ```
 
 **AppImage（どのディストリビューションでも）**
@@ -120,12 +124,12 @@ win-dev-desktop                                 # またはアプリ一覧の wi
 # 実行時依存（webkit2gtk 4.1）を先に入れる
 sudo apt install libwebkit2gtk-4.1-0            # Fedora 系は webkit2gtk4.1
 
-chmod +x win-dev_0.4.3_amd64.AppImage
-./win-dev_0.4.3_amd64.AppImage
+chmod +x Baton_0.5.0_amd64.AppImage
+./Baton_0.5.0_amd64.AppImage
 ```
 
 - グローバルホットキーは **X11 セッションでのみ**動きます（Wayland では登録できません）。
-  ホットキーが使えない環境では `win-dev-desktop --show` で窓を出せます。
+  ホットキーが使えない環境では `baton-desktop --show` で窓を出せます。
 - 透過した角丸の背景を出すにはコンポジタ（picom など）が必要です。
 
 ### CLI だけ使う
@@ -133,8 +137,8 @@ chmod +x win-dev_0.4.3_amd64.AppImage
 GUI を入れずに CLI 単体でも使えます（ペアリング・送信・状態確認）。
 
 ```sh
-chmod +x win-dev-linux-x86_64          # macOS は該当 arch のファイル
-./win-dev-linux-x86_64 status
+chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
+./baton-linux-x86_64 status
 ```
 
 ## GUI と CLI の名前
@@ -143,35 +147,63 @@ chmod +x win-dev-linux-x86_64          # macOS は該当 arch のファイル
 
 | 名前 | 中身 | 起動方法 |
 |---|---|---|
-| `win-dev-desktop` | GUI（Tauri v2 + React） | インストーラ/アプリから起動。常駐してホットキーで呼ぶ |
-| `win-dev` | CLI（コンソール） | ターミナルから。`pair` / `status` / `send` / `autostart` |
+| `baton-desktop` | GUI（Tauri v2 + React） | インストーラ/アプリから起動。常駐してホットキーで呼ぶ |
+| `baton` | CLI（コンソール） | ターミナルから。`pair` / `status` / `send` / `autostart` |
 
-- Windows のインストーラが入れるのは `win-dev-desktop.exe` です。CLI は Release の
-  `win-dev-windows-x86_64.exe` を別途置いて使います（GUI はウィンドウアプリのため、CLI 出力はコンソールに出ません）。
-- `win-dev-desktop --show` は、常駐中の GUI に窓を出させるコマンドです（2 回目の起動は
+- Windows のインストーラが入れるのは `baton-desktop.exe` です。CLI は Release の
+  `baton-windows-x86_64.exe` を別途置いて使います（GUI はウィンドウアプリのため、CLI 出力はコンソールに出ません）。
+- `baton-desktop --show` は、常駐中の GUI に窓を出させるコマンドです（2 回目の起動は
   多重起動せず既存の窓を表示する）。ホットキーが使えない環境の代替手段になります。
 - 両者は同じ設定ファイル（ペアリング情報）を共有します。CLI でペアリングすれば GUI もそのまま繋がります。
+
+## win-dev から乗り換える方へ
+
+0.5.0 で名前が **win-dev → Baton** に変わり、ファイル名・実行ファイル名・設定ディレクトリも変わりました。
+**設定とペアリングは自動で引き継がれます。**
+
+| 項目 | 旧（win-dev） | 新（Baton） |
+|---|---|---|
+| GUI の実行ファイル | `win-dev-desktop` | `baton-desktop` |
+| CLI の実行ファイル | `win-dev` | `baton` |
+| Windows のインストール先 | `%LOCALAPPDATA%\win-dev\` | `%LOCALAPPDATA%\Baton\` |
+| 設定ディレクトリ | `…/win-dev/config.json` | `…/baton/config.json` |
+
+- **Windows**: 新しい `Baton_0.5.0_x64-setup.exe` を実行するだけで OK。
+  インストーラが旧 win-dev を先にアンインストールし（`%LOCALAPPDATA%\win-dev\` を削除）、
+  そのあと Baton を入れます。設定ファイルは移行のため残る場合がありますが、初回起動で baton 側へ移されます。
+- **macOS / Linux**: 新しい Baton をインストールして起動してください。初回起動時に設定
+  （config.json）を `baton` ディレクトリへ移行します（0600 を維持。CLI と GUI のどちらが先でも可）。
+  旧 `win-dev` のアプリ本体と自動起動の登録は不要になるので削除してください:
+  - macOS: `/Applications/win-dev.app` を削除、`rm -f ~/Library/LaunchAgents/*win-dev*.plist`
+  - Linux: 旧バイナリ/旧 .deb を削除、`rm -f ~/.config/autostart/*win-dev*`
+  - 旧設定ディレクトリ（`~/.config/win-dev` / `~/Library/Application Support/win-dev`）は
+    移行後に削除してかまいません。
+- **Scoop**: 旧 manifest（`win-dev.json`）は廃止しました。`baton.json` を使ってください
+  （[packaging/scoop/](packaging/scoop/)）。旧 manifest で入れた場合は `scoop uninstall win-dev` してから入れ直します。
+- リポジトリ名も `win-dev` → `baton` に変わりました。旧 URL は新しい URL へ転送されます。
 
 ## ペアリング
 
 スマホアプリと同じ手順です。**QR コードの有効期限は 5 分**。
 
+![ペアリング完了](docs/screenshot-0.5.0-06-pair.png)
+
 1. DS Bot 側で **設定 → Connect → Phone → Show QR code** を開く
 2. 表示された QR をスクリーンショットしてクリップボードにコピー
-3. win-dev を起動して `Alt+Space`（効かない環境では `win-dev-desktop --show`）
+3. Baton を起動して `Alt+Space`（効かない環境では `baton-desktop --show`）
 4. 入力欄に `pair` とだけ打って `Ctrl+Enter`（または候補の「pair」を選んで `Enter`）
 
 - クリップボードの画像から QR を読み取り、そのままペアリングします。
   `pair <dsbot://...>` のように URI を直接貼ってもかまいません。
 - **Phone 用の QR を使ってください。** Browser 用の QR は拒否されます。
+- 0.5.0 で **Win+Shift+S の貼り付け画像（CF_DIBV5）**と**小さい QR**（1 マス約 2.7px）も読めるように
+  なりました。以前「QR コードが見つかりません」で止まっていた画像も試してみてください。
 - 失敗理由（画像がない / QR がない / 期限切れ / コード違い）は窓内に出ます。
-- CLI でも同じことができます: `win-dev pair --clipboard` / `win-dev pair --qr ./code.png` / `win-dev pair "<URI>"`
+- CLI でも同じことができます: `baton pair --clipboard` / `baton pair --qr ./code.png` / `baton pair "<URI>"`
 
 ### うまくいかないとき
 
-失敗すると、窓の中に日本語の案内が出ます（v0.4.3）。
-
-![ペアリング失敗時の案内](docs/screenshot-0.4.3-06-pair-error.png)
+失敗すると、窓の中に日本語の案内が出ます。
 
 > DS Bot が応答しませんでした。QR コードが古い（5分で失効）か、一度使ったコードの可能性があります。
 > DS Bot の 設定 → Connect → Phone で QR を出し直して、もう一度 pair してください。
@@ -182,16 +214,16 @@ chmod +x win-dev-linux-x86_64          # macOS は該当 arch のファイル
 - **QR は 5 分で失効し、1 回しか使えません。** 前回のスクリーンショットを使い回していないか確認し、
   必ず出し直した QR をコピーしてください。
 - ペアリングの受付中に期限切れ・使用済みのコードで接続すると、DS Bot は拒否を返さずに接続を切ります。
-  win-dev は 10 秒待って上の案内を出します（「時間切れ」だけでは原因が分からないため）。
+  Baton は 10 秒待って上の案内を出します（「時間切れ」だけでは原因が分からないため）。
 - **DS Bot（ホスト）がリレーにつながっているかを確認する方法:**
-  1. `win-dev status` を実行する。`connected` と Bot 一覧が出れば経路は正常。
+  1. `baton status` を実行する。`connected` と Bot 一覧が出れば経路は正常。
      `HOST_OFFLINE` などが出る場合はホスト側がリレーに繋がっていません（DS Bot を起動して前面に）。
   2. DS Bot の **設定 → Connect → Phone** で QR を出せる状態か確認する。QR が出ない・待機のままなら
      ホストがリレーに接続できていません（ネットワークやトンネルの状態を確認）。
   3. 端末側のネットワークで `wss`（WebSocket over TLS）がプロキシやファイアウォールに止められていないか。
 - `pair` **以外**のタイムアウト（`send` の返信待ちなど）は原因が違うため、従来の文言のまま表示されます。
 
-CLI でも同じ案内を標準エラーに出します（`win-dev pair …` がタイムアウトしたとき）。
+CLI でも同じ案内を標準エラーに出します（`baton pair …` がタイムアウトしたとき）。
 
 ## 操作
 
@@ -203,20 +235,21 @@ CLI でも同じ案内を標準エラーに出します（`win-dev pair …` が
 | `Ctrl+Enter`（macOS は `⌘+Enter`） | 入力を送信（詳細画面の送信ボタンと同じ） |
 | `@` | 送信先の Bot を選ぶ（補完候補が出る） |
 | `Esc` | 詳細・設定を閉じる／何も開いていなければ窓を隠す |
-| `←` | 詳細から一覧へ戻る（ヘッダの「戻る」と同じ） |
+| `←` | 詳細・設定から一覧へ戻る（ヘッダの「戻る」と同じ） |
 | `Ctrl+,` / `⌘,` | 設定を開く |
 | 素の文 | 既定の Bot（総指揮）へ送信 |
 | `status` | Bot 一覧と接続状態を表示 |
 | `pair` | クリップボードの QR からペアリング |
 
-- 詳細（回答カード・form・返信）は窓全体を置き換える **push 遷移** で開きます。
-  長いフォームでも画面下に **固定アクションバー**（やめる / 送信する）が出たままです。
+- 詳細（回答カード・form・返信）も設定も、窓全体を置き換える **push 遷移** で開きます。
+  長いフォームや設定でも画面下に **固定アクションバー**（やめる / 送信する、キャンセル / 保存）が出たままです。
 - 別のアプリにフォーカスを移すと窓は自動で隠れます。
-- 終了はトレイメニューの **終了**（Linux でトレイが出ない場合は `pkill win-dev-desktop`）。
+- 終了はトレイメニューの **終了**（Linux でトレイが出ない場合は `pkill baton-desktop`）。
 
 ## 設定
 
 窓右上の歯車、または `Ctrl+,` / `⌘,` で設定を開きます。
+設定は**窓全体の画面**で、上に「← 戻る」、下に固定の「キャンセル / 保存」があります。
 
 | 項目 | 既定 | 内容 |
 |---|---|---|
@@ -226,17 +259,17 @@ CLI でも同じ案内を標準エラーに出します（`win-dev pair …` が
 | アクセント色 | `blue` | blue / violet / green / orange / rose の 5 色 |
 | ログイン時に起動 | オフ | OS のスタートアップに登録 |
 
-設定ダイアログの下に、ペアリング状態（host）・端末 ID・版数が表示されます。
+設定画面の下に、ペアリング状態（host）・端末 ID・版数が表示されます。
 
 ## 設定ファイル
 
-OS 標準の設定ディレクトリ配下の `win-dev/config.json`（Unix は 0600）。
+OS 標準の設定ディレクトリ配下の `baton/config.json`（Unix は 0600）。
 
 | OS | パス |
 |---|---|
-| Linux | `~/.config/win-dev/config.json` |
-| macOS | `~/Library/Application Support/win-dev/config.json` |
-| Windows | `%APPDATA%\win-dev\config.json` |
+| Linux | `~/.config/baton/config.json` |
+| macOS | `~/Library/Application Support/baton/config.json` |
+| Windows | `%APPDATA%\baton\config.json` |
 
 | キー | 意味 |
 |---|---|
@@ -247,55 +280,57 @@ OS 標準の設定ディレクトリ配下の `win-dev/config.json`（Unix は 0
 | `autostart` | OS ログイン時の自動起動 |
 | `identity` / `host` / `paired_at` | アプリが自動で書く（端末鍵・ペアリング情報） |
 
+- 旧 `win-dev` の設定がある場合は、初回起動時に `baton` へ**コピーしてから旧ディレクトリを削除**します
+  （0600 は維持。CLI と GUI のどちらが先でも可）。
 - **`config.json` には端末の秘密鍵とリレーの URL（パス秘密）が入ります。他人に見せたり共有したりしないでください。**
 - 入力履歴は同じディレクトリの `history.json`（最大 200 件、0600）。
-- 設定ディレクトリは環境変数 `WIN_DEV_CONFIG_DIR` で差し替えられます（試験用途）。
+- 設定ディレクトリは環境変数 `BATON_CONFIG_DIR`（旧 `WIN_DEV_CONFIG_DIR` も受け付けます）で差し替えられます。
 
 ## 通知と自動起動
 
 - 常駐中は 10 秒ごとに状態を読み、監視 Bot の新しい発言を OS 通知します（窓が出ているときは一覧に追記のみ）。
-- 自動起動は設定画面のスイッチ、または `win-dev autostart on|off|status`。
+- 自動起動は設定画面のスイッチ、または `baton autostart on|off|status`。
   Linux は `~/.config/autostart/`、macOS は LaunchAgent、Windows はスタートアップに登録されます。
 
 ## アンインストール
 
 **Windows（インストーラ版）**
 
-1. **設定 → アプリ → インストールされているアプリ** から **win-dev** を選んでアンインストール
-   （または `%LOCALAPPDATA%\win-dev\uninstall.exe` を実行）
-2. サイレント: `"%LOCALAPPDATA%\win-dev\uninstall.exe" /S`
-3. 設定も消すなら `Remove-Item -Recurse "$env:APPDATA\win-dev"`
+1. **設定 → アプリ → インストールされているアプリ** から **Baton** を選んでアンインストール
+   （または `%LOCALAPPDATA%\Baton\uninstall.exe` を実行）
+2. サイレント: `"%LOCALAPPDATA%\Baton\uninstall.exe" /S`
+3. 設定も消すなら `Remove-Item -Recurse "$env:APPDATA\baton"`
 
 **macOS**
 
 1. トレイメニューの **終了** でアプリを終了
-2. `/Applications/win-dev.app` をゴミ箱へ
-3. `rm -rf ~/Library/Application\ Support/win-dev`
-4. 自動起動を登録していたら `rm -f ~/Library/LaunchAgents/*win-dev*.plist`
+2. `/Applications/Baton.app` をゴミ箱へ
+3. `rm -rf ~/Library/Application\ Support/baton`
+4. 自動起動を登録していたら `rm -f ~/Library/LaunchAgents/*baton*.plist`
 
 **Linux（.deb）**
 
 ```sh
-sudo apt remove win-dev
-rm -rf ~/.config/win-dev
-rm -f ~/.config/autostart/*win-dev*
+sudo apt remove baton
+rm -rf ~/.config/baton
+rm -f ~/.config/autostart/*baton*
 ```
 
 **Linux（AppImage）**
 
 ```sh
-rm win-dev_0.4.3_amd64.AppImage
-rm -rf ~/.config/win-dev
-rm -f ~/.config/autostart/*win-dev*
+rm Baton_0.5.0_amd64.AppImage
+rm -rf ~/.config/baton
+rm -f ~/.config/autostart/*baton*
 ```
 
 ホスト側（DS Bot）に登録された端末は、DS Bot の Connect 画面から削除できます。
 
 ## 既知の制約
 
-- GUI の実機確認は Windows / macOS が進行中です（CI はビルド・バンドルと CLI の 3 OS 実機 E2E まで）。
-  本 README の画面写真は Linux 上の GUI ハーネス（模擬ホスト）で撮影したものです。
-- Linux のホットキーは X11 のみ。Wayland では `win-dev-desktop --show` を使ってください。
+- GUI の実機確認は Windows / macOS が進行中です（CI はビルド・バンドルと CLI の 3 OS 実機 E2E、
+  GUI スモークまで）。本 README の画面写真は Linux 上の GUI ハーネス（模擬ホスト）で撮影したものです。
+- Linux のホットキーは X11 のみ。Wayland では `baton-desktop --show` を使ってください。
 - ビルドは署名していません（SmartScreen / Gatekeeper の警告が出ます）。
 
 ## 開発
