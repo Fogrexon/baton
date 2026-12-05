@@ -57,11 +57,11 @@ $u16 = { param($off, $value) [System.BitConverter]::GetBytes([uint16]$value).Cop
 & $u16 14 32                  # bV5BitCount
 & $u32 16 3                   # bV5Compression = BI_BITFIELDS
 & $u32 20 ($stride * $h)      # bV5SizeImage
-& $u32 40 0x00FF0000          # bV5RedMask
-& $u32 44 0x0000FF00          # bV5GreenMask
-& $u32 48 0x000000FF          # bV5BlueMask
-& $u32 52 0xFF000000          # bV5AlphaMask
-& $u32 56 0x73524742          # bV5CSType = 'sRGB'
+& $u32 40 16711680            # bV5RedMask
+& $u32 44 65280               # bV5GreenMask
+& $u32 48 255                 # bV5BlueMask
+& $u32 52 4278190080          # bV5AlphaMask
+& $u32 56 1934772034          # bV5CSType = 'sRGB'
 
 for ($y = 0; $y -lt $h; $y++) {
   # 出力は下から上なので、元画像の最終行から詰める。

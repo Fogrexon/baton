@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process'
 
 import { run } from '../proc.mjs'
 
-const WIN_KILLER = 'win-dev'
+const WIN_KILLER = 'baton-desktop'
 const APPLESCRIPT = 'osascript'
 
 function lines(text) {
