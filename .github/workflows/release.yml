@@ -35,33 +35,33 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --manifest-path app/Cargo.toml --target x86_64-unknown-linux-gnu
           mkdir -p dist
-          cp -v app/target/x86_64-unknown-linux-gnu/release/win-dev dist/win-dev-linux-x86_64
+          cp -v app/target/x86_64-unknown-linux-gnu/release/baton dist/baton-linux-x86_64
 
       - name: build windows x86_64 (gnu)
         shell: bash
         run: |
           set -euo pipefail
           cargo build --release --locked --manifest-path app/Cargo.toml --target x86_64-pc-windows-gnu
-          cp -v app/target/x86_64-pc-windows-gnu/release/win-dev.exe dist/win-dev-windows-x86_64.exe
+          cp -v app/target/x86_64-pc-windows-gnu/release/baton.exe dist/baton-windows-x86_64.exe
 
       - name: run linux binary and check output
         shell: bash
         run: |
           set -euo pipefail
-          expected="win-dev ${{ steps.ver.outputs.version }}"
-          out="$(./dist/win-dev-linux-x86_64 --version)"
+          expected="baton ${{ steps.ver.outputs.version }}"
+          out="$(./dist/baton-linux-x86_64 --version)"
           echo "linux output: $out"
           echo "expected    : $expected"
           [ "$out" = "$expected" ] || { echo "::error::linux version mismatch"; exit 1; }
-          ./dist/win-dev-linux-x86_64 --help > /dev/null
+          ./dist/baton-linux-x86_64 --help > /dev/null
           echo "LINUX RUN OK"
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-linux-windows
           path: |
-            dist/win-dev-linux-x86_64
-            dist/win-dev-windows-x86_64.exe
+            dist/baton-linux-x86_64
+            dist/baton-windows-x86_64.exe
           if-no-files-found: error
 
   build-macos:
@@ -83,27 +83,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="win-dev ${{ steps.ver.outputs.version }}"
+          expected="baton ${{ steps.ver.outputs.version }}"
           mkdir -p dist
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             case "$t" in
-              aarch64-apple-darwin) out="dist/win-dev-macos-aarch64" ;;
-              x86_64-apple-darwin)  out="dist/win-dev-macos-x86_64" ;;
+              aarch64-apple-darwin) out="dist/baton-macos-aarch64" ;;
+              x86_64-apple-darwin)  out="dist/baton-macos-x86_64" ;;
             esac
             cargo build --release --locked --manifest-path app/Cargo.toml --target "$t"
-            cp -v "app/target/$t/release/win-dev" "$out"
+            cp -v "app/target/$t/release/baton" "$out"
             got="$("$out" --version)"
             echo "$t output: $got"
             [ "$got" = "$expected" ] || { echo "::error::macos output mismatch for $t"; exit 1; }
           done
-          file dist/win-dev-macos-aarch64 dist/win-dev-macos-x86_64
+          file dist/baton-macos-aarch64 dist/baton-macos-x86_64
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-macos
           path: |
-            dist/win-dev-macos-aarch64
-            dist/win-dev-macos-x86_64
+            dist/baton-macos-aarch64
+            dist/baton-macos-x86_64
           if-no-files-found: error
 
   verify-windows:
@@ -124,8 +124,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           Write-Host "OS: $([Environment]::OSVersion.VersionString)"
           $version = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          $expected = "win-dev $version"
-          $out = & ".\dist\win-dev-windows-x86_64.exe" --version
+          $expected = "baton $version"
+          $out = & ".\dist\baton-windows-x86_64.exe" --version
           $code = $LASTEXITCODE
           Write-Host "windows output: $out"
           Write-Host "expected      : $expected"
@@ -166,9 +166,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p bin
-          cp artifacts/dist-linux-windows/win-dev-linux-x86_64 bin/win-dev
-          chmod +x bin/win-dev
-          ./bin/win-dev --version
+          cp artifacts/dist-linux-windows/baton-linux-x86_64 bin/baton
+          chmod +x bin/baton
+          ./bin/baton --version
 
       - name: pick this OS binary (windows)
         if: runner.os == 'Windows'
@@ -176,8 +176,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force bin | Out-Null
-          Copy-Item artifacts/dist-linux-windows/win-dev-windows-x86_64.exe bin/win-dev.exe
-          .\bin\win-dev.exe --version
+          Copy-Item artifacts/dist-linux-windows/baton-windows-x86_64.exe bin/baton.exe
+          .\bin\baton.exe --version
 
       - name: pick this OS binary (macos)
         if: runner.os == 'macOS'
@@ -186,13 +186,13 @@ jobs:
           set -euo pipefail
           mkdir -p bin
           case "$(uname -m)" in
-            arm64|aarch64) src=artifacts/dist-macos/win-dev-macos-aarch64 ;;
-            x86_64)        src=artifacts/dist-macos/win-dev-macos-x86_64 ;;
+            arm64|aarch64) src=artifacts/dist-macos/baton-macos-aarch64 ;;
+            x86_64)        src=artifacts/dist-macos/baton-macos-x86_64 ;;
             *) echo "::error::unknown arch $(uname -m)"; exit 1 ;;
           esac
-          cp "$src" bin/win-dev
-          chmod +x bin/win-dev
-          ./bin/win-dev --version
+          cp "$src" bin/baton
+          chmod +x bin/baton
+          ./bin/baton --version
 
       # Linux のクリップボード段は X が要る。無い環境では xclip も入らないので、
       # その場合は run-e2e が当該の段だけ skip として理由を出す（黙って緑にしない）。
@@ -207,21 +207,21 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         env:
-          WIN_DEV_BIN: ${{ github.workspace }}/bin/win-dev
+          WIN_DEV_BIN: ${{ github.workspace }}/bin/baton
         run: xvfb-run -a -s "-screen 0 1280x800x24" node e2e/run-e2e.mjs
 
       - name: run e2e (windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          WIN_DEV_BIN: ${{ github.workspace }}\bin\win-dev.exe
+          WIN_DEV_BIN: ${{ github.workspace }}\bin\baton.exe
         run: node e2e/run-e2e.mjs
 
       - name: run e2e (macos)
         if: runner.os == 'macOS'
         shell: bash
         env:
-          WIN_DEV_BIN: ${{ github.workspace }}/bin/win-dev
+          WIN_DEV_BIN: ${{ github.workspace }}/bin/baton
         run: node e2e/run-e2e.mjs
 
       - uses: actions/upload-artifact@v4
@@ -332,14 +332,14 @@ jobs:
           echo "release version: $ver"
 
           allowed=(
-            "win-dev-linux-x86_64"
-            "win-dev-macos-aarch64"
-            "win-dev-macos-x86_64"
-            "win-dev-windows-x86_64.exe"
-            "win-dev_${ver}_x64-setup.exe"
-            "win-dev_${ver}_universal.dmg"
-            "win-dev_${ver}_amd64.AppImage"
-            "win-dev_${ver}_amd64.deb"
+            "baton-linux-x86_64"
+            "baton-macos-aarch64"
+            "baton-macos-x86_64"
+            "baton-windows-x86_64.exe"
+            "baton_${ver}_x64-setup.exe"
+            "baton_${ver}_universal.dmg"
+            "baton_${ver}_amd64.AppImage"
+            "baton_${ver}_amd64.deb"
           )
           printf 'allowlist:\n'; printf '  %s\n' "${allowed[@]}"
 
@@ -445,7 +445,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           tag_name: ${{ github.ref_name }}
-          name: win-dev ${{ github.ref_name }}
+          name: Baton ${{ github.ref_name }}
           generate_release_notes: true
           files: |
             dist/*
