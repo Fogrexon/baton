@@ -22,7 +22,7 @@
 //
 // 配信元は BATON_E2E=1 と BATON_UPDATE_ENDPOINT で差し替える（W244 で updater_builder に配線）。
 
-import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -178,6 +178,34 @@ async function stopDriverOnly() {
   tauriDriver = undefined
 }
 
+/** squashfs-root の中から実行可能な baton らしきファイルを探す。 */
+function findExecutable(root) {
+  const queue = [root]
+  while (queue.length > 0) {
+    const dir = queue.shift()
+    let entries = []
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'usr' || entry.name === 'bin' || dir === root) queue.push(path)
+        continue
+      }
+      if (!/^baton/i.test(entry.name)) continue
+      try {
+        if ((statSync(path).mode & 0o111) !== 0) return path
+      } catch {
+        /* 読めないものは飛ばす */
+      }
+    }
+  }
+  return undefined
+}
+
 /** AppImage を展開して、中の実行ファイルを appPath にする（更新のたびに呼ぶ）。 */
 async function prepareLinuxBinary() {
   if (process.platform === 'win32' || !appImagePath) return
@@ -186,8 +214,20 @@ async function prepareLinuxBinary() {
   const dir = mkdtempSync(join(work, 'appdir-'))
   const result = await run(file, ['--appimage-extract'], { cwd: dir, timeoutMs: 120_000 })
   if (result.code !== 0) throw new Error(`AppImage を展開できない: ${result.stderr.trim()}`)
-  const candidate = join(dir, 'squashfs-root', 'usr', 'bin', 'baton-desktop')
-  if (!existsSync(candidate)) throw new Error(`展開先に baton-desktop が無い: ${candidate}`)
+  const root = join(dir, 'squashfs-root')
+  const candidate =
+    ['usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton', 'AppRun']
+      .map((suffix) => join(root, suffix))
+      .find((path) => existsSync(path)) ?? findExecutable(root)
+  if (!candidate) {
+    const listing = []
+    for (const sub of ['', 'usr', 'usr/bin']) {
+      const path = join(root, sub)
+      if (!existsSync(path)) continue
+      listing.push(`${sub || '.'}: ${readdirSync(path).join(' ')}`)
+    }
+    throw new Error(`展開先に実行ファイルが無い（${listing.join(' / ')}）`)
+  }
   appPath = candidate
   log(`AppImage を展開: ${appPath}`)
 }
@@ -491,8 +531,7 @@ async function main() {
   // 3. 手動の流れ（自動で上がった版 → もう 1 段上）
   await step(`3. 手動: 確認 → download → progress → v${versionManual}`, async () => {
     useManifest(versionManual, 'good')
-    await stopApp()
-    await startApp()
+    if (driver === undefined) throw new Error('前の段のアプリに繋がっていない')
     await openSettings()
 
     // パレットの更新コマンド
