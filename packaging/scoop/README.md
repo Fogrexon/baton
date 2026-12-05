@@ -2,11 +2,11 @@
 
 Windows 向け [Scoop](https://scoop.sh/) manifest。このリポジトリ内で管理し、外部 bucket へは PR しない。
 
-- 対象: **v0.5.0 の NSIS インストーラ** `Baton_0.5.0_x64-setup.exe`（GUI 同梱）
+- 対象: **v0.5.1 の NSIS インストーラ** `Baton_0.5.1_x64-setup.exe`（GUI 同梱）
 - 0.4.3 までの `win-dev.json`（旧名）は削除した。**今後は `baton.json` を使う**
 - 版の追従: `checkver` が GitHub Release を見て、`autoupdate` が `Baton_$version_x64-setup.exe` を追う
 - インストール/アンインストールは NSIS の**サイレント**（`/S`）を使う
-- ハッシュは Release の `SHA256SUMS` と一致（v0.5.0 で実測確認）
+- ハッシュは Release の `SHA256SUMS` と一致（v0.5.1 で実測確認）
 
 ## 使い方
 
@@ -32,11 +32,11 @@ scoop update baton        # checkver/autoupdate が効く
 
 ```json
 {
-  "version": "0.5.0",
+  "version": "0.5.1",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Fogrexon/baton/releases/download/v0.5.0/Baton_0.5.0_x64-setup.exe",
-      "hash": "4f86d68878a531f689715dd556c5208506681d99720b72d71a82404102136368"
+      "url": "https://github.com/Fogrexon/baton/releases/download/v0.5.1/Baton_0.5.1_x64-setup.exe",
+      "hash": "7b812ba22599491d481436670f1c021444b01198573d854d8447f1b71c43af54"
     }
   },
   "installer": {
@@ -57,7 +57,7 @@ scoop update baton        # checkver/autoupdate が効く
 ## 旧 win-dev から乗り換える
 
 - 旧 manifest で入れた場合は先に外す: `scoop uninstall win-dev`
-- 新しい `baton.json` で入れ直す。**v0.5.0 のインストーラは旧 win-dev を自動で削除する**ので、
+- 新しい `baton.json` で入れ直す。**v0.5.1 のインストーラも旧 win-dev を自動で削除する**（v0.5.0 で実測）ので、
   `%LOCALAPPDATA%\win-dev\` が残っていても Baton のインストーラが片付ける
 - 設定（`%APPDATA%\win-dev\config.json`）は初回起動で `%APPDATA%\baton\` へ移る
 
@@ -78,17 +78,17 @@ scoop update baton        # checkver/autoupdate が効く
 - **WebView2**: 未導入の環境ではインストーラが `MicrosoftEdgeWebview2Setup.exe` を取りに行く
   （Tauri の既定 = downloadBootstrapper）。オフライン展開では WebView2 を事前導入すること
 
-## 検証済み（2026-12-05 / v0.5.0）
+## 検証済み（2026-12-05 / v0.5.1）
 
 - JSON 妥当性: `jq -e . baton.json` が成功
-- `url` の実在: `curl -sSIL` が 200、`size=2268323`
+- `url` の実在: `curl -sSIL` が 200、`size=2535431`
 - `hash`: 実ファイルの `sha256sum` が
-  `4f86d68878a531f689715dd556c5208506681d99720b72d71a82404102136368` で一致
-  （Release `v0.5.0` の `SHA256SUMS` とも一致）
-- `version` と `gh api releases/latest` のタグ（`v0.5.0`）が一致
+  `7b812ba22599491d481436670f1c021444b01198573d854d8447f1b71c43af54` で一致
+  （Release `v0.5.1` の `SHA256SUMS` とも一致）
+- `version` と `gh api releases/latest` のタグ（`v0.5.1`）が一致
 - 旧版 → 新版 → 削除の順を、使い捨て Pod（Debian + wine 10.0 / wine32）で実走:
   - v0.4.3（win-dev）を `/S` 導入 → `%LOCALAPPDATA%\win-dev` と `Uninstall\win-dev` を確認
-  - Baton v0.5.0 を `/S` 導入 → 旧 win-dev が消え、`%LOCALAPPDATA%\Baton` と `Uninstall\Baton` に
+  - Baton v0.5.0 を `/S` 導入（旧版の自動削除の実測） → 旧 win-dev が消え、`%LOCALAPPDATA%\Baton` と `Uninstall\Baton` に
   - `uninstall.exe /S` → Baton のディレクトリ・ショートカット・レジストリが消える
 - Scoop 実機（Windows）での `scoop install` / `scoop update` は未実施（manifest・URL・hash・NSIS 挙動まで）
 

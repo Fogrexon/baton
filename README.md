@@ -18,7 +18,7 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 | ![設定画面](docs/screenshot-0.5.0-04-settings.png) | ![ライトテーマ](docs/screenshot-0.5.0-05-light.png) |
 
 <!--
-画面写真は v0.5.0 のもの（Linux + 模擬ホストのハーネスで撮影）。
+画面写真は v0.5.0 / v0.5.1 のもの（Linux + 模擬ホストのハーネスで撮影）。
 差し替えるときは docs/screenshot-<版>-*.png を用意して上の 4 行のパスだけ変える。
 -->
 
@@ -32,6 +32,7 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 - **設定も全画面の push 画面**（`← 戻る` / 保存 / キャンセル）。小さい窓でも切れない
 - Bot が出した `ask_user` の選択カードと `show_view`（確認 / フォーム / スライダー等）に回答
 - 常駐して指定 Bot の新着を OS 通知（既定は「総指揮」）
+- **自動更新**（起動時＋6時間ごと）。署名を検証してから適用し、失敗したら適用しない
 - CLI（`pair` / `status` / `send` / `autostart`）と `baton-desktop --show`
 
 通信は DS Bot 純正スマホアプリと同じリンクプロトコル（v1 / Noise IK）。リレーは中身を復号できない。
@@ -41,9 +42,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `Baton_0.5.0_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
-| macOS (Apple Silicon・Intel) | `Baton_0.5.0_universal.dmg` | universal バイナリ。署名なし |
-| Linux (x86_64) | `Baton_0.5.0_amd64.deb` / `Baton_0.5.0_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
+| Windows (x64) | `Baton_0.5.1_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
+| macOS (Apple Silicon・Intel) | `Baton_0.5.1_universal.dmg` | universal バイナリ。署名なし |
+| Linux (x86_64) | `Baton_0.5.1_amd64.deb` / `Baton_0.5.1_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
 
 - macOS / Windows は OS 側の WebView（WebKit / WebView2）で動くため、追加の同梱物はない。
 - Linux の GUI は **webkit2gtk 4.1**（Debian/Ubuntu なら `libwebkit2gtk-4.1-0`）が実行時に必要。
@@ -54,14 +55,14 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ## 入手
 
 [Releases](https://github.com/Fogrexon/baton/releases/latest) から落とす。
-GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.5.0。
+GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.5.1。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `Baton_0.5.0_x64-setup.exe` | GUI | Windows インストーラ |
-| `Baton_0.5.0_universal.dmg` | GUI | macOS（`Baton.app`） |
-| `Baton_0.5.0_amd64.AppImage` | GUI | Linux ポータブル |
-| `Baton_0.5.0_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `Baton_0.5.1_x64-setup.exe` | GUI | Windows インストーラ |
+| `Baton_0.5.1_universal.dmg` | GUI | macOS（`Baton.app`） |
+| `Baton_0.5.1_amd64.AppImage` | GUI | Linux ポータブル |
+| `Baton_0.5.1_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
 | `baton-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
 | `baton-macos-aarch64` / `baton-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
 | `baton-linux-x86_64` | CLI | Linux の CLI 単体 |
@@ -74,14 +75,14 @@ https://github.com/Fogrexon/baton/releases/latest/download/<ファイル名>
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\Baton_0.5.0_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\Baton_0.5.1_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `Baton_0.5.0_x64-setup.exe` を実行
+1. `Baton_0.5.1_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
 4. スタートメニュー（とデスクトップ）の **Baton** から起動
@@ -91,11 +92,11 @@ shasum -a 256 -c SHA256SUMS                  # macOS
   （[乗り換え](#win-dev-から乗り換える方へ)）
 - 初回インストール時、WebView2 ランタイムが無ければ自動で取得します（インターネット接続が必要）。
   オフライン環境では先に [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/) を入れてください。
-- サイレント導入（配布スクリプト向け）: `Baton_0.5.0_x64-setup.exe /S`
+- サイレント導入（配布スクリプト向け）: `Baton_0.5.1_x64-setup.exe /S`
 
 ### macOS
 
-1. `Baton_0.5.0_universal.dmg` を開く
+1. `Baton_0.5.1_universal.dmg` を開く
 2. `Baton.app` を **Applications** フォルダへドラッグ
 3. 署名なしビルドのため、隔離属性を外す:
 
@@ -114,7 +115,7 @@ xattr -dr com.apple.quarantine /Applications/Baton.app
 **Debian / Ubuntu（.deb・推奨）**
 
 ```sh
-sudo apt install ./Baton_0.5.0_amd64.deb     # webkit2gtk などの依存も入る
+sudo apt install ./Baton_0.5.1_amd64.deb     # webkit2gtk などの依存も入る
 baton-desktop                                # またはアプリ一覧の Baton
 ```
 
@@ -124,8 +125,8 @@ baton-desktop                                # またはアプリ一覧の Baton
 # 実行時依存（webkit2gtk 4.1）を先に入れる
 sudo apt install libwebkit2gtk-4.1-0            # Fedora 系は webkit2gtk4.1
 
-chmod +x Baton_0.5.0_amd64.AppImage
-./Baton_0.5.0_amd64.AppImage
+chmod +x Baton_0.5.1_amd64.AppImage
+./Baton_0.5.1_amd64.AppImage
 ```
 
 - グローバルホットキーは **X11 セッションでのみ**動きます（Wayland では登録できません）。
@@ -168,7 +169,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 | Windows のインストール先 | `%LOCALAPPDATA%\win-dev\` | `%LOCALAPPDATA%\Baton\` |
 | 設定ディレクトリ | `…/win-dev/config.json` | `…/baton/config.json` |
 
-- **Windows**: 新しい `Baton_0.5.0_x64-setup.exe` を実行するだけで OK。
+- **Windows**: 新しい `Baton_0.5.1_x64-setup.exe` を実行するだけで OK。
   インストーラが旧 win-dev を先にアンインストールし（`%LOCALAPPDATA%\win-dev\` を削除）、
   そのあと Baton を入れます。設定ファイルは移行のため残る場合がありますが、初回起動で baton 側へ移されます。
 - **macOS / Linux**: 新しい Baton をインストールして起動してください。初回起動時に設定
@@ -181,6 +182,8 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 - **Scoop**: 旧 manifest（`win-dev.json`）は廃止しました。`baton.json` を使ってください
   （[packaging/scoop/](packaging/scoop/)）。旧 manifest で入れた場合は `scoop uninstall win-dev` してから入れ直します。
 - リポジトリ名も `win-dev` → `baton` に変わりました。旧 URL は新しい URL へ転送されます。
+- **v0.5.0 を使っている方**: v0.5.0 には更新機構が無いため、v0.5.1 は手動で入れ直してください。
+  入れ直したあとは、v0.5.1 以降の自動更新で最新に追従できます（[更新](#更新v051-から)）。
 
 ## ペアリング
 
@@ -258,6 +261,8 @@ CLI でも同じ案内を標準エラーに出します（`baton pair …` が�
 | テーマ | OS に合わせる | OS に合わせる / ダーク / ライト |
 | アクセント色 | `blue` | blue / violet / green / orange / rose の 5 色 |
 | ログイン時に起動 | オフ | OS のスタートアップに登録 |
+| 更新を自動で確認する | オン | 起動時と 6 時間ごとに更新を確認する（自動確認） |
+| 次の起動時に自動で適用する | オン | ダウンロード後、次回起動で反映する（オフなら「再起動して更新」で明示的に適用） |
 
 設定画面の下に、ペアリング状態（host）・端末 ID・版数が表示されます。
 
@@ -278,6 +283,9 @@ OS 標準の設定ディレクトリ配下の `baton/config.json`（Unix は 060
 | `accent` | アクセント色（`blue` / `violet` / `green` / `orange` / `rose`） |
 | `theme` | `system` / `dark` / `light` |
 | `autostart` | OS ログイン時の自動起動 |
+| `update_check` | 更新を自動で確認する（既定 ON） |
+| `update_apply` | ダウンロードした更新を次の起動で自動適用する（既定 ON） |
+| `last_update_check` / `pending_update` | アプリが書く（最終確認時刻・準備中の版） |
 | `identity` / `host` / `paired_at` | アプリが自動で書く（端末鍵・ペアリング情報） |
 
 - 旧 `win-dev` の設定がある場合は、初回起動時に `baton` へ**コピーしてから旧ディレクトリを削除**します
@@ -285,6 +293,30 @@ OS 標準の設定ディレクトリ配下の `baton/config.json`（Unix は 060
 - **`config.json` には端末の秘密鍵とリレーの URL（パス秘密）が入ります。他人に見せたり共有したりしないでください。**
 - 入力履歴は同じディレクトリの `history.json`（最大 200 件、0600）。
 - 設定ディレクトリは環境変数 `BATON_CONFIG_DIR`（旧 `WIN_DEV_CONFIG_DIR` も受け付けます）で差し替えられます。
+
+## 更新（v0.5.1 から）
+
+![更新の確認](docs/screenshot-0.5.1-07-update-available.png)
+
+- **自動**: 起動時と 6 時間ごとに確認します。「更新を自動で確認する」がオンのときは裏でダウンロードし、
+  「**Baton v0.5.2 の準備ができました** ［再起動して更新］」と知らせます。
+  「次の起動時に自動で適用する」がオンなら、次に起動したときに反映されます。
+- **手動**: 設定の「更新」欄、またはコマンドパレットの「更新を確認」から。
+  1. ［更新を確認］→ 新しい版があれば変更点（更新内容）が出る
+  2. ［ダウンロードして更新］→ 進捗バー（途中で［キャンセル］できる）
+  3. ［再起動して更新］
+
+![準備ができました](docs/screenshot-0.5.1-08-update-ready.png)
+
+- **署名の検証**: 更新ファイルの署名（`.sig`）を検証してから適用します。失敗したときは
+  「署名の検証に失敗しました（配布物が壊れているか、改ざんされています）」と表示し、**適用しません**。
+- 配布側の仕組み: 更新マニフェストは Release の `latest.json`（プラットフォームごとの URL と署名入り）。
+  Windows は `.exe`、macOS は `Baton.app.tar.gz`、Linux は `AppImage` を更新に使います。
+- **Linux の .deb は自分を差し替えられません**。新しい版が出ると「ダウンロードページを開く」で
+  Release に案内するので、`sudo apt install ./Baton_<版>_amd64.deb` で入れ直してください。
+
+> **v0.5.0 からお使いの方**: v0.5.0 には更新機構がありません。**v0.5.1 はいったん手動で入れ直して**ください
+> （設定とペアリングはそのまま引き継がれます）。v0.5.1 以降は上の自動更新が使えます。
 
 ## 通知と自動起動
 
@@ -319,7 +351,7 @@ rm -f ~/.config/autostart/*baton*
 **Linux（AppImage）**
 
 ```sh
-rm Baton_0.5.0_amd64.AppImage
+rm Baton_0.5.1_amd64.AppImage
 rm -rf ~/.config/baton
 rm -f ~/.config/autostart/*baton*
 ```
