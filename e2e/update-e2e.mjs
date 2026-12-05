@@ -245,8 +245,10 @@ async function waitForAppQuiet(seconds = 5, timeoutMs = 90_000) {
   const started = Date.now()
   let quiet = 0
   while (Date.now() - started < timeoutMs && quiet < seconds) {
-    const left = await run('tasklist', ['/FI', 'IMAGENAME eq baton-desktop.exe'], { timeoutMs: 10_000 })
-    quiet = left.stdout.includes('baton-desktop') ? 0 : quiet + 1
+    // アプリだけでなく、まだ動いている NSIS の setup.exe も見る（終わるときに再起動してくる）。
+    const left = await run('tasklist', ['/FO', 'CSV', '/NH'], { timeoutMs: 15_000 })
+    const busy = /baton-desktop\.exe|setup\.exe/i.test(left.stdout)
+    quiet = busy ? 0 : quiet + 1
     if (quiet >= seconds) break
     await sleep(1000)
   }
@@ -346,6 +348,16 @@ async function stopApp() {
   } else {
     for (const name of ['baton-desktop', 'tauri-driver', 'WebKitWebDriver']) {
       await run('pkill', ['-x', name], { timeoutMs: 10_000 })
+    }
+    for (const name of ['WebKitWebProcess', 'WebKitNetworkProcess']) {
+      await run('pkill', ['-x', name], { timeoutMs: 10_000 })
+    }
+    // 4444 が空くまで待つ（前の tauri-driver が残っていると次のセッションが張れない）
+    const started = Date.now()
+    while (Date.now() - started < 20_000) {
+      const probe = await run('sh', ['-c', 'ss -ltn 2>/dev/null | grep -q ":4444 " && echo busy || echo free'], { timeoutMs: 10_000 })
+      if (probe.stdout.trim() === 'free') break
+      await sleep(1000)
     }
   }
   await sleep(1500)
@@ -449,7 +461,7 @@ async function waitForUpdateOutcome(timeoutMs) {
 /** 更新のあとでアプリに繋ぎ直す（Windows は devtools、Linux は AppImage を起動し直す）。 */
 async function reattachAfterInstall() {
   await stopDriverOnly()
-  await waitForAppQuiet()
+  await waitForAppQuiet(8, 150_000)
   if (process.platform === 'win32') {
     let devtools = await waitDevtools(60_000)
     if (devtools === undefined) {
