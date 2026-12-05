@@ -575,10 +575,10 @@ async function main() {
   // 3. 手動の流れ（自動で上がった版 → もう 1 段上）
   await step(`3. 手動: 確認 → download → progress → v${versionManual}`, async () => {
     useManifest(versionManual, 'good')
-    // 手動の流れを見るので、起動時の自動確認は切る（切らないと起動直後に自動で落とし始める）。
+    // 手動の流れを見るので、起動時の自動確認は切っておく（次の起動に効く）。
     writeConfig({ updateCheck: false })
-    await stopApp()
-    await startApp()
+    // 段 2 から動いているアプリをそのまま使う（再起動すると単一インスタンスと競合する）。
+    if (driver === undefined) throw new Error('段 2 のアプリに繋がっていない')
     await openSettings()
 
     // パレットの更新コマンド
