@@ -1,18 +1,17 @@
 name: gui-smoke2
 
-# Tauri ç‰ˆï¼ˆv0.4.xï¼‰ã® GUI ã‚¹ãƒ¢ãƒ¼ã‚¯ã€‚Release ã®æˆæœç‰©ï¼ˆã¾ãŸã¯åŒã˜ run ã®ãƒ“ãƒ«ãƒ‰æˆæœç‰©ï¼‰ã‚’
-# å®Ÿéš›ã«ã‚¤ãƒ³ã‚¹ãƒˆãƒ¼ãƒ«ã—ã¦èµ·å‹•ã—ã€WebDriver ã§æ“ä½œã™ã‚‹ã€‚
+# Tauri ç‰ˆï¼ˆv0.5.x / Batonï¼‰ã® GUI ã‚¹ãƒ¢ãƒ¼ã‚¯ã€‚Release ã®æˆæœç‰©ã€ã¾ãŸã¯åŒã˜ run ã®
+# ãƒ“ãƒ«ãƒ‰æˆæœç‰©ã‚’å®Ÿéš›ã«ã‚¤ãƒ³ã‚¹ãƒˆãƒ¼ãƒ«ã—ã¦èµ·å‹•ã—ã€WebDriver ã§æ“ä½œã™ã‚‹ã€‚
 #   - release.yml ã‹ã‚‰ job ã¨ã—ã¦å‘¼ã¶ï¼ˆsource=artifactsã€publish ã® needs ã«å…¥ã‚‹å¿…é ˆã‚¸ãƒ§ãƒ–ï¼‰
 #   - å˜ç‹¬ workflow_dispatch ã§ã‚‚å›ã›ã‚‹ï¼ˆrelease_tag ã§ Release ã®ã‚¢ã‚»ãƒƒãƒˆã‚’å–ã‚‹ï¼‰
+# ã‚¤ãƒ³ã‚¹ãƒˆãƒ¼ãƒ«ã®å®Ÿå‡¦ç†ã¯ e2e/lib/gui/install-*.{ps1,sh} ã«ç½®ã„ã¦ã‚ã‚‹ã€‚
 on:
-  # å˜ç‹¬å®Ÿè¡Œ: Release ã®ã‚¢ã‚»ãƒƒãƒˆã‚’å–ã£ã¦å›ã™ï¼ˆæ‰‹å‹‘ã®å†è©¦é¨“ç”¨ï¼‰
   workflow_dispatch:
     inputs:
       release_tag:
         description: "å¯¾è±¡ã® Release ã‚¿ã‚°"
         default: "v0.4.2"
         required: false
-  # release.yml ã‹ã‚‰ job ã¨ã—ã¦å‘¼ã¶ï¼ˆåŒã˜ run ã®ãƒ“ãƒ«ãƒ‰æˆæœç‰©ã‚’å…¥åŠ›ã«ã™ã‚‹ï¼‰
   workflow_call:
     inputs:
       source:
@@ -21,7 +20,6 @@ on:
         required: false
         default: "release"
       release_tag:
-        description: "source=release ã®ã¨ãã®ã‚¿ã‚°ï¼ˆç©ºãªã‚‰æœ€æ–°ï¼‰"
         type: string
         required: false
         default: ""
@@ -54,7 +52,6 @@ jobs:
         shell: bash
         run: npm ci --no-audit --no-fund
 
-      # â”€â”€ å…¥åŠ›ã®å–ã‚Šè¾¼ã¿: Release ã®ã‚¢ã‚»ãƒƒãƒˆ or åŒã˜ run ã®ãƒ“ãƒ«ãƒ‰æˆæœç‰© â”€â”€
       - name: download the release assets
         if: ${{ inputs.source != 'artifacts' }}
         shell: bash
@@ -85,7 +82,6 @@ jobs:
           set -euo pipefail
           mkdir -p pkg
           ls artifacts
-          # CLI ã¯ baton-<os>-<arch>ï¼ˆv0.5.0 ã§æ”¹åï¼‰ã€‚æ—§åã«ã‚‚å½“ãŸã‚‹ã‚ˆã†ä¸­èº«ã”ã¨ã‚³ãƒ”ãƒ¼ã™ã‚‹ã€‚
           cp -v artifacts/dist-linux-windows/* pkg/
           cp -v artifacts/dist-macos/* pkg/
           find artifacts -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*setup.exe' -o -name '*.dmg' \) ! -name 'linuxdeploy*' -exec cp -v {} pkg/ \;
@@ -102,71 +98,20 @@ jobs:
           fi
           cargo install tauri-driver --locked
 
-      # â”€â”€ Windows: setup.exe ã‚’ /S ã§å…¥ã‚Œã¦ã€WebView2 ã«åˆã† msedgedriver ã‚’ç”¨æ„ã™ã‚‹ â”€â”€
-      - name: install the app and msedgedriver (windows)
+      - name: install the app (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          Get-ChildItem pkg | ForEach-Object { Write-Host "pkg: $($_.Name)" }
-          $setup = Get-ChildItem pkg -Filter "*-setup.exe" | Select-Object -First 1
-          if ($null -eq $setup) { throw "setup.exe ãŒç„¡ã„" }
-          Write-Host "installing $($setup.Name)"
-          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
-          Write-Host "installer exit: $($process.ExitCode)"
+        run: ./e2e/lib/gui/install-windows.ps1 -PkgDir pkg
 
-          $candidates = @(
-            (Join-Path $env:LOCALAPPDATA "Baton\baton-desktop.exe"),
-            (Join-Path $env:LOCALAPPDATA "Baton\Baton.exe"),
-            (Join-Path $env:LOCALAPPDATA "Programs\Baton\baton-desktop.exe"),
-            (Join-Path $env:ProgramFiles "Baton\baton-desktop.exe"),
-            (Join-Path $env:LOCALAPPDATA "win-dev\win-dev-desktop.exe")
-          )
-          $exe = $null
-          foreach ($path in $candidates) {
-            Write-Host "look: $path"
-            if (Test-Path $path) { $exe = Get-Item $path; break }
-          }
-          if ($null -eq $exe) {
-            foreach ($root in @("Baton", "win-dev")) {
-              $dir = Join-Path $env:LOCALAPPDATA $root
-              if (-not (Test-Path $dir)) { continue }
-              Write-Host "fallback: recursive search under $dir"
-              $exe = Get-ChildItem -Path $dir -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -notlike "*uninstall*" } | Select-Object -First 1
-              if ($null -ne $exe) { break }
-            }
-          }
-          if ($null -eq $exe) { throw "ã‚¤ãƒ³ã‚¹ãƒˆãƒ¼ãƒ«ã•ã‚ŒãŸ win-dev-desktop.exe ãŒè¦‹ã¤ã‹ã‚‰ãªã„" }
-          Write-Host "app: $($exe.FullName)"
+      - name: install the app (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash e2e/lib/gui/install-linux.sh pkg
 
-          $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-          $ver = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
-          if ([string]::IsNullOrWhiteSpace($ver) -and (Test-Path "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")) {
-            $ver = (Get-Item "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion
-            Write-Host "WebView2: fell back to the Edge version"
-          }
-          Write-Host "WebView2 runtime: $ver"
-          if ([string]::IsNullOrWhiteSpace($ver)) { throw "WebView2 ã®ç‰ˆãŒå–ã‚Œãªã„" }
-
-          $zip = Join-Path $env:RUNNER_TEMP "msedgedriver.zip"
-          $dir = Join-Path $env:RUNNER_TEMP "msedgedriver"
-          $url = "https://msedgedriver.microsoft.com/$ver/edgedriver_win64.zip"
-          try {
-            Invoke-WebRequest -Uri $url -OutFile $zip -ErrorAction Stop
-          } catch {
-            $major = ($ver -split '\.')[0]
-            $stable = (Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/LATEST_RELEASE_$major" -UseBasicParsing).Content.Trim()
-            Write-Host "fallback msedgedriver: $stable"
-            Invoke-WebRequest -Uri "https://msegedriver.microsoft.com/$stable/edgedriver_win64.zip" -OutFile $zip
-          }
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $driver = Get-ChildItem $dir -Filter "msedgedriver.exe" -Recurse | Select-Object -First 1
-          if ($null -eq $driver) { throw "msedgedriver.exe ãŒè¦‹ã¤ã‹ã‚‰ãªã„" }
-          Write-Host "driver: $($driver.FullName)"
-
-          $exe.FullName | Out-File -Encoding utf8 exe-path.txt
-          $driver.FullName | Out-File -Encoding utf8 driver-path.txt
+      - name: install the app (macos)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash e2e/lib/gui/install-macos.sh pkg
 
       - name: run gui smoke (windows)
         if: runner.os == 'Windows'
@@ -175,47 +120,48 @@ jobs:
           $ErrorActionPreference = "Stop"
           $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
           $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
-          $env:WIN_DEV_CLI = (Get-ChildItem pkg -Filter "*windows-x86_64.exe" | Select-Object -First 1).FullName
-          if ($null -eq $env:WIN_DEV_CLI) { throw "CLI (baton-windows-x86_64.exe) ãŒ pkg ã«ç¡ã„" }
-          # v0.4.2 æœªæº€ã« data-testid ãŒç„¡ã„ã®ã§æ¥å¶šçºŒè¥–ã ã‘ï¼ˆconnectï¼‰ã€‚
+          $cli = Get-ChildItem pkg -Filter "*windows-x86_64.exe" | Select-Object -First 1
+          if ($null -eq $cli) { throw "CLI (*windows-x86_64.exe) ãŒ pkg ã«ç„¡ã„" }
+          $env:WIN_DEV_CLI = $cli.FullName
           if ($env:RELEASE_TAG -match '^v(0\.[0-3]|0\.4\.0|0\.4\.1)$') { $env:GUI_SMOKE_MODE = "connect" }
           Write-Host "mode: $env:GUI_SMOKE_MODE"
           Write-Host "app: $env:WIN_DEV_BIN"
           Write-Host "cli: $env:WIN_DEV_CLI"
-          Write-Host "driver: $env:TAURI_NATIVE_DRIVER"
           node e2e/gui-smoke2.mjs
-          if ($,“VUĞÓÑH[™H
-HÈ^]	TÕVUÓÑHB‚ˆÈ8¥ 8¥ [^ˆ™Xˆ8à¤¹aixà£8àiˆÙX’Ú]ÙX‘š]™\ˆ8àiù¤ãy/g8àfxà¢ûï"X[KLŒ9fî¹k¦»ï"H8¥ 8¥ ˆH˜[YNˆ[œİ[H\[™ÙX’Ú]ÙX‘š]™\ˆ
-[^
-BˆYˆ[›™\‹›ÜÈOH	Ó[^	ÂˆÚ[ˆ˜\Úˆ[ˆˆÙ]Y][È\Y˜Z[ˆİYÈ\YÙ]\]H\\BˆİYÈ\YÙ][œİ[^H™˜ˆÙXšÚ]™İËYš]™\ˆÜ[˜›ŞİÛÛÛ\ˆÛÛ[X[™]ˆÙX’Ú]ÙX‘š]™\‚ˆÈ[ÙÂˆXH‰
-™X[]‰
-ÈÙËÊ‹™XˆXY[ŒJHŠH‚ˆXÚÈš[œİ[[™È	Xˆ‚ˆİYÈ\YÙ][œİ[^H‰Xˆ‚ˆ
-ÛÛ[X[™]ˆ˜]Û‹Y\ÚİÜÛÛ[X[™]ˆÚ[‹Y]‹Y\ÚİÜÛÛ[X[™]ˆ˜]ÛˆÈ[İ\Ü‹Øš[ˆÜ™\ZQH	Ø˜]ÛŸÚ[‹Y]‰ÊBˆÚ[Ù
-ŞÙËÊ›[^^—Íˆ‰
-ÈÙËÊ›[^^—ÍXY[ŒJHˆK]™\œÚ[Û‚‚ˆH˜[YNˆ[ˆİZHÛ[ÚÙH
-[^
-BˆYˆ[›™\‹›ÜÈOH	Ó[^	ÂˆÚ[ˆ˜\Úˆ[ˆˆÙ]Y][È\Y˜Z[ˆ^ÜÒS—ÑU—Ğ’SH‰
-ÛÛ[X[™]ˆ˜]Û‹Y\ÚİÜÛÛ[X[™]ˆÚ[‹Y]‹Y\ÚİÜÛÛ[X[™]ˆ˜]ÛŠH‚ˆ^ÜÒS—ÑU—ĞÓOH‰
-È‰Ñ‹ÜÙËÊ›[^^—ÍXY[ŒJH‚ˆYˆÖÈ‰‘SPTÑWÕQÈˆOHŒŒ‰‘SPTÑWÕQÈˆOHŒŒHWNÈ[ˆ^ÜÕRWÔÓSÒÑWÓSÑOXÛÛ›™XİÈšBˆXÚÈ›[ÙNˆ	ÑÕRWÔÓSÒÑWÓSÑN‹Y[H‚ˆXÚÈ˜\ˆ	ÒS—ÑU—Ğ’Sˆ‚ˆXÚÈ˜ÛNˆ	ÒS—ÑU—ĞÓH‚ˆÈ9ê¤øàç¸àãxàï8à®8àèûï"Ü[˜›Ş;ï"xàkøàãøàï8àãxà®xàc:-mùbåxàeøà P[
-ÔÜXÙH8à¤¹i%¸àeøài¸àbøà¢BˆÈ8à¨¸àåøàê¸àkˆÛØ˜[ÚÜİ]8à¤ˆİÛÛ8àiùcêxàcù«­{ï"˜»ï"xào¸àiú`&¸àfxà ‚ˆ™˜‹\[ˆXH\È‹\ØÜ™Y[ˆLˆ›ÙHL™KÙİZK\Û[ÚÙL‹›ZœÂ‚ˆÈ8¥ 8¥ XXÓÔÎˆ™YÈ8à¤¹leze¢øàeøàiˆÜØ\ØÜš\8àiù¤ãy/g8àfxà¢ûï"]\šKYš]™\ˆ:gg¹kï¹oç;ï"H8¥ 8¥ ˆH˜[YNˆ[œİ[H\
-XXÛÜÊBˆYˆ[›™\‹›ÜÈOH	ÛXXÓÔÉÂˆÚ[ˆ˜\Úˆ[ˆˆÙ]Y][È\Y˜Z[ˆYÏH‰
-ÈÙËÊ‹™YÈXY[ŒJH‚ˆ[İ[Kİ\İÚ[‹Y]‹YYÂˆ]][]XÚ‰YÈˆ[›Øœ›İÜÙH\]ZY][[İ[Ú[‰[İ[‚ˆ\H‰
-ÈY‰[İ[‹Ê‹˜\XY[ŒJH‚ˆZÙ\ˆ\‰ÓQKĞ\XØ][ÛœÈ‚ˆ]È‰\ˆ‰ÓQKĞ\XØ][ÛœËİÚ[‹Y]‹˜\‚ˆ]][]XÚ‰[İ[ˆ\]ZY]YBˆ]ˆYˆÛÛK˜\Kœ]X\˜[[™H‰ÓQKĞ\XØ][ÛœËİÚ[‹Y]‹˜\ˆYBˆš[H‰
-š[™‰ÓQKĞ\XØ][ÛœËİÚ[‹Y]‹˜\ĞÛÛ[ËÓXXÓÔÈˆ]\Hˆ\\›H
-ÌLLHXY[ŒJH‚ˆXÚÈ˜\š[˜\Nˆ	š[ˆ‚ˆXÚÈ‰š[ˆˆˆXXËXš[‹ˆØ\ÙH‰
-[˜[YH[JHˆ[‚ˆ\›M
-HÛOH‰
-È‰Ñ‹ÜÙËÊ›XXÛÜËXX\˜ÚXY[ŒJHˆÎÂˆ
-ŠHÛOH‰
-È‰Ñ‹ÜÙËÊ›XXÛÜË^—ÍXY[ŒJHˆÎÂˆ\ØXÂˆÚ[Ù
-Ş‰ÛH‚ˆXÚÈ˜ÛNˆ	ÛH‚ˆ‰ÛHˆK]™\œÚ[Û‚‚ˆH˜[YNˆ[ˆİZHÛ[ÚÙH
-XXÛÜÊBˆYˆ[›™\‹›ÜÈOH	ÛXXÓÔÉÂˆÚ[ˆ˜\Úˆ[ˆˆÙ]Y][È\Y˜Z[ˆ^ÜÒS—ÑU—Ğ’SH‰
-Ø]XXËXš[‹
-H‚ˆØ\ÙH‰
-[˜[YH[JHˆ[‚ˆ\›M
-H^ÜÒS—ÑU—ĞÓOH‰
-È‰Ñ‹ÜÙËÊ›XXÛÜËXX\˜ÚXY[ŒJHˆÎÂˆ
-ŠH^ÜÒS—ÑU—ĞÓOH‰
-È‰Ñ‹ÜÙËÊ›XXÛÜË^—ÍXY[ŒJHˆÎÂˆ\ØXÂˆÈXXÓÔÈ8àkÈÙX‘š]™\ˆ:gg¹kï¹oç8à º-mùbå{ï"{ï"xàj:` y/è{ï"ûï"xàh8àdxà¤¹oázh"8àjøàeøà QÓH8à¤º) xàfxà¢ù«­xàkÈÚÚ\8à ‚ˆXÚÈœ™\]Z\™Yˆİ\
-ÜÙ[™‚ˆ›ÙHL™KÙİZK\Û[ÚÙL‹›ZœÂ‚ˆH\Ù\ÎˆXİ[ÛœËİ\ØYX\Y˜XİˆYˆ[Ø^\Ê
-BˆÚ]‚ˆ˜[YNˆİZK\Û[ÚÙL‹IŞÈX]š^›ÜÈ_Bˆ]ˆˆİZK\ÚİÌ‚ˆİZK\Û[ÚÙL‹\™\İ[šœÛÛ‚ˆY‹[›ËYš[\ËY›İ[™ˆØ\›‚
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: run gui smoke (linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WIN_DEV_BIN="$(command -v baton-desktop || command -v win-dev-desktop || command -v baton)"
+          export WIN_DEV_CLI="$(ls "$PWD"/pkg/*linux-x86_64 | head -n1)"
+          if [[ "$RELEASE_TAG" == v0.4.0 || "$RELEASE_TAG" == v0.4.1 ]]; then export GUI_SMOKE_MODE=connect; fi
+          echo "app: $WIN_DEV_BIN"
+          echo "cli: $WIN_DEV_CLI"
+          xvfb-run -a -s "-screen 0 1280x800x24" node e2e/gui-smoke2.mjs
+
+      - name: run gui smoke (macos)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WIN_DEV_BIN="$(cat mac-bin.txt)"
+          case "$(uname -m)" in
+            arm64) export WIN_DEV_CLI="$(ls "$PWD"/pkg/*macos-aarch64 | head -n1)" ;;
+            *)     export WIN_DEV_CLI="$(ls "$PWD"/pkg/*macos-x86_64 | head -n1)" ;;
+          esac
+          echo "app: $WIN_DEV_BIN"
+          echo "cli: $WIN_DEV_CLI"
+          echo "required: start+send"
+          node e2e/gui-smoke2.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-smoke2-${{ matrix.os }}
+          path: |
+            gui-shots2
+            gui-smoke2-result.json
+          if-no-files-found: warn
