@@ -217,8 +217,10 @@ async function prepareLinuxBinary() {
   })
   if (result.code !== 0) throw new Error(`AppImage を展開できない: ${result.stderr.trim()}`)
   const root = join(dir, 'squashfs-root')
+  // AppRun は同梱ライブラリの LD_LIBRARY_PATH を整えてから本体を exec する。
+  // 素のバイナリを直接動かすと、同梱の WebKit とランナーのそれが混ざるので AppRun を優先する。
   const candidate =
-    ['usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton', 'AppRun']
+    ['AppRun', 'usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton']
       .map((suffix) => join(root, suffix))
       .find((path) => existsSync(path)) ?? findExecutable(root)
   if (!candidate) {
