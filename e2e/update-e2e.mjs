@@ -575,6 +575,8 @@ async function main() {
   // 3. 手動の流れ（自動で上がった版 → もう 1 段上）
   await step(`3. 手動: 確認 → download → progress → v${versionManual}`, async () => {
     useManifest(versionManual, 'good')
+    // 手動の流れを見るので、起動時の自動確認は切る（切らないと起動直後に自動で落とし始める）。
+    writeConfig({ updateCheck: false })
     await stopApp()
     await startApp()
     await openSettings()
