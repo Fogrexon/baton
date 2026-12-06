@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           mkdir -p .phase0/work/icons .phase0/out
           cp app/desktop/icons/* .phase0/work/icons/
-          cp app/desktop-egui/target/release/baton-desktop.exe .phase0/work/baton-desktop.exe
+          cp app/desktop-egui/target/release/baton-desktop.exe .phase0/out/baton-desktop.exe
           cd .phase0/work
           cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
             --out "$GITHUB_WORKSPACE/.phase0/out" \
@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           mkdir -p .phase0/work/icons .phase0/out
           cp app/desktop/icons/* .phase0/work/icons/
-          cp app/desktop-egui/target/release/baton-desktop .phase0/work/baton-desktop
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           cd .phase0/work
           cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
             --out "$GITHUB_WORKSPACE/.phase0/out" \
@@ -153,7 +153,7 @@ jobs:
           mkdir -p .phase0/feed .phase0/out2
           sed -i '' 's/^version = "0.7.0-beta"$/version = "0.7.0-beta.2"/' app/desktop-egui/Cargo.toml
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
-          cp app/desktop-egui/target/release/baton-desktop .phase0/work/baton-desktop
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out2/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.phase0/out2" --target aarch64-apple-darwin --types app --version 0.7.0-beta.2 )
           app="$(find "$GITHUB_WORKSPACE/.phase0/out2" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
@@ -214,7 +214,7 @@ jobs:
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .phase0/work/icons .phase0/out
           cp app/desktop/icons/* .phase0/work/icons/
-          cp app/desktop-egui/target/release/baton-desktop .phase0/work/baton-desktop
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu \
               --types appimage,deb --version 0.7.0-beta )
