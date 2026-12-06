@@ -558,6 +558,34 @@ try {
     return { detail: `@秘 → ${value} / default_bot=${saved}` }
   })
 
+  // ── 3c. 窓と描画領域の実測（v0.6.2 の見た目の崩れ）──────────────
+  await step('3c. 窓と描画領域のサイズを実測する', async () => {
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const metrics = await driver.js(`return (() => {
+      const panel = document.querySelector('.baton-panel')
+      const rect = panel ? panel.getBoundingClientRect() : null
+      return {
+        dpr: window.devicePixelRatio,
+        inner: [window.innerWidth, window.innerHeight],
+        outer: [window.outerWidth, window.outerHeight],
+        client: [document.documentElement.clientWidth, document.documentElement.clientHeight],
+        panel: rect ? [Math.round(rect.width * 100) / 100, Math.round(rect.height * 100) / 100] : null,
+        panelRadius: panel ? getComputedStyle(panel).borderTopLeftRadius : null,
+        bodyScrollHeight: document.body ? document.body.scrollHeight : null,
+        rows: document.querySelectorAll('[data-testid="cmd-row"]').length,
+      }
+    })()`)
+    show('ui-metrics', JSON.stringify(metrics))
+    await screenshot('window-metrics')
+    const [cw, ch] = metrics.client
+    const [pw, ph] = metrics.panel ?? [0, 0]
+    const gap = Math.round((ch - ph) * 100) / 100
+    const widthGap = Math.round((cw - pw) * 100) / 100
+    show('ui-metrics-gap', `height ${gap} / width ${widthGap} (client ${cw}x${ch}, panel ${pw}x${ph})`)
+    return { detail: `dpr=${metrics.dpr} client=${cw}x${ch} panel=${pw}x${ph} gap=${gap}/${widthGap}` }
+  })
+
   // ── 4. 回答カード ───────────────────────────────────────────
   await step('4. 回答待ちカードを開いて回答', async () => {
     const guard = guardWebDriver()
