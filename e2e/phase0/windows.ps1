@@ -17,7 +17,8 @@ param(
   [Parameter(Mandatory = $true)][string]$NewSetup,
   [Parameter(Mandatory = $true)][string]$FeedDir,
   [Parameter(Mandatory = $true)][string]$Work,
-  [int]$Port = 8788
+  [int]$Port = 8788,
+  [string]$MesaDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -169,6 +170,13 @@ try {
 
   Install-App $NewSetup
   $exeAfter = AppExe
+  # ソフトウェア GL（llvmpipe）をアプリの隣に置く。ランナーに OpenGL 2.0+ が無いため。
+  if ($MesaDir -ne "" -and (Test-Path $MesaDir)) {
+    Copy-Item "$MesaDir\*.dll" (Split-Path $exeAfter) -Force
+    Show "copied Mesa dlls: $((Get-ChildItem $MesaDir -Filter *.dll | Measure-Object).Count)"
+  }
+  $env:GALLIUM_DRIVER = "llvmpipe"
+  $env:LIBGL_ALWAYS_SOFTWARE = "1"
   $exeAfterHash = Sha $exeAfter
   $regAfter = UninstallRows
   foreach ($row in $regAfter) {
@@ -284,6 +292,9 @@ try {
   Kill-App
 
   $stateAfter = $null
+  if ($MesaDir -ne "" -and (Test-Path $MesaDir)) {
+    Copy-Item "$MesaDir\*.dll" (Split-Path (AppExe)) -Force
+  }
   Start-Process -FilePath (AppExe) -ArgumentList "--show" | Out-Null
   $stateAfter = Wait-State 90
   if ($null -eq $stateAfter) {
