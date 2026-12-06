@@ -15,6 +15,7 @@ pub struct Entry {
 pub static TABLE: &[Entry] = &[
     Entry { key: "app.preparing", ja: "準備中…", en: "Starting…", zh: "正在准备…" },
     Entry { key: "app.placeholder", ja: "{{target}} に指示、または @ で Bot を選ぶ", en: "Ask {{target}}, or type @ to pick a Bot", zh: "向 {{target}} 发送指令，或输入 @ 选择 Bot" },
+    Entry { key: "app.input.aria", ja: "入力", en: "Input", zh: "输入" },
     Entry { key: "app.target.tooltip", ja: "送信先（@ で変更）", en: "Target (change with @)", zh: "发送对象（用 @ 更改）" },
     Entry { key: "app.settings.aria", ja: "設定", en: "Settings", zh: "设置" },
     Entry { key: "app.update.ready", ja: "Baton v{{version}} の準備ができました", en: "Baton v{{version}} is ready", zh: "Baton v{{version}} 已准备好" },

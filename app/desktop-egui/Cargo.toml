@@ -56,6 +56,10 @@ windows-sys = { version = "0.59", features = [
   "Win32_Graphics_Dwm",
 ] }
 
+[dev-dependencies]
+# 画面の自動試験（AccessKit 経由で要素を引いて操作する）。
+egui_kittest = "0.38"
+
 [profile.release]
 opt-level = "z"
 lto = true

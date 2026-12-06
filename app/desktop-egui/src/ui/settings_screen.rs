@@ -78,7 +78,7 @@ impl UiModel {
                 .show(ui, |ui| {
                     ui.add_space(6.0);
                     field_label(ui, i18n::t("settings.hotkey"), palette);
-                    egui::ComboBox::from_id_salt(ids::SETTINGS_HOTKEY)
+                    let hotkey = egui::ComboBox::from_id_salt(ids::SETTINGS_HOTKEY)
                         .selected_text(&draft.hotkey)
                         .show_ui(ui, |ui| {
                             for hotkey in HOTKEYS {
@@ -90,23 +90,35 @@ impl UiModel {
                                 }
                             }
                         });
+                    // コンボは選択中の文字しか描かないので、AccessKit には
+                    // 「欄の名前: 選択中」を載せる（読み上げと試験の両方のため）。
+                    hotkey.response.widget_info(|| {
+                        combo_info(i18n::t("settings.hotkey"), &draft.hotkey)
+                    });
 
                     ui.add_space(10.0);
                     field_label(ui, i18n::t("settings.watch"), palette);
-                    bot_select(ui, ids::SETTINGS_WATCH, &self.bots, &mut draft.watch_bot);
+                    bot_select(
+                        ui,
+                        ids::SETTINGS_WATCH,
+                        i18n::t("settings.watch"),
+                        &self.bots,
+                        &mut draft.watch_bot,
+                    );
 
                     ui.add_space(10.0);
                     field_label(ui, i18n::t("settings.default_bot"), palette);
                     bot_select(
                         ui,
                         ids::SETTINGS_DEFAULT_BOT,
+                        i18n::t("settings.default_bot"),
                         &self.bots,
                         &mut draft.default_bot,
                     );
 
                     ui.add_space(10.0);
                     field_label(ui, i18n::t("settings.theme"), palette);
-                    egui::ComboBox::from_id_salt(ids::SETTINGS_THEME)
+                    let theme = egui::ComboBox::from_id_salt(ids::SETTINGS_THEME)
                         .selected_text(theme_label(&draft.theme))
                         .show_ui(ui, |ui| {
                             for theme in THEMES {
@@ -118,10 +130,13 @@ impl UiModel {
                                 }
                             }
                         });
+                    theme.response.widget_info(|| {
+                        combo_info(i18n::t("settings.theme"), &theme_label(&draft.theme))
+                    });
 
                     ui.add_space(10.0);
                     field_label(ui, i18n::t("settings.language"), palette);
-                    egui::ComboBox::from_id_salt(ids::SETTINGS_LANGUAGE)
+                    let language = egui::ComboBox::from_id_salt(ids::SETTINGS_LANGUAGE)
                         .selected_text(language_label(&draft.language))
                         .show_ui(ui, |ui| {
                             for code in LANGUAGES {
@@ -139,6 +154,9 @@ impl UiModel {
                                 }
                             }
                         });
+                    language.response.widget_info(|| {
+                        combo_info(i18n::t("settings.language"), &language_label(&draft.language))
+                    });
                     ui.label(
                         RichText::new(i18n::t("settings.language.desc"))
                             .size(11.5)
@@ -224,6 +242,15 @@ impl UiModel {
     }
 }
 
+/// コンボの AccessKit の名前（「欄の名前: 選択中」）。
+fn combo_info(title: &str, selected: &str) -> egui::WidgetInfo {
+    egui::WidgetInfo::labeled(
+        egui::accesskit::Role::ComboBox,
+        true,
+        format!("{title}: {selected}"),
+    )
+}
+
 fn field_label(ui: &mut Ui, text: &str, palette: Palette) {
     ui.label(RichText::new(text).size(12.5).color(palette.muted));
 }
@@ -247,13 +274,19 @@ fn theme_label(code: &str) -> String {
 }
 
 /// Bot の選択（「未設定」あり）。
-fn bot_select(ui: &mut Ui, id: &str, bots: &[String], value: &mut Option<String>) -> bool {
+fn bot_select(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    bots: &[String],
+    value: &mut Option<String>,
+) -> bool {
     let label = value
         .clone()
         .unwrap_or_else(|| i18n::t("settings.none").to_string());
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(label)
+    let combo = egui::ComboBox::from_id_salt(id)
+        .selected_text(&label)
         .show_ui(ui, |ui| {
             if ui
                 .selectable_label(value.is_none(), i18n::t("settings.none"))
@@ -274,6 +307,9 @@ fn bot_select(ui: &mut Ui, id: &str, bots: &[String], value: &mut Option<String>
                 }
             }
         });
+    combo
+        .response
+        .widget_info(|| combo_info(title, &label));
     changed
 }
 
@@ -323,11 +359,15 @@ fn toggle_row(
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                let mut title_id = None;
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(title)
-                            .size(13.0)
-                            .color(palette.text),
+                    title_id = Some(
+                        ui.label(
+                            RichText::new(title)
+                                .size(13.0)
+                                .color(palette.text),
+                        )
+                        .id,
                     );
                     if let Some(description) = description {
                         ui.label(
@@ -339,7 +379,10 @@ fn toggle_row(
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.push_id(id, |ui| {
-                        ui.checkbox(value, "");
+                        let checkbox = ui.checkbox(value, "");
+                        if let Some(title_id) = title_id {
+                            checkbox.labelled_by(title_id);
+                        }
                     });
                 });
             });

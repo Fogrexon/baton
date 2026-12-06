@@ -998,6 +998,10 @@ impl UiModel {
                 .frame(egui::Frame::NONE)
                 .margin(Vec2::new(2.0, 4.0)),
         );
+        // 入力欄の名前（読み上げと `egui_kittest` の両方で使う）。
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::accesskit::Role::TextInput, true, i18n::t("app.input.aria"))
+        });
         if response.changed() {
             self.selected = Some(0);
             self.mention_cycle = None;
@@ -1114,6 +1118,20 @@ impl UiModel {
         // 行ごとに固定の Id を振る（data-testid 相当。あとで egui_kittest から引く）。
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
         let response = ui.interact(rect, egui::Id::new(row.widget_key()), Sense::click());
+        // data-testid 相当の識別子を AccessKit にも載せる（`egui_kittest` が名前で引ける。
+        // 読み上げにも「行の題名 + 識別子」で届く）。
+        let label = if row.subtitle.is_empty() {
+            format!("{} [{}]", row.title, row.widget_key())
+        } else {
+            format!("{} · {} [{}]", row.title, row.subtitle, row.widget_key())
+        };
+        response.widget_info(|| {
+            if selected {
+                egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, true, label.clone())
+            } else {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label.clone())
+            }
+        });
         if selected {
             theme::fill_rounded(ui, rect, theme::RADIUS_ROW, palette.row_selected);
         } else if response.hovered() {
@@ -1396,7 +1414,7 @@ impl UiModel {
 
         if card.allow_custom {
             ui.add_space(10.0);
-            ui.label(
+            let label = ui.label(
                 RichText::new(i18n::t("detail.custom.label"))
                     .size(12.5)
                     .color(palette.muted),
@@ -1407,7 +1425,8 @@ impl UiModel {
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
                     .font(FontId::proportional(14.0)),
-            );
+            )
+            .labelled_by(label.id);
         }
     }
 
@@ -1450,7 +1469,7 @@ impl UiModel {
         if let Some(form) = &card.form {
             ui.add_space(8.0);
             for field in &form.fields {
-                ui.label(
+                let label = ui.label(
                     RichText::new(&field.label)
                         .size(12.5)
                         .color(palette.muted),
@@ -1464,7 +1483,7 @@ impl UiModel {
                         .get(&field.id)
                         .cloned()
                         .unwrap_or_default();
-                    if ui
+                    let response = ui
                         .add(
                             TextEdit::multiline(&mut value)
                                 .hint_text(field.placeholder.clone().unwrap_or_default())
@@ -1472,8 +1491,8 @@ impl UiModel {
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(14.0)),
                         )
-                        .changed()
-                    {
+                        .labelled_by(label.id);
+                    if response.changed() {
                         self.view.fields.insert(field.id.clone(), value);
                     }
                 } else {
@@ -1483,15 +1502,15 @@ impl UiModel {
                         .get(&field.id)
                         .cloned()
                         .unwrap_or_default();
-                    if ui
+                    let response = ui
                         .add(
                             TextEdit::singleline(&mut value)
                                 .hint_text(field.placeholder.clone().unwrap_or_default())
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(14.0)),
                         )
-                        .changed()
-                    {
+                        .labelled_by(label.id);
+                    if response.changed() {
                         self.view.fields.insert(field.id.clone(), value);
                     }
                 }
@@ -1521,9 +1540,11 @@ impl UiModel {
 
     fn ui_input_spec(&mut self, ui: &mut Ui, spec: &InputSpec) {
         let palette = self.palette;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(model::input_label(spec)).size(12.5).color(palette.muted));
-        });
+        let label = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new(model::input_label(spec)).size(12.5).color(palette.muted))
+            })
+            .inner;
         let id = spec.id().to_string();
         match spec {
             InputSpec::Slider {
@@ -1546,7 +1567,7 @@ impl UiModel {
                 if let Some(unit) = unit {
                     slider = slider.suffix(format!(" {unit}"));
                 }
-                if ui.add(slider).changed() {
+                if ui.add(slider).labelled_by(label.id).changed() {
                     self.view.set_input(&id, json!(value));
                 }
             }
@@ -1573,7 +1594,7 @@ impl UiModel {
                 if let Some(unit) = unit {
                     drag = drag.suffix(format!(" {unit}"));
                 }
-                if ui.add(drag).changed() {
+                if ui.add(drag).labelled_by(label.id).changed() {
                     self.view.set_input(&id, json!(value));
                 }
             }
@@ -1590,8 +1611,8 @@ impl UiModel {
                     .find(|option| option.value == current)
                     .map(|option| option.label.clone())
                     .unwrap_or_else(|| current.clone());
-                egui::ComboBox::from_id_salt(format!("choice-{id}"))
-                    .selected_text(label)
+                let combo = egui::ComboBox::from_id_salt(format!("choice-{id}"))
+                    .selected_text(label.clone())
                     .show_ui(ui, |ui| {
                         for option in options {
                             if ui
@@ -1603,6 +1624,13 @@ impl UiModel {
                             }
                         }
                     });
+                combo.response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::accesskit::Role::ComboBox,
+                        true,
+                        format!("{}: {}", model::input_label(spec), label),
+                    )
+                });
             }
             InputSpec::Toggle { value, .. } => {
                 let mut on = self
@@ -1611,7 +1639,7 @@ impl UiModel {
                     .get(&id)
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(*value);
-                if ui.checkbox(&mut on, "").changed() {
+                if ui.checkbox(&mut on, "").labelled_by(label.id).changed() {
                     self.view.set_input(&id, json!(on));
                 }
             }

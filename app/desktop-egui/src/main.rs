@@ -926,3 +926,7 @@ impl eframe::App for BatonApp {
         }
     }
 }
+
+/// 画面の自動試験（`egui_kittest` で AccessKit 経由に操作する）。
+#[cfg(test)]
+mod tests;
