@@ -59,8 +59,8 @@ cat > "$CONFIG" <<JSON
   },
   "host": {
     "server": "wss://127.0.0.1:1/phase0/v1/link",
-    "device_id": "d-phase0-mac-host",
-    "identity_key": "phase0-mac-host-key",
+    "deviceId": "d-phase0-mac-host",
+    "identityKey": "phase0-mac-host-key",
     "name": "mock-host"
   },
   "paired_at": 1765000000000,
