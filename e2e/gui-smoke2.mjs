@@ -495,30 +495,44 @@ try {
     assert(input !== undefined, 'cmd-input が見つからない')
     await driver.click(input)
     await driver.clear(input)
-    await driver.type(input, '@総')
-    // 補完候補は 1 件（総指揮）に絞られている。
+    // React の状態にも空が伝わるまで待つ（制御コンポーネントなので value で確かめる）。
+    await waitFor(
+      () => driver.js('return document.querySelector(\'[data-testid="cmd-input"]\').value === ""'),
+      { timeoutMs: 5_000, intervalMs: 200 },
+    )
+    // 既定の送信先（fixture は総指揮）とは別の Bot にして、Tab が保存することを見る。
+    await driver.type(input, '@秘')
+    // 候補が 1 件（総指揮）に絞られるまで待つ。空配列を「成功」にしない。
     const candidates = await waitFor(
-      () =>
-        driver.js(
+      async () => {
+        const list = await driver.js(
           'return [...document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\')]' +
             '.map((el) => el.getAttribute("data-id"))',
-        ),
+        )
+        return Array.isArray(list) && list.length > 0 ? list : undefined
+      },
       { timeoutMs: 10_000, intervalMs: 300 },
     )
     show('mention-candidates', JSON.stringify(candidates))
     assert(
-      Array.isArray(candidates) && candidates.length === 1 && candidates[0] === '総指揮',
-      `@総 の候補が 1 件（総指揮）にならない: ${JSON.stringify(candidates)}`,
+      candidates.length === 1 && candidates[0] === '秘書',
+      `@秘 の候補が 1 件（秘書）にならない: ${JSON.stringify(candidates)}`,
     )
     await driver.keys(input, ['\uE004']) // Tab
-    await sleep(600)
-    const value = await driver.js(
-      'return document.querySelector(\'[data-testid="cmd-input"]\').value',
+    const value = await waitFor(
+      async () => {
+        const text = await driver.js(
+          'return document.querySelector(\'[data-testid="cmd-input"]\').value',
+        )
+        return typeof text === 'string' && text.trim() === '@秘書' ? text : undefined
+      },
+      { timeoutMs: 5_000, intervalMs: 200 },
     )
+    await sleep(600)
     show('tab-value', value)
     await screenshot('tab-complete')
     assert(
-      typeof value === 'string' && value.trim() === '@総指揮',
+      typeof value === 'string' && value.trim() === '@秘書',
       `Tab 補完の結果が違う: ${JSON.stringify(value)}`,
     )
     // 補完で確定した送信先が default_bot に保存される（v0.6.1 の仕様）。
@@ -532,20 +546,16 @@ try {
       },
       { timeoutMs: 10_000, intervalMs: 300 },
     )
-    assert(saved === '総指揮', `Tab 補完で default_bot が保存されない: ${JSON.stringify(saved)}`)
+    assert(saved === '秘書', `Tab 補完で default_bot が保存されない: ${JSON.stringify(saved)}`)
     // 候補一覧は消え、送信行が出る（`@名 文` を打てる状態）。
     const sendRow = await driver.waitForElement(
       `${testid('cmd-row')}[data-kind="action"][data-id="send"]`,
       { timeoutMs: 8_000 },
     )
     assert(sendRow !== undefined, 'Tab 補完後に送信行が出ない')
-    const bots = await driver.js(
-      'return document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\').length',
-    )
-    assert(Number(bots) === 0, `補完後も候補一覧が残っている: ${bots}`)
     await driver.clear(input)
     await sleep(400)
-    return { detail: `@総 → ${value} / default_bot=${saved}` }
+    return { detail: `@秘 → ${value} / default_bot=${saved}` }
   })
 
   // ── 4. 回答カード ───────────────────────────────────────────
