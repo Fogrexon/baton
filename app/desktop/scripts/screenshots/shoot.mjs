@@ -331,7 +331,7 @@ async function runTheme(theme) {
     join(cfg, 'config.json'),
     JSON.stringify({
       version: 1, identity: null, host: null, paired_at: null, hotkey: 'Alt+Space',
-      watch_bot: '総指揮', autostart: false, accent: 'blue', theme,
+      watch_bot: '総指揮', default_bot: '総指揮', autostart: false, accent: 'blue', theme,
     }),
   )
   // ホストがリレーに繋がる前に pair すると HOST_OFFLINE になるので、少し粘る。
@@ -369,7 +369,7 @@ async function runTheme(theme) {
     join(cfg, 'config.json'),
     JSON.stringify({
       version: 1, identity: null, host: null, paired_at: null, hotkey: 'Alt+Space',
-      watch_bot: '総指揮', autostart: false, accent: 'blue', theme,
+      watch_bot: '総指揮', default_bot: '総指揮', autostart: false, accent: 'blue', theme,
     }),
   )
   // ペアリングは host のコードが使い切りなので、QR の前に新しいコードを出す。

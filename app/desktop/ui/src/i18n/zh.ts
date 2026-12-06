@@ -101,4 +101,10 @@ export const zh: Messages = {
   "events.question": "(提问)",
   "events.card": "(卡片)",
   "events.send": "发送",
+  "app.target.none": "选择 Bot",
+  "app.placeholder.none": "输入 @ 选择 Bot，或输入 status / pair / update",
+  "app.send.no_target": "请先用 @ 或从列表中选择发送对象",
+  "app.send.title.none": "请先选择发送对象",
+  "settings.default_bot": "默认发送对象",
+  "settings.none": "未设置",
 };

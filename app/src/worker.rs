@@ -9,7 +9,7 @@
 use crate::bot::{self, BotClient, BotSummary};
 use crate::cards::Cards;
 use crate::config;
-use crate::launcher::{Action, DEFAULT_BOT};
+use crate::launcher::Action;
 use crate::uri;
 use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -272,6 +272,13 @@ async fn status(session: &Session, tx: &Sender<Event>) {
     }
 }
 
+/// 送信先の決定だけを行う（送信そのものはしない）。
+pub fn resolve_target(target: Option<String>, default_bot: Option<String>) -> Option<String> {
+    target
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| default_bot.filter(|name| !name.trim().is_empty()))
+}
+
 async fn send(target: Option<String>, text: String, session: &Session, tx: &Sender<Event>) {
     if text.trim().is_empty() {
         let _ = tx.send(Event::Error("指示文がありません".into()));
@@ -289,7 +296,13 @@ async fn send(target: Option<String>, text: String, session: &Session, tx: &Send
         }
     };
     let bots = BotClient::bots(&state);
-    let wanted = target.unwrap_or_else(|| DEFAULT_BOT.to_string());
+    // 既定の送信先: 指定があればそれ、無ければ設定の `default_bot`。
+    // どちらも無いときは送らない（どこかへ勝手に送らない）。
+    let Some(wanted) = resolve_target(target, config::load().ok().and_then(|config| config.default_bot))
+    else {
+        let _ = tx.send(Event::Error(crate::lang::t("app.send.no_target").to_string()));
+        return;
+    };
     let Some(bot) = BotClient::find_bot(&bots, &wanted) else {
         let names: Vec<&str> = bots.iter().map(|bot| bot.name.as_str()).collect();
         let _ = tx.send(Event::Error(format!(
@@ -513,5 +526,33 @@ async fn refresh_cards(session: &Session, tx: &Sender<Event>) {
         if let Ok(state) = client.state().await {
             let _ = tx.send(Event::Cards(crate::cards::parse(&state)));
         }
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::resolve_target;
+
+    #[test]
+    fn explicit_target_wins() {
+        assert_eq!(
+            resolve_target(Some("秘書".into()), Some("総務".into())),
+            Some("秘書".into())
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_saved_default() {
+        assert_eq!(
+            resolve_target(None, Some("秘書".into())),
+            Some("秘書".into())
+        );
+        assert_eq!(resolve_target(Some("  ".into()), Some("秘書".into())), Some("秘書".into()));
+    }
+
+    #[test]
+    fn no_target_and_no_default_means_no_send() {
+        assert_eq!(resolve_target(None, None), None);
+        assert_eq!(resolve_target(Some("".into()), Some("".into())), None);
     }
 }

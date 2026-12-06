@@ -131,7 +131,7 @@ handshake 完了後の平文は `rpc.*` メッセージ（制御フレームと�
 ```
 win-dev pair <dsbot://...>     ペアリング（成功時に state を 1 回読んで疎通確認）
 win-dev status                 接続して Bot 一覧と状態を表示
-win-dev send [--to 総指揮] [--no-wait] [--timeout 300] <text>...
+win-dev send --to <Bot名> [--no-wait] [--timeout 300] <text>...
 ```
 
 終了コード: 0 成功 / 1 エラー（接続・RPC 含む） / 3 返信待ちのタイムアウト。
@@ -171,7 +171,7 @@ win-dev でも `state` からそのまま読める（browser 種別でも同様�
 
 リレーは**同じ端末 ID の 2 本目の接続で 1 本目を切る**（`replaced`）。そのため
 win-dev は接続を 1 本だけ持ち、監視と操作（send / status / 回答）が同じトンネルを使う。
-監視は 10 秒ごとに `state` と `chat`（既定は 総指揮）を読み、差分だけを通知する。
+監視は 10 秒ごとに `state` と `chat`（`watch_bot` で指定した Bot。未設定なら監視しない）を読み、差分だけを通知する。
 
 ## 10. 未実装（今後）
 

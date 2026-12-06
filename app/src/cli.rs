@@ -50,9 +50,9 @@ enum Command {
     },
     /// 指示文を送り、返信を待って表示する
     Send {
-        /// 送信先の Bot 名（既定: 総指揮）
-        #[arg(long, default_value = "総指揮")]
-        to: String,
+        /// 送信先の Bot 名（必須）
+        #[arg(long)]
+        to: Option<String>,
         /// 送信だけして返信を待たない
         #[arg(long)]
         no_wait: bool,
@@ -146,6 +146,9 @@ pub async fn run() -> Result<bool> {
             timeout,
             text,
         }) => {
+            let Some(to) = to else {
+                bail!("{}", lang::t("cli.send.to_required"));
+            };
             send(&to, &text.join(" "), no_wait, Duration::from_secs(timeout)).await?;
             Ok(true)
         }

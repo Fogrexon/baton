@@ -99,6 +99,7 @@ function writeConfig({ updateCheck = true } = {}) {
     theme: 'dark',
     // 失敗理由は日本語で出るので、runner の言語に左右されないよう明示する。
     language: 'ja',
+    default_bot: '総指揮',
     update_check: updateCheck,
     update_apply: true,
   }

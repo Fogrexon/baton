@@ -52,6 +52,7 @@ import { describeError } from "@/lib/messages"
 import { PairingPanel } from "@/components/PairingPanel"
 import { UpdatePanel } from "@/components/UpdatePanel"
 import { checkForUpdates, startUpdateStore, useUpdateState } from "@/lib/update"
+import { decideSend } from "@/lib/send"
 import { applyLanguage, resolveLanguage } from "@/i18n"
 import { type PairingState, IDLE, beginPairing, failPairing, finishPairing } from "@/lib/pairing"
 import type {
@@ -66,7 +67,6 @@ import type {
   WorkerEvent,
 } from "@/lib/types"
 
-const DEFAULT_TARGET = "総指揮"
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
 
 type Detail =
@@ -194,6 +194,8 @@ export default function App() {
   React.useEffect(() => {
     if (settings) {
       document.documentElement.dataset.accent = settings.accent || "blue"
+      // 起動時は設定の既定の送信先を使う（未設定なら選ぶまで送らない）。
+      setTarget((before) => before ?? (settings.defaultBot || null))
     }
   }, [settings])
 
@@ -248,7 +250,7 @@ export default function App() {
 
   const mention = input.startsWith("@") ? input.slice(1) : null
   const sending = input.trim() !== "" && mention === null
-  const targetName = target ?? DEFAULT_TARGET
+  const targetName = target ?? t("app.target.none")
 
   const startPairing = React.useCallback(() => {
     pairingRef.current = true
@@ -258,6 +260,14 @@ export default function App() {
 
   const submitText = React.useCallback(
     (text: string) => {
+      // 送信先が無いのに素の文を送ろうとしたら、どこにも送らずに案内する。
+      if (!decideSend(target, text).ok) {
+        setInput("")
+        const message = t("app.send.no_target")
+        setStatus(message)
+        toast.error(message)
+        return
+      }
       const value = (target ? `@${target} ` : "") + text
       setInput("")
       setBusy(true)
@@ -277,7 +287,7 @@ export default function App() {
         setBusy(false)
       })
     },
-    [target, startPairing],
+    [target, startPairing, t],
   )
 
   const runAction = React.useCallback((action: "status" | "pair" | "settings" | "update" | "quit") => {
@@ -317,6 +327,8 @@ export default function App() {
   const selectBot = (name: string) => {
     setTarget(name)
     setInput("")
+    // 最後に選んだ Bot を既定の送信先として保存する（他の設定は触らない）。
+    invoke("set_default_bot", { bot: name }).catch(() => undefined)
     inputRef.current?.focus()
   }
 
@@ -335,6 +347,7 @@ export default function App() {
         {settingsOpen && settings ? (
           <SettingsScreen
             settings={settings}
+            bots={bots}
             initialAction={settingsAction}
             onClose={() => {
               setSettingsOpen(false)
@@ -403,7 +416,11 @@ export default function App() {
                   ref={inputRef}
                   value={input}
                   onValueChange={setInput}
-                  placeholder={t("app.placeholder", { target: targetName })}
+                  placeholder={
+                    target === null
+                      ? t("app.placeholder.none")
+                      : t("app.placeholder", { target: targetName })
+                  }
                   className="h-7 w-full bg-transparent text-[18px] outline-none placeholder:text-muted-foreground/70"
                 />
                 <Kbd>Esc</Kbd>
@@ -440,7 +457,11 @@ export default function App() {
                       kind="action" id="send"
                       onSelect={() => submitText(input)}
                       icon={<Send className="h-4 w-4 text-primary" />}
-                      title={t("app.send.title", { target: targetName })}
+                      title={
+                        target === null
+                          ? t("app.send.title.none")
+                          : t("app.send.title", { target: targetName })
+                      }
                       subtitle={input}
                       badge={<Badge>Enter</Badge>}
                     />
@@ -1156,6 +1177,43 @@ function InputRow({
   )
 }
 
+/** Bot の一覧から選ぶ。「未設定」も選べる。 */
+function BotSelect({
+  testid,
+  value,
+  bots,
+  onChange,
+}: {
+  testid: string
+  value: string
+  bots: string[]
+  onChange: (value: string) => void
+}) {
+  const { t } = useTranslation()
+  const none = "__none__"
+  const options = Array.from(new Set([...bots, value].filter((name) => name !== "")))
+  return (
+    <Select
+      value={value === "" ? none : value}
+      onValueChange={(next) => onChange(next === none ? "" : next)}
+    >
+      <SelectTrigger data-testid={testid} className="h-9 text-[14px]">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={none} className="text-[14px]">
+          {t("settings.none")}
+        </SelectItem>
+        {options.map((name) => (
+          <SelectItem key={name} value={name} className="text-[14px]">
+            {name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 /* ---------------- 設定 ---------------- */
 
 const HOTKEYS = ["Alt+Space", "Ctrl+Space", "Ctrl+Shift+Space", "Alt+K", "Super+Space"]
@@ -1164,11 +1222,13 @@ const THEME_VALUES = ["system", "dark", "light"] as const
 
 function SettingsScreen({
   settings,
+  bots,
   initialAction,
   onClose,
   onSaved,
 }: {
   settings: Settings
+  bots: string[]
   initialAction?: "update" | null
   onClose: () => void
   onSaved: (settings: Settings) => void
@@ -1234,11 +1294,20 @@ function SettingsScreen({
           </Field>
 
           <Field label={t("settings.watch")}>
-            <Input
-              data-testid="settings-watch"
+            <BotSelect
+              testid="settings-watch"
               value={draft.watchBot}
-              className="h-9 text-[14px]"
-              onChange={(event) => setDraft({ ...draft, watchBot: event.target.value })}
+              bots={bots}
+              onChange={(value) => setDraft({ ...draft, watchBot: value })}
+            />
+          </Field>
+
+          <Field label={t("settings.default_bot")}>
+            <BotSelect
+              testid="settings-default-bot"
+              value={draft.defaultBot}
+              bots={bots}
+              onChange={(value) => setDraft({ ...draft, defaultBot: value })}
             />
           </Field>
 

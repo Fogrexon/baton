@@ -104,6 +104,7 @@ export type UpdateState = {
 export type Settings = {
   hotkey: string
   watchBot: string
+  defaultBot: string
   accent: string
   theme: string
   language: string

@@ -1,6 +1,6 @@
 //! Raycast 風の入力解釈。
 //!
-//! - 素の文 → 既定の Bot（総指揮）へ送信
+//! - 素の文 → 送信先の指定なし（解釈する側が既定の送信先か案内を決める）
 //! - `@Bot名 文` → その Bot へ送信
 //! - `status` → Bot 一覧
 //! - `pair <dsbot://...>` → ペアリング
@@ -12,15 +12,13 @@
 pub enum Action {
     /// 何も入力されていない。
     Empty,
-    /// 送信。`target` が `None` なら既定の Bot。
+    /// 送信。`target` が `None` なら送信先の指定なし（既定は設定 `default_bot`）。
     Send { target: Option<String>, text: String },
     /// Bot 一覧と状態を出す。
     Status,
     /// ペアリング。`uri` が `None` ならクリップボードの QR から読む。
     Pair { uri: Option<String> },
 }
-
-pub const DEFAULT_BOT: &str = "総指揮";
 
 pub fn parse_action(input: &str) -> Action {
     let trimmed = input.trim();
@@ -160,7 +158,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_text_goes_to_default_bot() {
+    fn plain_text_has_no_target() {
+        // 既定の Bot はコードに持たない。送信先の決定は設定 `default_bot` を見る側の仕事。
         assert_eq!(
             parse_action("今日の予定を教えて"),
             Action::Send {

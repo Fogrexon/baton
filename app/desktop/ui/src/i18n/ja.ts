@@ -99,6 +99,12 @@ export const ja = {
   "events.question": "(質問)",
   "events.card": "(カード)",
   "events.send": "送信",
+  "app.target.none": "Bot を選ぶ",
+  "app.placeholder.none": "@ で Bot を選ぶか、status / pair / update を入力",
+  "app.send.no_target": "送信先を @ または一覧から選んでください",
+  "app.send.title.none": "送信先を選んでから送信",
+  "settings.default_bot": "既定の送信先",
+  "settings.none": "未設定",
 };
 
 export type Messages = typeof ja;

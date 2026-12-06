@@ -27,7 +27,7 @@ win-dev-desktop    # GUI（常駐。グローバルホットキーで窓を出�
 
 | 入力 | 動作 |
 |---|---|
-| 素の文 | 既定の Bot「総指揮」へ送信 |
+| 素の文 | 設定 `default_bot` の Bot へ送信（未設定なら送らずに案内） |
 | `@Bot名 文` | その Bot へ送信（`@` の直後に補完候補が出る） |
 | `status` | Bot 一覧と状態を表示 |
 | `pair <dsbot://...>` | ペアリング（URI を直接指定） |
@@ -52,7 +52,7 @@ Bot が `ask_user` で出した選択カードと `show_view` の確認カード
 ### 着信通知（0.3.0）
 
 常駐中は 1 本の接続を使い回して `state` と `chat` を 10 秒ごとに読み、
-**自分が送っていない Bot の発言**（既定は 総指揮。`config.json` の `watch_bot` で変更）を
+**自分が送っていない Bot の発言**（`config.json` の `watch_bot` で指定。未設定なら監視しない）を
 OS 通知する。窓が出ているときは結果リストに追記するだけ。
 
 ### 自動起動（0.3.0）
@@ -98,7 +98,7 @@ win-dev pair "dsbot://pair?v=1&server=...&host=...&key=...&code=...&name=..."
 # 2. 接続して Bot 一覧と状態
 win-dev status
 
-# 3. 指示を送って返信を待つ（既定の宛先は「総指揮」）
+# 3. 指示を送って返信を待つ（--to で宛先を指定する）
 win-dev send "collect today's status"
 win-dev send --to 秘書 --no-wait "just log this"
 ```

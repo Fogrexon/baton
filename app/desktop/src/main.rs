@@ -17,7 +17,6 @@ use baton::launcher::{self, Action};
 use baton::worker::{self, Event, Request};
 
 const DEFAULT_HOTKEY: &str = "Alt+Space";
-const DEFAULT_WATCH: &str = "総指揮";
 
 
 /// Windows の WebDriver 試験用: `--remote-debugging-port=<port>` を WebView2 に渡す。
@@ -50,6 +49,7 @@ struct AppState {
 struct Settings {
     hotkey: String,
     watch_bot: String,
+    default_bot: String,
     accent: String,
     theme: String,
     autostart: bool,
@@ -66,7 +66,9 @@ fn settings_now() -> Settings {
     let config = config::load().unwrap_or_default();
     Settings {
         hotkey: config.hotkey.clone().unwrap_or_else(|| DEFAULT_HOTKEY.to_string()),
-        watch_bot: config.watch_bot.clone().unwrap_or_else(|| DEFAULT_WATCH.to_string()),
+        // 既定なし。空文字は「未設定」を表す。
+        watch_bot: config.watch_bot.clone().unwrap_or_default(),
+        default_bot: config.default_bot.clone().unwrap_or_default(),
         accent: config.accent.clone().unwrap_or_else(|| "blue".to_string()),
         theme: config.theme.clone().unwrap_or_else(|| "system".to_string()),
         autostart: config.autostart.unwrap_or(false),
@@ -208,11 +210,32 @@ fn get_settings() -> Settings {
     settings_now()
 }
 
+/// 送信先を選んだときに既定の送信先だけを更新する（他の設定を触らない）。
+#[tauri::command]
+fn set_default_bot(bot: String) -> Result<(), String> {
+    let mut config = config::load().map_err(|error| error.to_string())?;
+    config.default_bot = if bot.trim().is_empty() {
+        None
+    } else {
+        Some(bot)
+    };
+    config::save(&config).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
     let mut config = config::load().map_err(|error| error.to_string())?;
     config.hotkey = Some(settings.hotkey.clone());
-    config.watch_bot = Some(settings.watch_bot.clone());
+    config.watch_bot = if settings.watch_bot.trim().is_empty() {
+        None
+    } else {
+        Some(settings.watch_bot.clone())
+    };
+    config.default_bot = if settings.default_bot.trim().is_empty() {
+        None
+    } else {
+        Some(settings.default_bot.clone())
+    };
     config.accent = Some(settings.accent.clone());
     config.theme = Some(settings.theme.clone());
     config.autostart = Some(settings.autostart);
@@ -413,6 +436,7 @@ pub fn main() {
             resize_window,
             get_settings,
             save_settings,
+            set_default_bot,
             pair_from_clipboard,
             pair_uri,
             quit_app,

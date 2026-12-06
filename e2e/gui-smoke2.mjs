@@ -356,6 +356,8 @@ try {
     const configPath = join(work, 'config.json')
     const config = JSON.parse(readFileSync(configPath, 'utf8'))
     config.language = 'ja'
+    // 既定の送信先はコードに無い。素の文を送る段があるので試験用に明示する。
+    config.default_bot = '総指揮'
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
   }
 

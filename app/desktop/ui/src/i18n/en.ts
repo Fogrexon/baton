@@ -101,4 +101,10 @@ export const en: Messages = {
   "events.question": "(question)",
   "events.card": "(card)",
   "events.send": "Send",
+  "app.target.none": "Pick a Bot",
+  "app.placeholder.none": "Type @ to pick a Bot, or status / pair / update",
+  "app.send.no_target": "Pick a target with @ or from the list first",
+  "app.send.title.none": "Pick a target before sending",
+  "settings.default_bot": "Default target",
+  "settings.none": "Not set",
 };

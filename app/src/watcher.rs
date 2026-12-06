@@ -6,7 +6,6 @@
 use crate::bot::{self, BotClient};
 use crate::cards::{self, Cards};
 use crate::config;
-use crate::launcher::DEFAULT_BOT;
 use crate::worker::{Event, Session};
 use serde_json::Value;
 use std::sync::mpsc::Sender;
@@ -29,10 +28,12 @@ pub async fn watch_loop(session: Arc<Session>, tx: Sender<Event>) {
             tokio::time::sleep(RECONNECT_DELAY).await;
             continue;
         };
-        let watch_bot = config::load()
-            .ok()
-            .and_then(|config| config.watch_bot)
-            .unwrap_or_else(|| DEFAULT_BOT.to_string());
+        // 監視する Bot が未設定なら何もしない（既定なし）。
+        let Some(watch_bot) = config::load().ok().and_then(|config| config.watch_bot) else {
+            let _ = tx.send(Event::WatchStatus(lang::t("watch.unset").into()));
+            tokio::time::sleep(RECONNECT_DELAY).await;
+            continue;
+        };
         let _ = tx.send(Event::WatchStatus(lang::tf("watch.waiting", &[&watch_bot])));
         let _ = watch_once(&client, &watch_bot, &tx).await;
         let _ = tx.send(Event::WatchStatus(lang::t("watch.reconnect").into()));
