@@ -14,8 +14,6 @@ async fn main() -> anyhow::Result<()> {
     if baton::cli::run().await? {
         return Ok(());
     }
-    eprintln!(
-        "baton: GUI は baton-desktop で起動します（このバイナリは CLI 専用）。`baton --help` を参照。"
-    );
+    eprintln!("{}", baton::lang::t("gui.only_hint"));
     std::process::exit(2);
 }

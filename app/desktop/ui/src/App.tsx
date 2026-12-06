@@ -3,6 +3,7 @@ import { Command } from "cmdk"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { Toaster, toast } from "sonner"
+import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
@@ -51,6 +52,7 @@ import { describeError } from "@/lib/messages"
 import { PairingPanel } from "@/components/PairingPanel"
 import { UpdatePanel } from "@/components/UpdatePanel"
 import { checkForUpdates, startUpdateStore, useUpdateState } from "@/lib/update"
+import { applyLanguage, resolveLanguage } from "@/i18n"
 import { type PairingState, IDLE, beginPairing, failPairing, finishPairing } from "@/lib/pairing"
 import type {
   CardAction,
@@ -73,13 +75,14 @@ type Detail =
   | { kind: "reply"; reply: Reply }
 
 export default function App() {
+  const { t } = useTranslation()
   const [input, setInput] = React.useState("")
   const [target, setTarget] = React.useState<string | null>(null)
   const [replies, setReplies] = React.useState<Reply[]>([])
   const [lines, setLines] = React.useState<string[]>([])
   const [bots, setBots] = React.useState<string[]>([])
   const [cards, setCards] = React.useState<Cards>({ questions: [], views: [] })
-  const [status, setStatus] = React.useState("準備中…")
+  const [status, setStatus] = React.useState("")
   const [watchStatus, setWatchStatus] = React.useState("")
   const [busy, setBusy] = React.useState(false)
   const [detail, setDetail] = React.useState<Detail | null>(null)
@@ -107,7 +110,13 @@ export default function App() {
   }, [])
 
   React.useEffect(() => {
-    invoke<Settings>("get_settings").then(setSettings).catch(() => undefined)
+    invoke<Settings>("get_settings")
+      .then((loaded) => {
+        setSettings(loaded)
+        applyLanguage(loaded.language)
+        invoke("set_language", { lang: resolveLanguage(loaded.language) }).catch(() => undefined)
+      })
+      .catch(() => undefined)
     startUpdateStore()
     invoke("refresh").catch(() => undefined)
     const unlisten = listen<WorkerEvent>("worker-event", (payload) => {
@@ -369,7 +378,7 @@ export default function App() {
                       <span className="max-w-[140px] truncate">{targetName}</span>
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>送信先（@ で変更）</TooltipContent>
+                  <TooltipContent>{t("app.target.tooltip")}</TooltipContent>
                 </Tooltip>
                 <button
                   data-testid="settings-button"
@@ -379,7 +388,7 @@ export default function App() {
                     setSettingsOpen(true)
                   }}
                   className="rounded-md p-1.5 hover:bg-accent"
-                  aria-label="設定"
+                  aria-label={t("app.settings.aria")}
                 >
                   <Settings2 className="h-4 w-4" />
                 </button>
@@ -394,7 +403,7 @@ export default function App() {
                   ref={inputRef}
                   value={input}
                   onValueChange={setInput}
-                  placeholder={`${targetName} に指示、または @ で Bot を選ぶ`}
+                  placeholder={t("app.placeholder", { target: targetName })}
                   className="h-7 w-full bg-transparent text-[18px] outline-none placeholder:text-muted-foreground/70"
                 />
                 <Kbd>Esc</Kbd>
@@ -408,30 +417,30 @@ export default function App() {
                   className="mx-2 mt-2 flex items-center gap-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[13px]"
                 >
                   <span className="min-w-0 flex-1 truncate">
-                    Baton v{update.version} の準備ができました
+                    {t("app.update.ready", { version: update.version })}
                   </span>
                   <Button
                     data-testid="update-restart"
                     className="h-8 px-3 text-[13px]"
                     onClick={() => invoke("update_restart").catch(() => undefined)}
                   >
-                    再起動して更新
+                    {t("app.update.restart")}
                   </Button>
                 </div>
               ) : null}
               <Command.List className="overflow-y-auto px-2 py-2" style={{ maxHeight: 418 }}>
                 <Command.Empty className="px-3 py-8 text-center text-[14px] text-muted-foreground">
-                  該当なし
+                  {t("app.empty")}
                 </Command.Empty>
 
                 {sending && (
-                  <Group heading="送信">
+                  <Group heading={t("app.group.send")}>
                     <Row
                       value={`send ${input}`}
                       kind="action" id="send"
                       onSelect={() => submitText(input)}
                       icon={<Send className="h-4 w-4 text-primary" />}
-                      title={`${targetName} に送信`}
+                      title={t("app.send.title", { target: targetName })}
                       subtitle={input}
                       badge={<Badge>Enter</Badge>}
                     />
@@ -449,7 +458,7 @@ export default function App() {
                         onSelect={() => selectBot(name)}
                         icon={<Avatar name={name} />}
                         title={name}
-                        subtitle="この Bot に送る"
+                        subtitle={t("app.bot.send_to")}
                         badge={target === name ? <Badge variant="success">選択中</Badge> : undefined}
                       />
                     ))}
@@ -457,7 +466,7 @@ export default function App() {
                 )}
 
                 {mention === null && cardCount > 0 && (
-                  <Group heading={`回答待ち（${cardCount}）`} tone="warn">
+                  <Group heading={t("app.group.questions", { count: cardCount })} tone="warn">
                     {cards.questions.map((question) => (
                       <Row
                         key={question.id}
@@ -466,8 +475,8 @@ export default function App() {
                         onSelect={() => setDetail({ kind: "question", card: question })}
                         icon={<Avatar name={question.bot} />}
                         title={question.question}
-                        subtitle={`${question.bot}・${question.multiSelect ? "複数選択" : "選択"}${question.allowCustom ? "・自由記述" : ""}`}
-                        badge={<Badge variant="warn">質問</Badge>}
+                        subtitle={`${question.bot}・${question.multiSelect ? t("app.card.multi") : t("app.card.single")}${question.allowCustom ? `・${t("app.card.custom")}` : ""}`}
+                        badge={<Badge variant="warn">{t("app.card.question")}</Badge>}
                       />
                     ))}
                     {cards.views.map((view) => (
@@ -478,15 +487,15 @@ export default function App() {
                         onSelect={() => setDetail({ kind: "view", card: view })}
                         icon={<Avatar name={view.bot} />}
                         title={view.title}
-                        subtitle={`${view.bot}・${view.form ? "フォーム" : "確認"}`}
-                        badge={<Badge variant="warn">カード</Badge>}
+                        subtitle={`${view.bot}・${view.form ? t("app.card.form") : t("app.card.confirm")}`}
+                        badge={<Badge variant="warn">{t("app.card.card")}</Badge>}
                       />
                     ))}
                   </Group>
                 )}
 
                 {mention === null && replies.length > 0 && (
-                  <Group heading="最近の返信">
+                  <Group heading={t("app.group.replies")}>
                     {replies.map((reply) => (
                       <Row
                         key={reply.id}
@@ -503,7 +512,7 @@ export default function App() {
                 )}
 
                 {mention === null && lines.length > 0 && (
-                  <Group heading="出力">
+                  <Group heading={t("app.group.output")}>
                     <div className="mx-2 mb-1 rounded-lg border border-border/50 bg-muted/30 px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-muted-foreground">
                       {lines.slice(-12).map((line, index) => (
                         <div key={`${index}-${line}`}>{line}</div>
@@ -513,7 +522,7 @@ export default function App() {
                 )}
 
                 {mention === null && bots.length > 0 && (
-                  <Group heading="Bot">
+                  <Group heading={t("app.group.bots")}>
                     {bots.map((name) => (
                       <Row
                         key={name}
@@ -523,7 +532,7 @@ export default function App() {
                         onSelect={() => selectBot(name)}
                         icon={<Avatar name={name} />}
                         title={name}
-                        subtitle="送信先にする"
+                        subtitle={t("app.bot.make_target")}
                         badge={target === name ? <Badge variant="success">選択中</Badge> : undefined}
                       />
                     ))}
@@ -531,38 +540,38 @@ export default function App() {
                 )}
 
                 {mention === null && (
-                  <Group heading="操作">
+                  <Group heading={t("app.group.actions")}>
                     <Row
                       value="action status"
                       kind="action" id="status"
                       onSelect={() => runAction("status")}
                       icon={<Terminal className="h-4 w-4 text-muted-foreground" />}
-                      title="status — Bot 一覧と状態"
-                      subtitle="接続して最新の状態を表示"
+                      title={t("app.action.status.title")}
+                      subtitle={t("app.action.status.sub")}
                     />
                     <Row
                       value="action pair"
                       kind="action" id="pair"
                       onSelect={() => runAction("pair")}
                       icon={<QrCode className="h-4 w-4 text-muted-foreground" />}
-                      title="pair — クリップボードの QR でペアリング"
-                      subtitle="純正 GUI の QR をスクショしてコピー"
+                      title={t("app.action.pair.title")}
+                      subtitle={t("app.action.pair.sub")}
                     />
                     <Row
                       value="action update 更新を確認 update"
                       kind="action" id="update"
                       onSelect={() => runAction("update")}
                       icon={<Download className="h-4 w-4 text-muted-foreground" />}
-                      title="更新を確認 — 新しい版があるか見る"
-                      subtitle="設定の「更新」欄を開いて確認します"
+                      title={t("app.action.update.title")}
+                      subtitle={t("app.action.update.sub")}
                     />
                     <Row
                       value="action settings"
                       kind="action" id="settings"
                       onSelect={() => runAction("settings")}
                       icon={<Cog className="h-4 w-4 text-muted-foreground" />}
-                      title="設定"
-                      subtitle="ホットキー・テーマ・アクセント色・自動起動"
+                      title={t("app.action.settings.title")}
+                      subtitle={t("app.action.settings.sub")}
                       badge={<Kbd>⌘ ,</Kbd>}
                     />
                     <Row
@@ -570,8 +579,8 @@ export default function App() {
                       kind="action" id="quit"
                       onSelect={() => runAction("quit")}
                       icon={<X className="h-4 w-4 text-muted-foreground" />}
-                      title="終了"
-                      subtitle="アプリを閉じる"
+                      title={t("app.action.quit.title")}
+                      subtitle={t("app.action.quit.sub")}
                     />
                   </Group>
                 )}
@@ -589,20 +598,20 @@ export default function App() {
                 )}
               />
               <span className="max-w-[430px] truncate">
-                {busy ? "処理中…" : watchStatus || status}
+                {busy ? t("app.busy") : watchStatus || status || t("app.preparing")}
               </span>
               <div className="ml-auto flex items-center gap-3">
                 <span className="flex items-center gap-1">
-                  <Kbd>↑↓</Kbd> 移動
+                  <Kbd>↑↓</Kbd> {t("app.hint.move")}
                 </span>
                 <span className="flex items-center gap-1">
-                  <Kbd>↵</Kbd> 開く
+                  <Kbd>↵</Kbd> {t("app.hint.open")}
                 </span>
                 <span className="flex items-center gap-1">
-                  <Kbd>@</Kbd> Bot
+                  <Kbd>@</Kbd> {t("app.hint.bot")}
                 </span>
                 <span className="flex items-center gap-1">
-                  <Kbd>Esc</Kbd> 隠す
+                  <Kbd>Esc</Kbd> {t("app.hint.hide")}
                 </span>
               </div>
             </footer>
@@ -693,6 +702,7 @@ function DetailScreen({
   onBack: () => void
   onSent: () => void
 }) {
+  const { t } = useTranslation()
   const [selected, setSelected] = React.useState<string[]>([])
   const [custom, setCustom] = React.useState("")
   const [inputs, setInputs] = React.useState<Record<string, unknown>>(() =>
@@ -708,7 +718,7 @@ function DetailScreen({
 
   const crumb =
     detail.kind === "reply"
-      ? [detail.reply.bot, "返信"]
+      ? [detail.reply.bot, t("detail.reply")]
       : [detail.card.bot, detail.kind === "question" ? detail.card.question : detail.card.title]
 
   const answerQuestion = (labels: string[], freeText: string) => {
@@ -745,7 +755,9 @@ function DetailScreen({
     const card = detail.card
     const canSubmit = (card.multiSelect && selected.length > 0) || (card.allowCustom && custom.trim() !== "")
     if (card.multiSelect || card.allowCustom) {
-      submitLabel = card.multiSelect ? `選択したものを送信（${selected.length}）` : "自由記述で送信"
+      submitLabel = card.multiSelect
+        ? t("detail.submit.multi", { count: selected.length })
+        : t("detail.submit.free")
       submitDisabled = !canSubmit
       submit = () => answerQuestion(selected, custom)
     }
@@ -771,7 +783,7 @@ function DetailScreen({
   }
 
   const cancelLabel =
-    detail.kind === "view" && detail.card.form ? detail.card.form.cancelLabel : "戻る"
+    detail.kind === "view" && detail.card.form ? detail.card.form.cancelLabel : t("detail.back")
   const cancel = () => {
     if (detail.kind === "view" && detail.card.form) {
       answerView(detail.card.form.action, { canceled: true })
@@ -799,7 +811,7 @@ function DetailScreen({
           onClick={onBack}
           className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <ArrowLeft className="h-4 w-4" /> 戻る
+          <ArrowLeft className="h-4 w-4" /> {t("detail.back")}
         </button>
         <div className="ml-1 flex min-w-0 items-center gap-1.5 text-[13px]">
           <span className="truncate text-muted-foreground">{crumb[0]}</span>
@@ -807,7 +819,7 @@ function DetailScreen({
           <span className="truncate font-medium text-foreground">{crumb[1]}</span>
         </div>
         <span className="ml-auto flex items-center gap-1 text-[11.5px] text-muted-foreground">
-          <Kbd>Esc</Kbd> 戻る
+          <Kbd>Esc</Kbd> {t("detail.back")}
         </span>
       </header>
 
@@ -901,13 +913,14 @@ function QuestionBody({
   onSingle: (label: string) => void
   onCustom: (value: string) => void
 }) {
+  const { t } = useTranslation()
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
         <h2 className="text-[17px] font-semibold leading-snug">{question.question}</h2>
         <p className="text-[12.5px] text-muted-foreground">
           {question.bot}
-          {question.multiSelect ? "・複数選択できます" : ""}
+          {question.multiSelect ? t("detail.multi.hint") : ""}
         </p>
         {question.detail && (
           <p className="text-[13.5px] leading-relaxed text-muted-foreground">{question.detail}</p>
@@ -956,12 +969,12 @@ function QuestionBody({
 
       {question.allowCustom && (
         <div className="space-y-2">
-          <label className="text-[12.5px] font-medium text-muted-foreground">自由記述</label>
+          <label className="text-[12.5px] font-medium text-muted-foreground">{t("detail.custom.label")}</label>
           <Textarea
             data-testid="form-field-custom"
             value={custom}
             onChange={(event) => onCustom(event.target.value)}
-            placeholder="回答を入力"
+            placeholder={t("detail.custom.placeholder")}
             className="text-[14px]"
           />
         </div>
@@ -1147,11 +1160,7 @@ function InputRow({
 
 const HOTKEYS = ["Alt+Space", "Ctrl+Space", "Ctrl+Shift+Space", "Alt+K", "Super+Space"]
 const ACCENTS = ["blue", "violet", "green", "orange", "rose"]
-const THEMES = [
-  { value: "system", label: "OS に合わせる" },
-  { value: "dark", label: "ダーク" },
-  { value: "light", label: "ライト" },
-]
+const THEME_VALUES = ["system", "dark", "light"] as const
 
 function SettingsScreen({
   settings,
@@ -1164,6 +1173,7 @@ function SettingsScreen({
   onClose: () => void
   onSaved: (settings: Settings) => void
 }) {
+  const { t } = useTranslation()
   const [draft, setDraft] = React.useState<Settings>(settings)
   const [saving, setSaving] = React.useState(false)
 
@@ -1181,7 +1191,7 @@ function SettingsScreen({
     invoke<Settings>("save_settings", { settings: draft })
       .then((saved) => {
         onSaved(saved)
-        toast.success("設定を保存しました")
+        toast.success(t("settings.saved"))
       })
       .catch((error) => toast.error(String(error)))
       .finally(() => setSaving(false))
@@ -1195,17 +1205,17 @@ function SettingsScreen({
           onClick={onClose}
           className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          <ArrowLeft className="h-4 w-4" /> 戻る
+          <ArrowLeft className="h-4 w-4" /> {t("detail.back")}
         </button>
-        <span className="ml-1 text-[14px] font-semibold">設定</span>
+        <span className="ml-1 text-[14px] font-semibold">{t("settings.title")}</span>
         <span className="ml-auto flex items-center gap-1 text-[11.5px] text-muted-foreground">
-          <Kbd>Esc</Kbd> 戻る
+          <Kbd>Esc</Kbd> {t("detail.back")}
         </span>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4" style={{ maxHeight: 440 }}>
         <div className="space-y-4">
-          <Field label="グローバルホットキー">
+          <Field label={t("settings.hotkey")}>
             <Select
               value={draft.hotkey}
               onValueChange={(value) => setDraft({ ...draft, hotkey: value })}
@@ -1223,7 +1233,7 @@ function SettingsScreen({
             </Select>
           </Field>
 
-          <Field label="監視する Bot（着信通知）">
+          <Field label={t("settings.watch")}>
             <Input
               data-testid="settings-watch"
               value={draft.watchBot}
@@ -1232,7 +1242,7 @@ function SettingsScreen({
             />
           </Field>
 
-          <Field label="テーマ">
+          <Field label={t("settings.theme")}>
             <Select
               value={draft.theme}
               onValueChange={(value) => setDraft({ ...draft, theme: value })}
@@ -1241,16 +1251,50 @@ function SettingsScreen({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {THEMES.map((theme) => (
-                  <SelectItem key={theme.value} value={theme.value} className="text-[14px]">
-                    {theme.label}
+                {THEME_VALUES.map((theme) => (
+                  <SelectItem key={theme} value={theme} className="text-[14px]">
+                    {t(`theme.${theme}`)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </Field>
 
-          <Field label="アクセント色">
+          <Field label={t("settings.language")}>
+            <Select
+              value={draft.language}
+              onValueChange={(value) => {
+                const next = { ...draft, language: value }
+                setDraft(next)
+                const resolved = applyLanguage(value)
+                invoke("set_language", { lang: resolved }).catch(() => undefined)
+                // 選択した言語はすぐ保存する（キャンセルで表示と設定が食い違わないように）。
+                invoke<Settings>("save_settings", { settings: next }).catch((error) =>
+                  toast.error(String(error)),
+                )
+              }}
+            >
+              <SelectTrigger data-testid="settings-language" className="h-9 text-[14px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto" className="text-[14px]">
+                  {t("settings.language.auto")}
+                </SelectItem>
+                <SelectItem value="ja" className="text-[14px]">
+                  日本語
+                </SelectItem>
+                <SelectItem value="en" className="text-[14px]">
+                  English
+                </SelectItem>
+                <SelectItem value="zh" className="text-[14px]">
+                  简体中文
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <Field label={t("settings.accent")}>
             <div data-testid="settings-accent" className="flex items-center gap-2.5">
               {ACCENTS.map((accent) => (
                 <button
@@ -1269,8 +1313,8 @@ function SettingsScreen({
 
           <div className="flex items-center justify-between rounded-xl border border-border/60 px-3.5 py-2.5">
             <div>
-              <div className="text-[14px] font-medium">ログイン時に起動</div>
-              <div className="text-[12.5px] text-muted-foreground">OS のスタートアップに登録</div>
+              <div className="text-[14px] font-medium">{t("settings.autostart")}</div>
+              <div className="text-[12.5px] text-muted-foreground">{t("settings.autostart.desc")}</div>
             </div>
             <Switch
               data-testid="settings-autostart"
@@ -1282,8 +1326,8 @@ function SettingsScreen({
           <div className="space-y-3">
             <div className="flex items-center justify-between rounded-xl border border-border/60 px-3.5 py-2.5">
               <div>
-                <div className="text-[14px] font-medium">更新を自動で確認する</div>
-                <div className="text-[12.5px] text-muted-foreground">起動時と 6 時間ごと</div>
+                <div className="text-[14px] font-medium">{t("settings.update.auto")}</div>
+                <div className="text-[12.5px] text-muted-foreground">{t("settings.update.auto.desc")}</div>
               </div>
               <Switch
                 data-testid="settings-update-auto"
@@ -1293,8 +1337,8 @@ function SettingsScreen({
             </div>
             <div className="flex items-center justify-between rounded-xl border border-border/60 px-3.5 py-2.5">
               <div>
-                <div className="text-[14px] font-medium">次の起動時に自動で適用する</div>
-                <div className="text-[12.5px] text-muted-foreground">ダウンロード後、再起動で反映</div>
+                <div className="text-[14px] font-medium">{t("settings.update.apply")}</div>
+                <div className="text-[12.5px] text-muted-foreground">{t("settings.update.apply.desc")}</div>
               </div>
               <Switch
                 data-testid="settings-update-apply"
@@ -1306,7 +1350,7 @@ function SettingsScreen({
           </div>
 
           <div className="rounded-xl border border-border/60 bg-muted/30 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">
-            <div className="truncate">host: {draft.paired ? draft.hostName || "接続済み" : "未ペアリング"}</div>
+            <div className="truncate">host: {draft.paired ? draft.hostName || t("settings.host.connected") : t("settings.host.unpaired")}</div>
             <div className="truncate">device: {draft.deviceId || "-"}</div>
             <div>version: {draft.version}</div>
           </div>
@@ -1315,11 +1359,11 @@ function SettingsScreen({
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-card/60 px-4 py-2.5">
         <Button data-testid="action-cancel" variant="ghost" className="h-9 px-3 text-[14px]" onClick={onClose}>
-          キャンセル
+          {t("settings.cancel")}
         </Button>
         <Button data-testid="action-submit" className="h-9 px-4 text-[14px]" onClick={save} disabled={saving}>
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-          保存
+          {t("settings.save")}
         </Button>
       </div>
     </div>

@@ -106,6 +106,7 @@ export type Settings = {
   watchBot: string
   accent: string
   theme: string
+  language: string
   autostart: boolean
   paired: boolean
   hostName: string

@@ -1,6 +1,7 @@
 // 設定「更新」欄の手動の流れ。状態は lib/update.ts の 1 か所から見る。
 import * as React from "react"
 import ReactMarkdown from "react-markdown"
+import { useTranslation } from "react-i18next"
 import remarkGfm from "remark-gfm"
 import { CircleAlert, Download, Loader2, RefreshCw, RotateCw, X } from "lucide-react"
 
@@ -18,6 +19,7 @@ import type { UpdateState } from "@/lib/types"
 const NOTES_LIMIT = 5
 
 export function UpdatePanel({ version }: { version: string }) {
+  const { t, i18n } = useTranslation()
   const update = useUpdateState()
   const [expanded, setExpanded] = React.useState(false)
   const status = update?.status ?? "idle"
@@ -30,12 +32,16 @@ export function UpdatePanel({ version }: { version: string }) {
   return (
     <div className="space-y-3 rounded-xl border border-border/60 px-3.5 py-3">
       <div className="flex items-center gap-2 text-[12.5px] font-medium text-muted-foreground">
-        更新
+        {t("update.title")}
         <span className="ml-auto font-normal">
-          現在 v{version}
+          {t("update.current", { version })}
           {update?.lastChecked
-            ? `・最終確認 ${new Date(update.lastChecked).toLocaleString("ja-JP")}`
-            : "・未確認"}
+            ? t("update.last_checked", {
+                time: new Date(update.lastChecked).toLocaleString(
+                  i18n.language === "ja" ? "ja-JP" : i18n.language === "zh" ? "zh-CN" : "en-US",
+                ),
+              })
+            : t("update.never")}
         </span>
       </div>
 
@@ -52,7 +58,7 @@ export function UpdatePanel({ version }: { version: string }) {
           ) : (
             <RefreshCw className="h-3.5 w-3.5" />
           )}
-          {status === "checking" ? "確認中…" : "更新を確認"}
+          {status === "checking" ? t("update.checking") : t("update.check")}
         </Button>
         {status === "downloading" && (
           <Button
@@ -62,7 +68,7 @@ export function UpdatePanel({ version }: { version: string }) {
             onClick={() => cancelDownload().catch(() => undefined)}
           >
             <X className="h-3.5 w-3.5" />
-            キャンセル
+            {t("update.cancel")}
           </Button>
         )}
       </div>
@@ -88,7 +94,7 @@ export function UpdatePanel({ version }: { version: string }) {
               onClick={() => downloadUpdate().catch(() => undefined)}
             >
               <Download className="h-3.5 w-3.5" />
-              ダウンロードして更新
+              {t("update.download")}
             </Button>
           ) : (
             <Button
@@ -97,7 +103,7 @@ export function UpdatePanel({ version }: { version: string }) {
               onClick={() => openDownloadPage(update.downloadUrl).catch(() => undefined)}
             >
               <Download className="h-3.5 w-3.5" />
-              ダウンロードページを開く
+              {t("update.download_page")}
             </Button>
           )}
         </div>
@@ -111,7 +117,7 @@ export function UpdatePanel({ version }: { version: string }) {
             onClick={() => restartToUpdate().catch(() => undefined)}
           >
             <RotateCw className="h-3.5 w-3.5" />
-            再起動して更新
+            {t("update.restart")}
           </Button>
         </div>
       )}
@@ -128,7 +134,7 @@ export function UpdatePanel({ version }: { version: string }) {
             }}
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            もう一度
+            {t("update.retry")}
           </Button>
         </div>
       )}
@@ -137,29 +143,32 @@ export function UpdatePanel({ version }: { version: string }) {
 }
 
 function UpdateStatus({ update }: { update: UpdateState | null }) {
+  const { t } = useTranslation()
   const status = update?.status ?? "idle"
   if (status === "idle" || status === "checking") {
     return (
       <p data-testid="update-status" className="text-[12.5px] text-muted-foreground">
-        {status === "checking" ? "確認しています…" : "まだ確認していません"}
+        {status === "checking" ? t("update.status.checking") : t("update.status.idle")}
       </p>
     )
   }
   if (status === "downloading") {
     return (
       <p data-testid="update-status" className="text-[12.5px] text-muted-foreground">
-        {update?.version ? `Baton v${update.version} をダウンロードしています` : "ダウンロードしています"}
+        {update?.version
+          ? t("update.status.downloading", { version: update.version })
+          : t("update.status.downloading_plain")}
       </p>
     )
   }
   const text =
     status === "latest"
       ? update?.version
-        ? `最新です（v${update.version}）`
-        : (update?.message ?? "最新です")
+        ? t("update.status.latest", { version: update.version })
+        : (update?.message ?? "")
       : (update?.message ??
         (status === "available" && update?.version
-          ? `Baton v${update.version} があります`
+          ? t("update.status.available", { version: update.version })
           : ""))
   if (status === "error") {
     return (
@@ -168,7 +177,7 @@ function UpdateStatus({ update }: { update: UpdateState | null }) {
         className="flex items-start gap-1.5 whitespace-pre-wrap break-words text-[12.5px] text-destructive"
       >
         <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span>{update?.message ?? "更新に失敗しました"}</span>
+        <span>{update?.message ?? t("update.status.failed")}</span>
       </p>
     )
   }
@@ -195,6 +204,7 @@ function UpdateNotes({
   expanded: boolean
   onExpand: () => void
 }) {
+  const { t } = useTranslation()
   const notes = (update?.notes ?? "").trim()
   if (!notes || !update?.version || update.status === "ready" || update.status === "downloading") {
     return null
@@ -217,7 +227,7 @@ function UpdateNotes({
           className="mt-1 text-[12px] text-primary hover:underline"
           onClick={onExpand}
         >
-          もっと見る
+          {t("update.notes.more")}
         </button>
       )}
     </div>

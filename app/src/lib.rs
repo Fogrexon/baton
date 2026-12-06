@@ -15,6 +15,7 @@ pub mod error;
 pub mod fragment;
 pub mod frames;
 pub mod history;
+pub mod lang;
 pub mod launcher;
 pub mod link;
 pub mod markdown;

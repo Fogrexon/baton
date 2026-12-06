@@ -112,16 +112,22 @@ pub fn can_self_update() -> bool {
 fn updater_for(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app.updater_builder();
     if let Some(url) = e2e_endpoint() {
-        let parsed: tauri::Url = url
-            .parse()
-            .map_err(|error| format!("配信元の URL が不正です: {error}"))?;
+        let parsed: tauri::Url = match url.parse::<tauri::Url>() {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Err(baton::lang::tf(
+                    "update.invalid_endpoint",
+                    &[&error.to_string()],
+                ))
+            }
+        };
         builder = builder
             .endpoints(vec![parsed])
-            .map_err(|error| format!("配信元を設定できません: {error}"))?;
+            .map_err(|error| baton::lang::tf("update.set_endpoint_failed", &[&error.to_string()]))?;
     }
     builder
         .build()
-        .map_err(|error| format!("更新を準備できません: {error}"))
+        .map_err(|error| baton::lang::tf("update.prepare_failed", &[&error.to_string()]))
 }
 
 fn now_ms() -> u64 {
@@ -152,15 +158,22 @@ fn generation() -> u64 {
     GENERATION.load(Ordering::SeqCst)
 }
 
-/// 失敗の理由を日本語にする。元の文言も残す（原因究明用）。
-fn reason(prefix: &str, error: &str) -> String {
+/// 失敗の理由を言語に合わせる。元の文言も残す（原因究明用）。
+fn reason(prefix_key: &str, error: &str) -> String {
+    reason_in(baton::lang::current(), prefix_key, error)
+}
+
+fn reason_in(lang: baton::lang::Lang, prefix_key: &str, error: &str) -> String {
     let lower = error.to_lowercase();
     let what = if lower.contains("signature")
         || lower.contains("verify")
         || lower.contains("minisign")
         || lower.contains("public key")
+        || lower.contains("invalid symbol")
+        || lower.contains("base64")
+        || lower.contains("decode")
     {
-        "署名の検証に失敗しました（配布物が壊れているか、改ざんされています）"
+        "update.signature_failed"
     } else if lower.contains("dns")
         || lower.contains("connect")
         || lower.contains("network")
@@ -169,18 +182,22 @@ fn reason(prefix: &str, error: &str) -> String {
         || lower.contains("unreachable")
         || lower.contains("request")
     {
-        "ネットにつながりません（配信元に接続できませんでした）"
+        "update.network_failed"
     } else if lower.contains("permission")
         || lower.contains("denied")
         || lower.contains("write")
         || lower.contains("read-only")
         || lower.contains("disk")
     {
-        "書き込めませんでした（権限か空き容量を確認してください）"
+        "update.write_failed"
     } else {
-        "失敗しました"
+        "update.generic_failed"
     };
-    format!("{prefix}: {what}（{error}）")
+    baton::lang::tf_in(
+        lang,
+        "update.reason",
+        &[baton::lang::t_in(lang, prefix_key), baton::lang::t_in(lang, what), error],
+    )
 }
 
 fn clear_job(app: &AppHandle) {
@@ -222,7 +239,7 @@ pub async fn check(app: AppHandle, auto: bool) {
         Ok(updater) => updater,
         Err(error) => {
             state.status = "error".into();
-            state.message = Some(reason("更新を確認できません", &error));
+            state.message = Some(reason("update.check_failed", &error));
             set_state(&app, state);
             return;
         }
@@ -237,8 +254,7 @@ pub async fn check(app: AppHandle, auto: bool) {
             if !state.can_self_update {
                 state.status = "available".into();
                 state.message = Some(
-                    "この版は .deb で入っています。ダウンロードページから入れ直してください"
-                        .to_string(),
+                    baton::lang::t("update.deb_note").to_string(),
                 );
                 set_state(&app, state);
                 return;
@@ -248,7 +264,7 @@ pub async fn check(app: AppHandle, auto: bool) {
             if before.status == "ready" && before.version.as_deref() == Some(update.version.as_str())
             {
                 state.status = "ready".into();
-                state.message = Some(format!("Baton v{} の準備ができています", update.version));
+                state.message = Some(baton::lang::tf("update.pending_ready", &[&update.version]));
                 set_state(&app, state);
                 return;
             }
@@ -261,9 +277,9 @@ pub async fn check(app: AppHandle, auto: bool) {
             } else {
                 state.status = "available".into();
                 state.message = Some(if auto {
-                    format!("Baton v{} があります（設定により自動では適用しません）", update.version)
+                    baton::lang::tf("update.available_no_auto", &[&update.version])
                 } else {
-                    format!("Baton v{} があります", update.version)
+                    baton::lang::tf("update.available", &[&update.version])
                 });
                 set_state(&app, state);
             }
@@ -278,12 +294,12 @@ pub async fn check(app: AppHandle, auto: bool) {
             state.status = "latest".into();
             state.version = None;
             state.notes = None;
-            state.message = Some(format!("最新です（v{}）", current_version()));
+            state.message = Some(baton::lang::tf("update.latest", &[&current_version()]));
             set_state(&app, state);
         }
         Err(error) => {
             state.status = "error".into();
-            state.message = Some(reason("更新を確認できません", &error.to_string()));
+            state.message = Some(reason("update.check_failed", &error.to_string()));
             set_state(&app, state);
         }
     }
@@ -323,7 +339,7 @@ async fn run_download(app: AppHandle, generation: u64) {
         Ok(updater) => updater,
         Err(error) => {
             if generation == self::generation() {
-                fail(&app, "ダウンロードできません", &error);
+                fail(&app, "update.download_failed", &error);
             }
             return;
         }
@@ -332,13 +348,13 @@ async fn run_download(app: AppHandle, generation: u64) {
         Ok(Some(update)) => update,
         Ok(None) => {
             if generation == self::generation() {
-                fail(&app, "ダウンロードできません", "新しい版が見つかりませんでした");
+                fail(&app, "update.download_failed", baton::lang::t("update.not_found"));
             }
             return;
         }
         Err(error) => {
             if generation == self::generation() {
-                fail(&app, "更新を確認できません", &error.to_string());
+                fail(&app, "update.check_failed", &error.to_string());
             }
             return;
         }
@@ -380,11 +396,11 @@ async fn run_download(app: AppHandle, generation: u64) {
             state.status = "ready".into();
             state.version = Some(version.clone());
             state.notes = Some(notes);
-            state.message = Some(format!("Baton v{version} の準備ができました"));
+            state.message = Some(baton::lang::tf("update.ready", &[&version]));
             state.downloaded = state.total.or(state.downloaded);
             set_state(&app, state);
         }
-        Err(error) => fail(&app, "更新を適用できませんでした", &error.to_string()),
+        Err(error) => fail(&app, "update.apply_failed", &error.to_string()),
     }
     clear_job(&app);
 }
@@ -410,7 +426,7 @@ pub fn cancel(app: &AppHandle) {
     let mut state = snapshot(app);
     if state.status == "downloading" {
         state.status = "available".into();
-        state.message = Some("ダウンロードをキャンセルしました".to_string());
+        state.message = Some(baton::lang::t("update.cancelled").to_string());
         state.downloaded = None;
         state.total = None;
         set_state(app, state);
@@ -437,14 +453,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn error_reasons_are_japanese() {
-        assert!(reason("更新を確認できません", "failed to verify signature")
-            .contains("署名の検証に失敗"));
-        assert!(reason("更新を確認できません", "dns error: no such host")
-            .contains("ネットにつながりません"));
-        assert!(reason("更新を適用できませんでした", "permission denied (os error 13)")
-            .contains("書き込めませんでした"));
-        assert!(reason("更新を適用できませんでした", "something odd").contains("失敗しました"));
+    fn error_reasons_follow_the_language() {
+        use baton::lang::Lang;
+        let ja = reason_in(Lang::Ja, "update.check_failed", "failed to verify signature");
+        assert!(ja.contains("署名の検証に失敗"));
+        assert!(ja.contains("更新を確認できません"));
+        let en = reason_in(Lang::En, "update.check_failed", "dns error: no such host");
+        assert!(en.contains("Cannot reach the network"));
+        assert!(en.contains("Could not check for updates"));
+        let zh = reason_in(Lang::Zh, "update.apply_failed", "permission denied (os error 13)");
+        assert!(zh.contains("无法写入"));
+        assert!(zh.contains("无法应用更新"));
+        assert!(reason_in(Lang::Ja, "update.apply_failed", "something odd").contains("失敗しました"));
     }
 
     #[test]

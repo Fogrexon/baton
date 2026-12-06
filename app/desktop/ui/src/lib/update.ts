@@ -3,6 +3,7 @@ import * as React from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 
+import i18n from "@/i18n"
 import type { UpdateState } from "@/lib/types"
 
 let current: UpdateState | null = null
@@ -54,7 +55,7 @@ export function checkForUpdates() {
         status: "error",
         version: current?.version ?? null,
         notes: current?.notes ?? null,
-        message: `更新を確認できません: ${String(error)}`,
+        message: i18n.t("update.check_failed_detail", { error: String(error) }),
         lastChecked: current?.lastChecked ?? null,
         endpoint: current?.endpoint ?? "",
         canSelfUpdate: current?.canSelfUpdate ?? true,

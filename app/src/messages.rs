@@ -3,8 +3,10 @@
 /// 待ち時間のタイムアウト（link.rs の wait_control）を表す目印。
 pub const TIMEOUT_MARKER: &str = "did not answer in time";
 
-/// ペアリング中に DS Bot が黙って切ったときの案内。
-pub const PAIRING_TIMEOUT_HINT: &str = "DS Bot が応答しませんでした。QR コードが古い（5分で失効）か、一度使ったコードの可能性があります。DS Bot の 設定 → Connect → Phone で QR を出し直して、もう一度 pair してください。あわせて、DS Bot（ホスト）がリレーにつながっているかも確認してください。";
+/// ペアリング中に DS Bot が黙って切ったときの案内（言語は設定に従う）。
+pub fn pairing_timeout_hint() -> &'static str {
+    crate::lang::t("pairing.timeout_hint")
+}
 
 pub fn is_timeout(text: &str) -> bool {
     text.contains(TIMEOUT_MARKER)
@@ -14,7 +16,7 @@ pub fn is_timeout(text: &str) -> bool {
 /// それ以外の失敗は元の文言のまま（原因が違うため）。
 pub fn describe(text: &str, pairing: bool) -> String {
     if pairing && is_timeout(text) {
-        PAIRING_TIMEOUT_HINT.to_string()
+        pairing_timeout_hint().to_string()
     } else {
         text.to_string()
     }
@@ -22,7 +24,7 @@ pub fn describe(text: &str, pairing: bool) -> String {
 
 /// CLI でペアリングのタイムアウトを説明する（標準エラー）。
 pub fn print_pairing_timeout() {
-    eprintln!("{PAIRING_TIMEOUT_HINT}");
+    eprintln!("{}", pairing_timeout_hint());
 }
 
 #[cfg(test)]
@@ -32,7 +34,7 @@ mod tests {
     #[test]
     fn pairing_timeout_gets_the_long_hint() {
         let error = "pairing failed: the Server did not answer in time";
-        assert_eq!(describe(error, true), PAIRING_TIMEOUT_HINT);
+        assert_eq!(describe(error, true), pairing_timeout_hint());
     }
 
     #[test]
@@ -48,11 +50,19 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_mentions_the_qr_and_the_relay() {
-        assert!(PAIRING_TIMEOUT_HINT.contains("QR"));
-        assert!(PAIRING_TIMEOUT_HINT.contains("5分"));
-        assert!(PAIRING_TIMEOUT_HINT.contains("設定 → Connect → Phone"));
-        assert!(PAIRING_TIMEOUT_HINT.contains("リレー"));
-        assert!(!PAIRING_TIMEOUT_HINT.contains("did not answer in time"));
+    fn the_hint_is_translated_in_all_three_languages() {
+        let ja = crate::lang::t_in(crate::lang::Lang::Ja, "pairing.timeout_hint");
+        assert!(ja.contains("5分"));
+        assert!(ja.contains("設定 → Connect → Phone"));
+        let en = crate::lang::t_in(crate::lang::Lang::En, "pairing.timeout_hint");
+        assert!(en.contains("5 minutes"));
+        assert!(en.contains("Settings → Connect → Phone"));
+        let zh = crate::lang::t_in(crate::lang::Lang::Zh, "pairing.timeout_hint");
+        assert!(zh.contains("5 分钟"));
+        assert!(zh.contains("设置 → Connect → Phone"));
+        assert!(ja.contains("QR") && en.contains("QR") && zh.contains("二维码"));
+        for text in [ja, en, zh] {
+            assert!(!text.contains("did not answer in time"));
+        }
     }
 }

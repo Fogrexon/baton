@@ -351,6 +351,13 @@ try {
   const paired = await runCli(cliPath, ['pair', pairing.uri], { configDir: work })
   assert(paired.code === 0, `CLI でのペアリングに失敗した: ${paired.stderr.trim()}`)
   console.log('paired (CLI)')
+  // 段 8 は案内文を日本語で確かめる。runner の言語で既定が変わらないよう明示する。
+  {
+    const configPath = join(work, 'config.json')
+    const config = JSON.parse(readFileSync(configPath, 'utf8'))
+    config.language = 'ja'
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+  }
 
   // ── 1. 起動（接続） ─────────────────────────────────────────
   await step('1. 起動（WebView に接続）', async () => {

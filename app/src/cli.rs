@@ -1,13 +1,13 @@
 //! CLI（pair / status / send / autostart）。GUI と同じライブラリを使う。
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::time::Duration;
 
 use crate::bot::{self, BotClient, BotSummary};
 use crate::config::{self, HostInfo};
 use crate::util;
-use crate::{autostart, qr, uri};
+use crate::{autostart, lang, qr, uri};
 
 #[derive(Parser)]
 #[command(
@@ -65,9 +65,63 @@ enum Command {
     },
 }
 
+/// --help を言語に合わせる。ja は derive の文言をそのまま使う。
+fn localized_command() -> clap::Command {
+    let mut command = Cli::command();
+    if lang::current() == lang::Lang::Ja {
+        return command;
+    }
+    command = command
+        .about(lang::t("cli.about"))
+        .long_about(lang::t("cli.long_about"));
+    let names: Vec<String> = command
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    for name in names {
+        let about = match name.as_str() {
+            "pair" => lang::t("cli.pair.about"),
+            "status" => lang::t("cli.status.about"),
+            "autostart" => lang::t("cli.autostart.about"),
+            "update" => lang::t("cli.update.about"),
+            "send" => lang::t("cli.send.about"),
+            _ => continue,
+        };
+        let args: &[(&str, &str)] = match name.as_str() {
+            "pair" => &[
+                ("uri", "cli.pair.uri"),
+                ("qr", "cli.pair.qr"),
+                ("clipboard", "cli.pair.clipboard"),
+            ],
+            "autostart" => &[("action", "cli.autostart.action")],
+            "update" => &[("check", "cli.update.check")],
+            "send" => &[
+                ("to", "cli.send.to"),
+                ("no_wait", "cli.send.no_wait"),
+                ("timeout", "cli.send.timeout"),
+                ("text", "cli.send.text"),
+            ],
+            _ => &[],
+        };
+        if let Some(sub) = command.find_subcommand_mut(&name) {
+            let mut updated = sub.clone().about(about);
+            for (arg, key) in args {
+                updated = updated.mut_arg(*arg, |arg| arg.help(lang::t(key)));
+            }
+            *sub = updated;
+        }
+    }
+    command
+}
+
+fn parse_cli() -> Cli {
+    let matches = localized_command().get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+}
+
 /// CLI を実行する。サブコマンドが無いときは `false` を返す（呼び出し側が GUI を開く）。
 pub async fn run() -> Result<bool> {
-    let cli = Cli::parse();
+    let cli = parse_cli();
     match cli.command {
         None => Ok(false),
         Some(Command::Pair { uri, qr, clipboard }) => {
@@ -100,19 +154,19 @@ pub async fn run() -> Result<bool> {
 
 pub async fn pair(uri: Option<String>, qr_path: Option<std::path::PathBuf>, clipboard: bool) -> Result<()> {
     let resolved = if let Some(path) = qr_path {
-        println!("QR を読み取ります: {}", path.display());
+        println!("{}", lang::tf("cli.qr_reading", &[&path.display().to_string()]));
         qr::uri_from_file(&path)?
     } else if clipboard {
-        println!("クリップボードの QR を読み取ります");
+        println!("{}", lang::t("cli.clipboard_reading"));
         qr::uri_from_clipboard()?
     } else if let Some(text) = uri {
         if text.starts_with("dsbot:") {
             text
         } else {
-            bail!("ペアリング URI が dsbot://pair?... ではありません: {text}");
+            bail!("{}", lang::tf("cli.bad_uri", &[&text]));
         }
     } else {
-        bail!("pair には URI、--qr <画像パス>、--clipboard のいずれかを渡してください");
+        bail!("{}", lang::t("cli.pair_usage"));
     };
     let offer = uri::parse_pairing_uri(&resolved)?;
     let mut stored = config::load()?;
@@ -187,7 +241,7 @@ fn autostart_command(action: &str) -> Result<()> {
             let enabled = autostart::is_enabled()?;
             println!("autostart: {}", if enabled { "on" } else { "off" });
         }
-        other => bail!("autostart には on / off / status のいずれかを渡してください: {other}"),
+        other => bail!("{}", lang::tf("cli.autostart_usage", &[other])),
     }
     Ok(())
 }
@@ -195,7 +249,7 @@ fn autostart_command(action: &str) -> Result<()> {
 pub async fn status() -> Result<()> {
     let stored = config::load()?;
     if stored.host.is_none() {
-        bail!("this device is not paired. Run `baton pair <dsbot://...>` first");
+        bail!("{}", lang::t("cli.not_paired"));
     }
     let host = stored.host.as_ref().expect("checked above");
     let client = BotClient::connect(&stored, None, Duration::from_secs(30)).await?;
@@ -237,11 +291,11 @@ pub async fn status() -> Result<()> {
 
 pub async fn send(to: &str, text: &str, no_wait: bool, timeout: Duration) -> Result<()> {
     if text.trim().is_empty() {
-        bail!("nothing to send");
+        bail!("{}", lang::t("cli.nothing_to_send"));
     }
     let stored = config::load()?;
     if stored.host.is_none() {
-        bail!("this device is not paired. Run `baton pair <dsbot://...>` first");
+        bail!("{}", lang::t("cli.not_paired"));
     }
     let client = BotClient::connect(&stored, None, Duration::from_secs(30)).await?;
     let state = client.state().await?;
@@ -279,7 +333,7 @@ pub async fn update_check() -> Result<()> {
     println!("checking {url}");
     let text = fetch_text(&url).await?;
     let value: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| "latest.json を読めません")?;
+        .with_context(|| lang::t("cli.latest_json_unreadable"))?;
     let latest = value
         .get("version")
         .and_then(serde_json::Value::as_str)
@@ -315,11 +369,11 @@ async fn fetch_text(url: &str) -> Result<String> {
             .set("User-Agent", &format!("baton/{}", env!("CARGO_PKG_VERSION")))
             .set("Accept", "application/json")
             .call()
-            .with_context(|| format!("取得に失敗しました: {url}"))?;
-        response.into_string().context("本文を読めません")
+            .with_context(|| lang::tf("cli.fetch_failed", &[&url]))?;
+        response.into_string().context(lang::t("cli.body_unreadable"))
     })
     .await
-    .context("取得タスクが落ちました")?
+    .context(lang::t("cli.fetch_task_failed"))?
 }
 
 pub fn resolve_bot<'a>(bots: &'a [BotSummary], name: &str) -> Result<&'a BotSummary> {

@@ -57,6 +57,7 @@ struct Settings {
     host_name: String,
     device_id: String,
     version: String,
+    language: String,
     update_check: bool,
     update_apply: bool,
 }
@@ -77,6 +78,7 @@ fn settings_now() -> Settings {
             .map(|identity| identity.device_id.clone())
             .unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        language: config.language.clone().unwrap_or_else(|| "auto".to_string()),
         update_check: config.update_check != Some(false),
         update_apply: config.update_apply != Some(false),
     }
@@ -216,8 +218,10 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     config.autostart = Some(settings.autostart);
     config.update_check = Some(settings.update_check);
     config.update_apply = Some(settings.update_apply);
+    config.language = Some(settings.language.clone());
     config::save(&config).map_err(|error| error.to_string())?;
 
+    apply_language(&app, &settings.language);
     register_hotkey(&app, &settings.hotkey)?;
     *state.hotkey.lock().unwrap() = settings.hotkey.clone();
 
@@ -244,8 +248,7 @@ fn pair_from_clipboard(app: AppHandle, state: State<AppState>) -> Result<(), Str
         Ok(image) => image,
         Err(_) => {
             return Err(
-                "クリップボードに画像がありません（純正 GUI の QR をスクショしてコピーしてください）"
-                    .to_string(),
+                baton::lang::t("gui.clipboard_no_image").to_string(),
             )
         }
     };
@@ -273,6 +276,43 @@ fn pair_uri(state: State<AppState>, uri: String) -> Result<(), String> {
         .tx
         .send(Request::Action(Action::Pair { uri: Some(uri) }))
         .map_err(|error| error.to_string())
+}
+
+/// トレイのメニュー（言語に合わせる）。id は show / quit のまま。
+fn tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let show = MenuItem::with_id(app, "show", baton::lang::t("tray.show"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", baton::lang::t("tray.quit"), true, None::<&str>)?;
+    Menu::with_items(app, &[&show, &quit])
+}
+
+fn refresh_tray(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(menu) = tray_menu(app) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}
+
+/// 言語を決めてバックエンド（トレイ・通知・更新の文言）へ反映する。
+fn apply_language(app: &AppHandle, value: &str) {
+    let lang = if value == "auto" {
+        // auto のときは UI が解決した値を待つ。ここでは環境変数から。
+        baton::lang::current()
+    } else {
+        baton::lang::Lang::parse(value).unwrap_or(baton::lang::Lang::Ja)
+    };
+    baton::lang::set_override(Some(lang));
+    refresh_tray(app);
+}
+
+/// UI が解決した言語を伝える（auto のときの OS 判定は WebView 側が正確）。
+#[tauri::command]
+fn set_language(app: AppHandle, lang: String) -> Result<(), String> {
+    let resolved = baton::lang::Lang::parse(&lang).unwrap_or(baton::lang::Lang::Ja);
+    baton::lang::set_override(Some(resolved));
+    refresh_tray(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -306,7 +346,7 @@ fn update_restart(app: AppHandle) {
 #[tauri::command]
 fn open_release_page(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
-        return Err("https の URL だけ開けます".to_string());
+        return Err(baton::lang::t("gui.only_https").to_string());
     }
     #[cfg(target_os = "windows")]
     let spawned = std::process::Command::new("cmd")
@@ -376,6 +416,7 @@ pub fn main() {
             pair_from_clipboard,
             pair_uri,
             quit_app,
+            set_language,
             update_status,
             update_check,
             update_download,
@@ -426,11 +467,8 @@ pub fn main() {
 
             // トレイ（表示 / 終了）。
             {
-                use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-                let show = MenuItem::with_id(&handle, "show", "表示", true, None::<&str>)?;
-                let quit = MenuItem::with_id(&handle, "quit", "終了", true, None::<&str>)?;
-                let menu = Menu::with_items(&handle, &[&show, &quit])?;
+                let menu = tray_menu(&handle)?;
                 let mut tray = TrayIconBuilder::with_id("main-tray")
                     .tooltip("Baton")
                     .menu(&menu)
@@ -494,7 +532,7 @@ pub fn main() {
                             let _ = emit_handle
                                 .notification()
                                 .builder()
-                                .title(format!("{bot} から新着"))
+                                .title(baton::lang::tf("notify.new_from", &[bot]))
                                 .body(text.chars().take(180).collect::<String>())
                                 .show();
                         }

@@ -3,6 +3,7 @@
 use anyhow::{bail, ensure, Result};
 use url::Url;
 
+use crate::lang;
 use crate::util::device_id_for;
 
 pub const PAIRING_SCHEME: &str = "dsbot";
@@ -43,9 +44,7 @@ pub fn parse_pairing_uri(uri: &str) -> Result<PairingOffer> {
     let code = field("code")?;
     match params.get("device").map(String::as_str) {
         None | Some("") => {}
-        Some("browser") => bail!(
-            "browser 種別のペアリング QR は使えません（state/send が制限されます。phone 用の QR を読み取ってください）"
-        ),
+        Some("browser") => bail!("{}", lang::t("uri.browser_qr")),
         Some("phone") => {}
         Some(_) => bail!("the pairing device is invalid"),
     }

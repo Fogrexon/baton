@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
+use crate::lang;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 const RECONNECT_DELAY: Duration = Duration::from_secs(15);
@@ -19,12 +20,12 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(15);
 pub async fn watch_loop(session: Arc<Session>, tx: Sender<Event>) {
     loop {
         if config::load().ok().and_then(|config| config.host).is_none() {
-            let _ = tx.send(Event::WatchStatus("監視: 未ペアリング".into()));
+            let _ = tx.send(Event::WatchStatus(lang::t("watch.unpaired").into()));
             tokio::time::sleep(RECONNECT_DELAY).await;
             continue;
         }
         let Some(client) = session.get(&tx, true).await else {
-            let _ = tx.send(Event::WatchStatus("監視: 接続待ち".into()));
+            let _ = tx.send(Event::WatchStatus(lang::t("watch.connecting").into()));
             tokio::time::sleep(RECONNECT_DELAY).await;
             continue;
         };
@@ -32,13 +33,9 @@ pub async fn watch_loop(session: Arc<Session>, tx: Sender<Event>) {
             .ok()
             .and_then(|config| config.watch_bot)
             .unwrap_or_else(|| DEFAULT_BOT.to_string());
-        let _ = tx.send(Event::WatchStatus(format!(
-            "監視: {watch_bot} の新着を待っています"
-        )));
+        let _ = tx.send(Event::WatchStatus(lang::tf("watch.waiting", &[&watch_bot])));
         let _ = watch_once(&client, &watch_bot, &tx).await;
-        let _ = tx.send(Event::WatchStatus(
-            "監視: 接続が切れたので張り直します".into(),
-        ));
+        let _ = tx.send(Event::WatchStatus(lang::t("watch.reconnect").into()));
         session.reset().await;
         tokio::time::sleep(RECONNECT_DELAY).await;
     }
@@ -52,9 +49,7 @@ async fn watch_once(client: &BotClient, watch_bot: &str, tx: &Sender<Event>) -> 
     let _ = tx.send(Event::Cards(cards));
     let bots = BotClient::bots(&state);
     let Some(bot) = BotClient::find_bot(&bots, watch_bot) else {
-        let _ = tx.send(Event::WatchStatus(format!(
-            "監視: {watch_bot} が見つかりません"
-        )));
+        let _ = tx.send(Event::WatchStatus(lang::tf("watch.not_found", &[watch_bot])));
         return Ok(());
     };
     let mut baseline = match client.chat(&bot.id, None).await {

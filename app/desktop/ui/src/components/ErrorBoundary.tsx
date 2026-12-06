@@ -2,6 +2,7 @@ import * as React from "react"
 import { AlertTriangle } from "lucide-react"
 
 import { Button } from "@/components/ui"
+import i18n from "@/i18n"
 
 type State = { error: Error | null }
 
@@ -28,15 +29,15 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return (
       <div className="baton-panel items-center justify-center p-8 text-center">
         <AlertTriangle className="mb-3 h-8 w-8 text-amber-400" />
-        <h1 className="text-[16px] font-semibold">問題が起きました</h1>
+        <h1 className="text-[16px] font-semibold">{i18n.t("error.title")}</h1>
         <p className="mt-1 max-w-[520px] text-[13px] text-muted-foreground">
-          画面の描画中にエラーが発生しました。再読み込みで直ることがあります。
+          {i18n.t("error.body")}
         </p>
         <pre className="mt-3 max-h-[120px] w-full overflow-auto rounded-lg border border-border/60 bg-muted/40 p-2.5 text-left font-mono text-[11.5px] text-muted-foreground">
           {error.message}
         </pre>
         <div className="mt-4 flex gap-2">
-          <Button onClick={() => this.setState({ error: null })}>再読み込み</Button>
+          <Button onClick={() => this.setState({ error: null })}>{i18n.t("error.reload")}</Button>
           <Button
             variant="outline"
             onClick={() => {
@@ -44,7 +45,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               window.location.reload()
             }}
           >
-            アプリを再起動
+            {i18n.t("error.restart")}
           </Button>
         </div>
       </div>

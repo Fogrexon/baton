@@ -1,3 +1,4 @@
+import i18n from "@/i18n"
 import type { Cards, FormSpec, InputSpec, Question, ViewCard, WorkerEvent } from "./types"
 
 /**
@@ -65,7 +66,7 @@ export function normalizeQuestion(raw: Record<string, unknown>): Question {
     sessionId: text(raw.sessionId),
     id: text(raw.id),
     bot: text(raw.bot),
-    question: text(raw.question, "(質問)"),
+    question: text(raw.question, i18n.t("events.question")),
     detail: typeof raw.detail === "string" ? raw.detail : null,
     options: options
       .filter(isObject)
@@ -87,10 +88,10 @@ export function normalizeView(raw: Record<string, unknown>): ViewCard {
     sessionId: text(raw.sessionId),
     id: text(raw.id),
     bot: text(raw.bot),
-    title: text(raw.title, "(カード)"),
+    title: text(raw.title, i18n.t("events.card")),
     notes: notes.filter((note): note is string => typeof note === "string"),
     actions: actions.filter(isObject).map((action) => ({
-      label: text(action.label, "送信"),
+      label: text(action.label, i18n.t("events.send")),
       action: text(action.action),
       values: action.values ?? {},
     })),

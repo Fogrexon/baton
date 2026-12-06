@@ -2,7 +2,10 @@ import React from "react"
 import ReactDOM from "react-dom/client"
 import App from "./App"
 import { ErrorBoundary } from "./components/ErrorBoundary"
+import { setupI18n } from "./i18n"
 import "./index.css"
+
+setupI18n()
 
 // 試験・切り分け用: 画面が消える前に例外を控えておく（WebDriver から読める）。
 const store: string[] = []

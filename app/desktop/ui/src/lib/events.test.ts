@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
 
+import { i18n, setupI18n } from "@/i18n"
 import { normalizeCards, normalizeEvent, normalizeQuestion, normalizeView } from "./events"
+
+beforeAll(async () => {
+  setupI18n()
+  await i18n.changeLanguage("ja")
+})
 
 describe("normalizeEvent", () => {
   it("keeps well formed events", () => {

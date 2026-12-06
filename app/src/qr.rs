@@ -4,11 +4,13 @@
 //! 画像はクリップボード（arboard）かファイルから取り、rqrr でデコードする。
 
 use anyhow::{bail, Context, Result};
+
+use crate::lang;
 use std::path::Path;
 
 /// 画像バイト列（PNG/JPEG）から `dsbot://pair?...` を取り出す。
 pub fn uri_from_image_bytes(bytes: &[u8]) -> Result<String> {
-    let image = image::load_from_memory(bytes).context("画像を読み込めません")?;
+    let image = image::load_from_memory(bytes).context(lang::t("qr.image_read_failed"))?;
     let luma = image.to_luma8();
     let (width, height) = (luma.width() as usize, luma.height() as usize);
     uri_from_luma(width, height, luma.as_raw())
@@ -17,7 +19,7 @@ pub fn uri_from_image_bytes(bytes: &[u8]) -> Result<String> {
 /// 画像ファイルから取り出す。
 pub fn uri_from_file(path: &Path) -> Result<String> {
     let bytes = std::fs::read(path)
-        .with_context(|| format!("画像を開けません: {}", path.display()))?;
+        .with_context(|| lang::tf("qr.image_open_failed", &[&path.display().to_string()]))?;
     uri_from_image_bytes(&bytes)
 }
 
@@ -25,7 +27,7 @@ pub fn uri_from_file(path: &Path) -> Result<String> {
 #[cfg(not(windows))]
 pub fn uri_from_clipboard() -> Result<String> {
     let mut clipboard =
-        arboard::Clipboard::new().context("クリップボードを使えません（DISPLAY が無い？）")?;
+        arboard::Clipboard::new().context(lang::t("qr.clipboard_unavailable"))?;
     if let Ok(text) = clipboard.get_text() {
         let trimmed = text.trim();
         if trimmed.starts_with("dsbot:") {
@@ -34,7 +36,7 @@ pub fn uri_from_clipboard() -> Result<String> {
     }
     let image = clipboard
         .get_image()
-        .context("クリップボードに画像がありません（QR のスクショをコピーしてください）")?;
+        .context(lang::t("qr.clipboard_no_image"))?;
     let width = image.width;
     let height = image.height;
     let mut luma = Vec::with_capacity(width * height);
@@ -75,7 +77,7 @@ pub fn uri_from_clipboard() -> Result<String> {
 /// その場合は 2 倍・3 倍に拡大して再試行する（nearest と Lanczos の両方）。
 pub fn uri_from_luma(width: usize, height: usize, luma: &[u8]) -> Result<String> {
     if width == 0 || height == 0 || luma.len() < width * height {
-        bail!("画像の大きさが不正です");
+        bail!("{}", lang::t("qr.image_size_invalid"));
     }
     let mut last_error: Option<anyhow::Error> = None;
     for attempt in attempts() {
@@ -84,7 +86,7 @@ pub fn uri_from_luma(width: usize, height: usize, luma: &[u8]) -> Result<String>
             Err(error) => last_error = Some(error),
         }
     }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("QR コードが見つかりません")))
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!(lang::t("qr.not_found"))))
 }
 
 /// 試す順番: 等倍 → 2倍 nearest → 3倍 nearest → 2倍 Lanczos → 3倍 Lanczos。
@@ -109,7 +111,7 @@ fn decode_with(width: usize, height: usize, luma: &[u8], scale: Scale) -> Result
         (width, height, luma.to_vec())
     } else {
         let gray = image::GrayImage::from_raw(width as u32, height as u32, luma.to_vec())
-            .context("画像の大きさが不正です")?;
+            .context(lang::t("qr.image_size_invalid"))?;
         let filter = if scale.lanczos {
             image::imageops::FilterType::Lanczos3
         } else {
@@ -127,7 +129,7 @@ fn decode_with(width: usize, height: usize, luma: &[u8], scale: Scale) -> Result
     let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| pixels[y * w + x]);
     let grids = prepared.detect_grids();
     if grids.is_empty() {
-        bail!("QR コードが見つかりません");
+        bail!("{}", lang::t("qr.not_found"));
     }
     for grid in grids {
         let Ok((_meta, content)) = grid.decode() else {
@@ -138,7 +140,7 @@ fn decode_with(width: usize, height: usize, luma: &[u8], scale: Scale) -> Result
             return Ok(text.to_string());
         }
     }
-    bail!("QR は読めましたが dsbot://pair ではありません")
+    bail!("{}", lang::t("qr.not_pair_uri"))
 }
 
 #[cfg(test)]

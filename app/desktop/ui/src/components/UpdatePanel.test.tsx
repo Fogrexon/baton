@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 const harness = vi.hoisted(() => ({
   calls: [] as { cmd: string; args?: unknown }[],
@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 import { UpdatePanel } from "./UpdatePanel"
+import { i18n, setupI18n } from "../i18n"
 import { resetUpdateStore, setUpdateState } from "../lib/update"
 import type { UpdateState } from "../lib/types"
 
@@ -33,6 +34,11 @@ function state(patch: Partial<UpdateState>): UpdateState {
     ...patch,
   }
 }
+
+beforeAll(async () => {
+  setupI18n()
+  await i18n.changeLanguage("ja")
+})
 
 beforeEach(() => {
   resetUpdateStore()

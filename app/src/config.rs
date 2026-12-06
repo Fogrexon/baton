@@ -54,6 +54,9 @@ pub struct Config {
     /// 画面テーマ（system / dark / light）。
     #[serde(default)]
     pub theme: Option<String>,
+    /// UI とアプリ自身の文言の言語（auto / ja / en / zh）。未設定は auto。
+    #[serde(default)]
+    pub language: Option<String>,
     /// 更新を自動で確認する（既定 ON）。
     #[serde(default)]
     pub update_check: Option<bool>,
@@ -80,6 +83,7 @@ impl Default for Config {
             autostart: None,
             accent: None,
             theme: None,
+            language: None,
             update_check: None,
             update_apply: None,
             last_update_check: None,
