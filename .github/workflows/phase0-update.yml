@@ -92,7 +92,9 @@ jobs:
           $url = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-mingw.7z"
           Invoke-WebRequest -Uri $url -OutFile mesa.7z
           New-Item -ItemType Directory -Force .phase0/mesa | Out-Null
-          7z x mesa.7z -o.phase0/mesa -y | Out-Null
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) { $sevenZip = "7z" }
+          & $sevenZip x mesa.7z "-o$PWD\.phase0\mesa" -y | Out-Null
           Get-ChildItem .phase0/mesa/x64 -Filter *.dll | Select-Object -First 8 | ForEach-Object { Write-Host $_.Name }
 
       - name: run the Windows verification
