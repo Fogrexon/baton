@@ -104,6 +104,14 @@ sleep 8
 control show >/dev/null 2>&1 || true
 STATE="$(control state --wait 60)"
 show "state(before): ${STATE:0:200}"
+# wgpu が選んだアダプタ（backend / type / name）。Mesa の替わりは使っていない。
+RENDERER="$(printf '%s' "$STATE" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.state.renderer||"<none>")}catch{console.log("<none>")}})')"
+show "renderer: $RENDERER"
+# 画面が出ていることの証跡（撮れなくても判定は state と renderer で行う）。
+if command -v screencapture >/dev/null 2>&1; then
+  screencapture -x "$WORK/macos-gui.png" 2>/dev/null || true
+  [ -s "$WORK/macos-gui.png" ] && show "screenshot: $WORK/macos-gui.png" || show "screenshot: not captured"
+fi
 if [ -z "$STATE" ]; then
   pgrep -fl baton-desktop | lines || true
   tail -30 "$WORK/app.log" | lines || true
@@ -162,6 +170,7 @@ checks_ok=1
 [ "$VERSION_RUNNING" = "$VERSION_NEXT" ] || { show "NG: running version"; checks_ok=0; }
 [ "$CONFIG_BEFORE" = "$CONFIG_AFTER" ] || { show "NG: config changed"; checks_ok=0; }
 [ "$PERM" = "755" ] || { show "NG: permissions $PERM != 755"; checks_ok=0; }
+{ [ -n "$RENDERER" ] && [ "$RENDERER" != "<none>" ]; } || { show "NG: wgpu renderer unknown"; checks_ok=0; }
 
 {
   echo
@@ -170,6 +179,7 @@ checks_ok=1
   echo "config_before=$CONFIG_BEFORE"
   echo "config_after=$CONFIG_AFTER"
   echo "permissions=$PERM"
+  echo "renderer=$RENDERER"
   echo "quarantine=$QUAR"
   echo "lsui_element=$LSUI"
   echo "RESULT=$([ $checks_ok = 1 ] && echo PASS || echo FAIL)"

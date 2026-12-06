@@ -7,6 +7,8 @@
 #   A. 上書きインストール: アンインストール情報（DisplayName / DisplayVersion / UninstallString）、
 #      設定と鍵（config.json の sha256）、インストール先のファイル。
 #      そのあと egui 版を起動して、トレイ・ホットキー・単一インスタンス・自動起動・版。
+#      **Mesa（llvmpipe）は置かない。** wgpu が D3D12 → ソフトウェア（WARP）に落ちて
+#      起動できることが Phase 1 の確認項目。選んだアダプタ（backend / type / name）を残す。
 #   B. 既存クライアント（0.6.0 Tauri）の自動更新経路で 0.7.0-beta を受け取れるか
 #      （latest.json + 本物の鍵の署名 → NSIS /UPDATE）。
 #
@@ -17,8 +19,7 @@ param(
   [Parameter(Mandatory = $true)][string]$NewSetup,
   [Parameter(Mandatory = $true)][string]$FeedDir,
   [Parameter(Mandatory = $true)][string]$Work,
-  [int]$Port = 8788,
-  [string]$MesaDir = ""
+  [int]$Port = 8788
 )
 
 $ErrorActionPreference = "Stop"
@@ -174,13 +175,6 @@ try {
 
   Install-App $NewSetup
   $exeAfter = AppExe
-  # ソフトウェア GL（llvmpipe）をアプリの隣に置く。ランナーに OpenGL 2.0+ が無いため。
-  if ($MesaDir -ne "" -and (Test-Path $MesaDir)) {
-    Copy-Item "$MesaDir\*.dll" (Split-Path $exeAfter) -Force
-    Show "copied Mesa dlls: $((Get-ChildItem $MesaDir -Filter *.dll | Measure-Object).Count)"
-  }
-  $env:GALLIUM_DRIVER = "llvmpipe"
-  $env:LIBGL_ALWAYS_SOFTWARE = "1"
   $exeAfterHash = Sha $exeAfter
   $regAfter = UninstallRows
   foreach ($row in $regAfter) {
@@ -210,7 +204,7 @@ try {
   if ($null -eq $state) {
     $detail = ""
     if (Test-Path $appErr) { $detail = (Get-Content $appErr -Tail 3) -join " / " }
-    Show "egui 版が起動しない（GUI は未確認）: $detail"
+    Show "egui 版が起動しない（GUI 未確認）: $detail"
     $checks["gui_unverified"] = $detail
   } else {
   Show "version: $($state.version) / phase: $($state.phase)"
@@ -225,6 +219,28 @@ try {
   $checks["version_ok"] = ($state.version -eq "0.7.0-beta")
   $checks["paired_kept"] = $state.config.paired
   $checks["identity_kept"] = $state.config.identity
+
+  # wgpu が選んだアダプタ（Phase 1 の主目的）。候補の列挙は app-err.log にも出る。
+  $checks["renderer"] = if ($null -ne $state.renderer -and "$($state.renderer)" -ne "") { "$($state.renderer)" } else { "<none>" }
+  $checks["renderer_ok"] = ($checks["renderer"] -ne "<none>" -and $checks["renderer"] -ne "unknown")
+  Show "renderer: $($checks['renderer'])"
+  if (Test-Path $appErr) {
+    Get-Content $appErr | Where-Object { $_ -like "*wgpu adapter*" } | ForEach-Object { Show "log: $_" }
+  }
+  # 画面が出ていることの証跡（撮れなくても判定は state と renderer で行う）。
+  try {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+    $shot = Join-Path $Work "windows-gui.png"
+    $bmp.Save($shot, [System.Drawing.Imaging.ImageFormat]::Png)
+    $gfx.Dispose(); $bmp.Dispose()
+    Show "screenshot: $shot"
+  } catch {
+    Show "screenshot failed: $($_.Exception.Message)"
+  }
   $checks["tray"] = "<none>"
   if ($statusBy.ContainsKey("status.tray")) { $checks["tray"] = "$($statusBy['status.tray'].ok): $($statusBy['status.tray'].detail)" }
   $checks["hotkey"] = "<none>"
@@ -300,9 +316,6 @@ try {
   $checks["tauri_auto_update_replaced"] = $replaced
   $checks["tauri_auto_update_registry"] = if ($regAfterAuto.Count -gt 0) { $regAfterAuto[0].DisplayVersion } else { "<none>" }
   $checks["config_unchanged_auto"] = ($configAutoBefore -eq (Sha $configPath))
-  if ($MesaDir -ne "" -and (Test-Path $MesaDir)) {
-    Copy-Item "$MesaDir\*.dll" (Split-Path (AppExe)) -Force
-  }
   Start-Process -FilePath (AppExe) -ArgumentList "--show" | Out-Null
   $stateAfter = Wait-State 60
   if ($null -ne $stateAfter) {
@@ -322,10 +335,11 @@ try {
   $json = $checks | ConvertTo-Json -Depth 5
   Show "checks: $json"
   $ok = $true
-  foreach ($key in @("registry_present_after", "config_unchanged", "exe_replaced", "tauri_auto_update_ok")) {
+  foreach ($key in @("registry_present_after", "config_unchanged", "exe_replaced", "tauri_auto_update_ok", "version_ok", "renderer_ok")) {
     if (-not $checks[$key]) { $ok = $false; Show "NG: $key" }
   }
-  if (-not $checks["gui_unverified"] -and -not $checks["version_ok"]) { $ok = $false; Show "NG: version_ok" }
+  # Mesa を置かずに起動できることが Phase 1 の確認項目。起動できなければ FAIL。
+  if ($checks["gui_unverified"] -or $null -eq $state) { $ok = $false; Show "NG: the egui app did not start without Mesa" }
   Show ("RESULT: {0}" -f ($(if ($ok) { "PASS" } else { "FAIL" })))
   Write-Result
   if (-not $ok) { exit 1 }
