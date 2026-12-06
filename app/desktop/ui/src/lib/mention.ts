@@ -14,8 +14,6 @@ export type MentionCompletion = {
   value: string
   /** 続けて Tab を押したときの巡回状態（確定したら null）。 */
   cycle: MentionCycle | null
-  /** 1 件に確定したときの Bot 名（呼び側が `default_bot` に保存する）。 */
-  saveDefaultBot?: string
 }
 
 /** 入力の先頭が `@` で、まだ空白が入っていないときだけ補完の対象にする。 */
@@ -73,7 +71,8 @@ export function completeMention(
   const candidates = mentionCandidates(bots, prefix)
   if (candidates.length === 0) return null
   if (candidates.length === 1) {
-    return { value: `@${candidates[0]} `, cycle: null, saveDefaultBot: candidates[0] }
+    // `@` は「今回の宛先」だけ。既定の送信先（default_bot）には保存しない。
+    return { value: `@${candidates[0]} `, cycle: null }
   }
   if (cycle) {
     const index = (cycle.index + 1) % candidates.length

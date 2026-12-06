@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { Toaster, toast } from "sonner"
 import { useTranslation } from "react-i18next"
+import { persistsDefault, targetAfterSend } from "@/lib/target"
 import { windowHeightRequest } from "@/lib/window"
 import {
   completeMention,
@@ -106,6 +107,10 @@ export default function App() {
   const replySeq = React.useRef(0)
   // Tab 補完の巡回状態（入力が変わったら捨てる）。
   const mentionCycle = React.useRef<MentionCycle | null>(null)
+  // 既定の送信先（settings の state より新しいことがあるので ref でも持つ）。
+  const defaultBotRef = React.useRef<string | null>(null)
+  // 送信中（成功したときだけ送信先を既定へ戻す）。
+  const pendingSendRef = React.useRef(false)
 
   const pushReply = React.useCallback((bot: string, text: string) => {
     setReplies((before) => {
@@ -149,6 +154,11 @@ export default function App() {
         case "reply":
           pushReply(event.data.bot, event.data.text)
           setBusy(false)
+          if (pendingSendRef.current) {
+            pendingSendRef.current = false
+            // 成功した送信だけ、送信先を既定（未設定なら未設定）へ戻す。
+            setTarget((current) => targetAfterSend(true, current, defaultBotRef.current))
+          }
           break
         case "incoming":
           pushReply(event.data.bot, event.data.text)
@@ -157,6 +167,8 @@ export default function App() {
           setCards(event.data)
           break
         case "error": {
+          // 失敗した送信は宛先を残す（同じ宛先で再送できるように）。
+          pendingSendRef.current = false
           const wasPairing = pairingRef.current
           const message = describeError(event.data, wasPairing ? "pair" : "other")
           setStatus(message)
@@ -167,6 +179,8 @@ export default function App() {
           break
         }
         case "done":
+          // 返信を伴わない操作（status など）でフラグを残さない。
+          pendingSendRef.current = false
           setBusy(false)
           pairingRef.current = false
           setPairing((before) => (before.status === "waiting" ? finishPairing() : before))
@@ -214,6 +228,7 @@ export default function App() {
     if (settings) {
       document.documentElement.dataset.accent = settings.accent || "blue"
       // 起動時は設定の既定の送信先を使う（未設定なら選ぶまで送らない）。
+      defaultBotRef.current = settings.defaultBot || null
       setTarget((before) => before ?? (settings.defaultBot || null))
     }
   }, [settings])
@@ -293,6 +308,8 @@ export default function App() {
       const value = (target ? `@${target} ` : "") + text
       setInput("")
       setBusy(true)
+      // 返信が来たら送信先を既定へ戻す（失敗したときは戻さない）。
+      pendingSendRef.current = true
       // `pair` の単独入力と `pair dsbot://...` はどちらもバックエンドでペアリングになる。
       if (target === null && /^pair(\s|$)/.test(text.trim())) {
         startPairing()
@@ -349,8 +366,19 @@ export default function App() {
   const selectBot = (name: string) => {
     setTarget(name)
     setInput("")
-    // 最後に選んだ Bot を既定の送信先として保存する（他の設定は触らない）。
-    invoke("set_default_bot", { bot: name }).catch(() => undefined)
+    if (persistsDefault("list")) {
+      // 一覧の「送信先にする」は「既定を選ぶ」操作なので保存する。
+      defaultBotRef.current = name
+      invoke("set_default_bot", { bot: name }).catch(() => undefined)
+    }
+    inputRef.current?.focus()
+  }
+
+  /** `@` の候補一覧から選ぶ = 今回の送信だけの宛先（既定には保存しない）。 */
+  const selectTemporaryBot = (name: string) => {
+    setTarget(name)
+    setInput("")
+    mentionCycle.current = null
     inputRef.current?.focus()
   }
 
@@ -401,6 +429,7 @@ export default function App() {
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
+                      data-testid="target-chip"
                       onClick={() => {
                         setTarget(null)
                         inputRef.current?.focus()
@@ -453,13 +482,8 @@ export default function App() {
                     if (completion === null) return // 候補なし / @ なしは既定の Tab に任せる
                     event.preventDefault()
                     mentionCycle.current = completion.cycle
+                    // `@` は一時的な宛先。既定の送信先には保存しない（v0.6.2）。
                     setInput(completion.value)
-                    if (completion.saveDefaultBot !== undefined) {
-                      // 既存の `@Bot名` 確定と同じ経路で保存する。
-                      invoke("set_default_bot", { bot: completion.saveDefaultBot }).catch(
-                        () => undefined,
-                      )
-                    }
                   }}
                   placeholder={
                     target === null
@@ -521,7 +545,7 @@ export default function App() {
                         value={`bot ${name}`}
                         kind="bot"
                         id={name}
-                        onSelect={() => selectBot(name)}
+                        onSelect={() => selectTemporaryBot(name)}
                         icon={<Avatar name={name} />}
                         title={name}
                         subtitle={t("app.bot.send_to")}

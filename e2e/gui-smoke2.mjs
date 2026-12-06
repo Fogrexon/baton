@@ -561,7 +561,7 @@ try {
         typeof finalValue === 'string' && finalValue.trim() === '@秘書',
         `Tab 補完の結果が違う: ${JSON.stringify(finalValue)}`,
       )
-      // 補完で確定した送信先が default_bot に保存される（v0.6.1 の仕様）。
+      // v0.6.2: `@` は一時的な宛先なので、Tab 補完では default_bot を書き換えない。
       const saved = await waitFor(
         () => {
           try {
@@ -572,16 +572,91 @@ try {
         },
         { timeoutMs: 10_000, intervalMs: 300 },
       )
-      assert(saved === '秘書', `Tab 補完で default_bot が保存されない: ${JSON.stringify(saved)}`)
+      assert(
+        saved === '総指揮',
+        `Tab 補完が default_bot を書き換えている: ${JSON.stringify(saved)}`,
+      )
       // 候補一覧は消え、送信行が出る（`@名 文` を打てる状態）。
       const sendRow = await driver.waitForElement(
         `${testid('cmd-row')}[data-kind="action"][data-id="send"]`,
         { timeoutMs: 8_000 },
       )
       assert(sendRow !== undefined, 'Tab 補完後に送信行が出ない')
-      return { detail: `@秘 → ${finalValue} / default_bot=${saved}` }
+      return { detail: `@秘 → ${finalValue} / default_bot=${saved}（変更なし）` }
     } finally {
       // 失敗しても後続の段が空の一覧で詰まらないように、入力だけは戻す。
+      try {
+        await driver.clear(input)
+      } catch {}
+      await sleep(300)
+    }
+  })
+
+  // ── 3d. @ で選んだ宛先は送信後に既定へ戻る（v0.6.2）─────────────
+  await step('3d. @ で選んだ宛先は送信後に既定へ戻る', async () => {
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const input = await waitTestId('cmd-input')
+    assert(input !== undefined, 'cmd-input が見つからない')
+    const chip = () =>
+      driver.js(
+        'const el = document.querySelector(\'[data-testid="target-chip"]\'); return el ? el.innerText : ""',
+      )
+    try {
+      await driver.click(input)
+      await driver.clear(input)
+      // `@秘` の候補（秘書）を Enter で選ぶ = 今回の送信だけの宛先。
+      await driver.type(input, '@秘')
+      await waitFor(
+        async () => {
+          const list = await driver.js(
+            'return [...document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\')]' +
+              '.map((el) => el.getAttribute("data-id"))',
+          )
+          return Array.isArray(list) && list.length === 1 && list[0] === '秘書' ? list : undefined
+        },
+        { timeoutMs: 10_000, intervalMs: 300 },
+      )
+      await driver.keys(input, ['\uE007'])
+      await sleep(600)
+      const temporary = await chip()
+      show('target-temporary', temporary)
+      assert(
+        typeof temporary === 'string' && temporary.includes('秘書'),
+        `@ で選んだ宛先が一時的に入らない: ${JSON.stringify(temporary)}`,
+      )
+      const before = host.sent().length
+      await driver.type(input, 'e2e target revert')
+      await driver.keys(input, ['\uE007'])
+      const received = await waitFor(() => host.sent().includes('e2e target revert'), {
+        timeoutMs: 30_000,
+        intervalMs: 500,
+      })
+      assert(received !== undefined, '宛先つきの送信が模擬ホストに届かない')
+      // 返信が来たら既定（fixture は総指揮）へ戻る。
+      const restored = await waitFor(
+        async () => {
+          const text = await chip()
+          return typeof text === 'string' && text.includes('総指揮') ? text : undefined
+        },
+        { timeoutMs: 30_000, intervalMs: 500 },
+      )
+      show('target-restored', restored)
+      assert(
+        restored !== undefined,
+        `送信後に既定の送信先へ戻らない: ${JSON.stringify(await chip())}`,
+      )
+      // 一時的な宛先は default_bot を書き換えない。
+      const saved = JSON.parse(readFileSync(join(work, 'config.json'), 'utf8')).default_bot
+      assert(
+        saved === '総指揮',
+        `@ の宛先が default_bot に保存されている: ${JSON.stringify(saved)}`,
+      )
+      await screenshot('target-reverted')
+      return {
+        detail: `一時 ${temporary} → 送信成功後 ${restored} / default_bot=${saved} / 送信 ${host.sent().length - before} 件`,
+      }
+    } finally {
       try {
         await driver.clear(input)
       } catch {}

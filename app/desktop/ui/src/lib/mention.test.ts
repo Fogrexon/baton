@@ -32,15 +32,15 @@ describe("mentionTarget", () => {
 })
 
 describe("completeMention", () => {
-  it("confirms a single candidate and asks to save the default bot", () => {
+  it("confirms a single candidate", () => {
+    // `@` は一時的な宛先なので、既定の送信先は返さない（v0.6.2 で変更）。
     const result = completeMention("@秘", BOTS, null)
-    expect(result).toEqual({ value: "@秘書 ", cycle: null, saveDefaultBot: "秘書" })
+    expect(result).toEqual({ value: "@秘書 ", cycle: null })
   })
 
   it("confirms case-insensitively when only one candidate matches", () => {
     const result = completeMention("@PILOT2", BOTS, null)
     expect(result?.value).toBe("@Pilot2 ")
-    expect(result?.saveDefaultBot).toBe("Pilot2")
   })
 
   it("extends to the common prefix when several candidates match", () => {
