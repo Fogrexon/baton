@@ -94,8 +94,9 @@ jobs:
             $new = (Get-ChildItem .phase0/feed -Filter "*setup.exe" | Select-Object -First 1).FullName
             Write-Host "old: $old"
             Write-Host "new: $new"
-            powershell -NoProfile -File e2e/phase0/windows.ps1 -OldSetup $old -NewSetup $new -FeedDir .phase0/feed -Work .phase0/work -Port 8788
-            if ($LASTEXITCODE -ne 0) { throw "windows verification failed: $LASTEXITCODE" }
+            # pwsh で走らせる（Windows PowerShell 5.1 は UTF-8 のスクリプトを ANSI として読み、
+            # 日本語の文字列が壊れて構文エラーになる）。
+            & "$PWD/e2e/phase0/windows.ps1" -OldSetup $old -NewSetup $new -FeedDir ".phase0/feed" -Work ".phase0/work" -Port 8788
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
