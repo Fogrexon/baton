@@ -385,6 +385,11 @@ impl BatonApp {
             match request.cmd.as_str() {
                 "input" => ui::set_input(&mut self.ui, request.arg.as_deref().unwrap_or("")),
                 "enter" => self.ui.press_enter(&mut actions, now),
+                "tab" => {
+                    if !self.ui.press_tab(&mut actions) {
+                        println!("baton: tab had no completion");
+                    }
+                }
                 "select" => self
                     .ui
                     .select_row(request.arg.as_deref().unwrap_or(""), &mut actions, now),
@@ -479,6 +484,15 @@ impl BatonApp {
                         action,
                         values,
                     });
+                }
+                UiAction::SaveDefaultBot(bot) => {
+                    // Tab 補完で確定した Bot を保存する（送信先の状態は変えない）。
+                    if let Ok(mut config) = baton::config::load() {
+                        if config.default_bot.as_deref() != Some(bot.as_str()) {
+                            config.default_bot = Some(bot);
+                            let _ = baton::config::save(&config);
+                        }
+                    }
                 }
                 UiAction::SelectBot(bot) => {
                     if bot.is_empty() {

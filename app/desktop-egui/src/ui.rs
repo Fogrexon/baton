@@ -70,6 +70,8 @@ pub enum UiAction {
         values: serde_json::Value,
     },
     SelectBot(String),
+    /// Tab 補完で決まった Bot を `default_bot` に保存する（送信先 state は変えない）。
+    SaveDefaultBot(String),
     CheckUpdate,
     SaveSettings(SettingsDraft),
     Quit,
@@ -97,6 +99,8 @@ pub struct UiModel {
     pub view: ViewState,
     pub detail_key: String,
     pub draft: SettingsDraft,
+    /// Tab 補完の巡回状態（入力が変わったら捨てる）。
+    pub mention_cycle: Option<model::MentionCycle>,
     pub host: Option<String>,
     pub device: Option<String>,
     pub config_path: String,
@@ -141,6 +145,7 @@ impl UiModel {
             view: ViewState::default(),
             detail_key: String::new(),
             draft,
+            mention_cycle: None,
             host: config.host.as_ref().map(|host| host.name.clone()),
             device: config
                 .identity
@@ -332,6 +337,8 @@ impl UiModel {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)
                 || input.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)
         });
+        let tab_pressed = ctx.input(|input| input.key_pressed(egui::Key::Tab))
+            && !ctx.input(|input| input.modifiers.shift || input.modifiers.ctrl || input.modifiers.command || input.modifiers.alt);
         let down = ctx
             .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
         let up =
@@ -349,6 +356,25 @@ impl UiModel {
         if command_comma {
             self.screen = Screen::Settings;
             return;
+        }
+
+        if tab_pressed {
+            if let Screen::Palette = self.screen {
+                if let Some(completion) =
+                    model::complete_mention(&self.input, &self.bots, self.mention_cycle.as_ref())
+                {
+                    // 補完できるときだけ Tab を奪う（既定のフォーカス移動は壊さない）。
+                    ctx.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Tab);
+                    });
+                    self.input = completion.value;
+                    self.mention_cycle = completion.cycle;
+                    self.selected = Some(0);
+                    if let Some(bot) = completion.save_default_bot {
+                        actions.push(UiAction::SaveDefaultBot(bot));
+                    }
+                }
+            }
         }
 
         match self.screen.clone() {
@@ -634,6 +660,7 @@ impl UiModel {
         );
         if response.changed() {
             self.selected = Some(0);
+            self.mention_cycle = None;
         }
 
         let esc_rect = Rect::from_min_max(
@@ -1554,6 +1581,22 @@ impl UiModel {
         self.selected = Some(0);
     }
 
+    /// Tab を押したのと同じ（制御チャネルの `tab`）。
+    pub fn press_tab(&mut self, actions: &mut Vec<UiAction>) -> bool {
+        let Some(completion) =
+            model::complete_mention(&self.input, &self.bots, self.mention_cycle.as_ref())
+        else {
+            return false;
+        };
+        self.input = completion.value;
+        self.mention_cycle = completion.cycle;
+        self.selected = Some(0);
+        if let Some(bot) = completion.save_default_bot {
+            actions.push(UiAction::SaveDefaultBot(bot));
+        }
+        true
+    }
+
     pub fn back(&mut self) {
         self.back_to_palette();
     }
@@ -1656,6 +1699,8 @@ impl UiModel {
         }
     }
 
+    /// 高さだけを中身に合わせる。幅は「いまの窓の実サイズ」をそのまま使う
+    /// （窓サイズと描画領域を二重に管理しない。DPI は egui の論理座標に一本化）。
     fn apply_height(&mut self, ctx: &egui::Context, height: f32) {
         if (self.window_height - height).abs() < 2.0 {
             return;

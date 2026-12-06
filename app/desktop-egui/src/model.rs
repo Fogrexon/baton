@@ -187,7 +187,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
             kind: RowKind::Send,
             id: "send".to_string(),
             group: Group::Send,
-            title: match state.target {
+            title: match state.target.or_else(|| mention_target(state.input)) {
                 Some(target) => i18n::tf("app.send.title", &[("target", target)]),
                 None => i18n::t("app.send.title.none").to_string(),
             },
@@ -559,6 +559,109 @@ pub fn slider_bounds(spec: &InputSpec) -> Option<(f64, f64, f64)> {
     }
 }
 
+/* ---------------- @Bot名 の Tab 補完（v0.6.2 と同じ挙動） ---------------- */
+
+/// Tab で候補を巡回しているあいだの状態。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MentionCycle {
+    pub base: String,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MentionCompletion {
+    pub value: String,
+    pub cycle: Option<MentionCycle>,
+    /// 1 件に確定したときの Bot 名（`default_bot` に保存する）。
+    pub save_default_bot: Option<String>,
+}
+
+/// 入力に書かれた送信先（`@名 文` の `名`）。
+pub fn mention_target(input: &str) -> Option<&str> {
+    let rest = input.strip_prefix('@')?;
+    let name = rest.split(char::is_whitespace).next()?;
+    if name.is_empty() || name.len() == rest.len() {
+        return None;
+    }
+    Some(name)
+}
+
+/// 候補（部分一致。Tauri 版の一覧と同じ規則）。
+pub fn mention_candidates<'a>(bots: &'a [String], prefix: &str) -> Vec<&'a String> {
+    let needle = prefix.trim().to_lowercase();
+    bots.iter()
+        .filter(|name| name.to_lowercase().contains(&needle))
+        .collect()
+}
+
+fn common_prefix(names: &[&String]) -> String {
+    let Some(first) = names.first() else {
+        return String::new();
+    };
+    let mut prefix: Vec<char> = first.chars().collect();
+    for name in names.iter().skip(1) {
+        let other: Vec<char> = name.chars().collect();
+        let keep = prefix
+            .iter()
+            .zip(other.iter())
+            .take_while(|(a, b)| a.to_lowercase().to_string() == b.to_lowercase().to_string())
+            .count();
+        prefix.truncate(keep);
+    }
+    prefix.into_iter().collect()
+}
+
+/// Tab を押したときの結果。`None` なら「何もしない」（既定の Tab を奪わない）。
+pub fn complete_mention(
+    input: &str,
+    bots: &[String],
+    cycle: Option<&MentionCycle>,
+) -> Option<MentionCompletion> {
+    let prefix = match cycle {
+        Some(cycle) => cycle.base.as_str(),
+        None => mention_prefix(input)?,
+    };
+    let candidates = mention_candidates(bots, prefix);
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        let name = candidates[0].clone();
+        return Some(MentionCompletion {
+            value: format!("@{name} "),
+            cycle: None,
+            save_default_bot: Some(name),
+        });
+    }
+    if let Some(cycle) = cycle {
+        let index = (cycle.index + 1) % candidates.len();
+        return Some(MentionCompletion {
+            value: format!("@{}", candidates[index]),
+            cycle: Some(MentionCycle {
+                base: cycle.base.clone(),
+                index,
+            }),
+            save_default_bot: None,
+        });
+    }
+    let common = common_prefix(&candidates);
+    if common.chars().count() > prefix.chars().count() {
+        return Some(MentionCompletion {
+            value: format!("@{common}"),
+            cycle: None,
+            save_default_bot: None,
+        });
+    }
+    Some(MentionCompletion {
+        value: format!("@{}", candidates[0]),
+        cycle: Some(MentionCycle {
+            base: prefix.to_string(),
+            index: 0,
+        }),
+        save_default_bot: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,6 +918,48 @@ mod tests {
                 values: json!({ "confirmed": true }),
             })
         );
+    }
+
+    #[test]
+    fn tab_confirms_a_single_candidate_and_saves_it() {
+        let bots = vec!["総指揮".to_string(), "秘書".to_string(), "pilot".to_string()];
+        let result = complete_mention("@秘", &bots, None).unwrap();
+        assert_eq!(result.value, "@秘書 ");
+        assert_eq!(result.save_default_bot.as_deref(), Some("秘書"));
+        assert!(result.cycle.is_none());
+    }
+
+    #[test]
+    fn tab_extends_to_the_common_prefix_then_cycles() {
+        let bots = vec!["総指揮".to_string(), "総務".to_string()];
+        let first = complete_mention("@", &bots, None).unwrap();
+        assert_eq!(first.value, "@総");
+        assert!(first.cycle.is_none());
+
+        let mut cycle = None;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let result = complete_mention("@総", &bots, cycle.as_ref()).unwrap();
+            seen.push(result.value.clone());
+            cycle = result.cycle.clone();
+        }
+        assert_eq!(seen, vec!["@総指揮", "@総務", "@総指揮", "@総務"]);
+    }
+
+    #[test]
+    fn tab_does_nothing_without_candidates_or_a_mention() {
+        let bots = vec!["総指揮".to_string()];
+        assert!(complete_mention("@zzz", &bots, None).is_none());
+        // `@` が無い / 本文が始まっているときは既定の Tab を奪わない。
+        assert!(complete_mention("今日の予定", &bots, None).is_none());
+        assert!(complete_mention("@総指揮 今日の予定", &bots, None).is_none());
+    }
+
+    #[test]
+    fn mention_target_is_read_from_the_input() {
+        assert_eq!(mention_target("@総指揮 今日の予定"), Some("総指揮"));
+        assert_eq!(mention_target("@総指揮"), None);
+        assert_eq!(mention_target("今日の予定"), None);
     }
 
     #[test]
