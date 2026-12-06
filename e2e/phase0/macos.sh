@@ -91,22 +91,14 @@ show "installed: $APP version=$(plist_version "$APP")"
 
 # ── 起動して自動更新（beta2 の tar.gz）を受け取る ────────
 run_app() {
-  # LaunchServices 経由で起動する（直接 exec だと runner のセッションで窓が作られないことがある）。
-  # env は launchctl で GUI アプリに渡す。
-  launchctl setenv BATON_E2E 1
-  launchctl setenv BATON_CONFIG_DIR "$CONFIG_DIR"
-  launchctl setenv BATON_UPDATE_ENDPOINT "http://127.0.0.1:$PORT/latest.json"
-  # 窓を出した状態で起動する（隠したままだとフレームが回らず、更新の確認も走らない）。
-  open -n "$APP" --args --show >> "$WORK/app.log" 2>&1 || true
+  # runner のセッションでは `open` 経由だと env（BATON_E2E）が届かないことがある。
+  # 直接実行して --show で窓を出し、フレームが回るようにする。
+  BATON_E2E=1 \
+  BATON_CONFIG_DIR="$CONFIG_DIR" \
+  BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
+  "$APP/Contents/MacOS/baton-desktop" --show >> "$WORK/app.log" 2>&1 &
   sleep 3
-  if ! pgrep -f "Baton.app/Contents/MacOS/baton-desktop" >/dev/null; then
-    echo "open did not start the app; running the binary directly" >> "$WORK/app.log"
-    BATON_E2E=1 BATON_CONFIG_DIR="$CONFIG_DIR" \
-      BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
-      "$APP/Contents/MacOS/baton-desktop" --show >> "$WORK/app.log" 2>&1 &
-  fi
 }
-
 run_app
 sleep 8
 control show >/dev/null 2>&1 || true
