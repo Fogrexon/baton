@@ -189,7 +189,8 @@ try {
   Kill-App
   $env:BATON_E2E = "1"
   $env:BATON_CONFIG_DIR = $configDir
-  Start-Process -FilePath $exeAfter -WindowStyle Minimized | Out-Null
+  # 窓を出した状態で起動する（隠したままだとフレームが回らないことがある）。
+  Start-Process -FilePath $exeAfter -ArgumentList "--show" | Out-Null
   $state = Wait-State 90
   if ($null -eq $state) { Fail "egui 版の制御チャネルが上がらない（起動できていない）" }
   Show "version: $($state.version) / phase: $($state.phase)"
@@ -275,7 +276,7 @@ try {
   Kill-App
 
   $stateAfter = $null
-  Start-Process -FilePath (AppExe) -WindowStyle Minimized | Out-Null
+  Start-Process -FilePath (AppExe) -ArgumentList "--show" | Out-Null
   $stateAfter = Wait-State 90
   if ($null -eq $stateAfter) { Fail "自動更新後のアプリが起動しない" }
   Show "version after auto update: $($stateAfter.version)"
