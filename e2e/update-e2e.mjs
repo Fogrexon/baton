@@ -221,9 +221,11 @@ async function prepareLinuxBinary() {
   })
   if (result.code !== 0) throw new Error(`AppImage を展開できない: ${result.stderr.trim()}`)
   const root = join(dir, 'squashfs-root')
-  // まず素のバイナリ（ランナーの WebKit を使う = deb で入れたときと同じ条件）を試し、
-  // セッションが張れなければ AppRun（同梱ライブラリ）に切り替える。
-  const candidates = ['usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton', 'AppRun']
+  // AppRun（同梱ライブラリと WebKit の探索パスを用意する入口）を先に試す。素のバイナリは
+  // 同梱 WebKit の子プロセス（WebKitNetworkProcess）を spawn できずに即落ちる（0.6.1 で実測:
+  // "Failed to spawn child process .../webkit2gtk-4.1/WebKitNetworkProcess"）。
+  // 素のバイナリは AppRun が無いときの保険として残す。
+  const candidates = ['AppRun', 'usr/bin/baton-desktop', 'usr/bin/baton', 'usr/bin/Baton']
     .map((suffix) => join(root, suffix))
     .filter((path) => existsSync(path))
   const found = findExecutable(root)
@@ -245,6 +247,12 @@ async function prepareLinuxBinary() {
     await run('sh', ['-c', `"${candidates[0]}" >/dev/null 2>&1 & pid=$!; sleep 5; kill $pid 2>/dev/null; wait $pid 2>/dev/null; true`], {
       timeoutMs: 30_000,
     })
+    // ウォームアップの子（baton-desktop / WebKit のプロセス）は親を殺しても残る。
+    // 残すと単一インスタンスのソケットを握ったまま次の起動が即終了する。
+    await run('sh', ['-c', 'pkill -x baton-desktop; pkill -x WebKitWebProcess; pkill -x WebKitNetworkProcess; true'], {
+      timeoutMs: 15_000,
+    })
+    await sleep(1000)
     log('Linux: 起動のウォームアップを行った')
   }
 }
@@ -430,18 +438,49 @@ async function present(testid) {
   return safeJs(`return document.querySelector('[data-testid="${testid}"]') !== null`)
 }
 
-async function clickTestId(name, { timeoutMs = 20_000 } = {}) {
-  const element = await driver.waitForElement(`[data-testid="${name}"]`, { timeoutMs })
-  if (element === undefined) throw new Error(`data-testid="${name}" が見つからない`)
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await driver.click(element)
-      return
-    } catch (error) {
-      if (attempt >= 1) throw error
-      console.log(`    │ click retry (${name}): ${String(error?.message ?? error)}`)
-      await sleep(800)
+// アプリが入れ替わる（更新の適用）と WebDriver のセッションは切れる。それは失敗ではなく
+// 「更新が走った」の合図なので、そういう段では切れたことを許して繋ぎ直しに進む。
+const SESSION_DEAD =
+  /invalid session id|session deleted|session terminated|browser has closed|not connected to devtools|disconnected|no such window|chrome not reachable|target closed|page crash/i
+
+function isSessionDead(error) {
+  return SESSION_DEAD.test(String(error?.message ?? error))
+}
+
+async function clickTestId(name, { timeoutMs = 20_000, tolerateExit = false } = {}) {
+  try {
+    const element = await driver.waitForElement(`[data-testid="${name}"]`, { timeoutMs })
+    if (element === undefined) throw new Error(`data-testid="${name}" が見つからない`)
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await driver.click(element)
+        return 'clicked'
+      } catch (error) {
+        if (tolerateExit && isSessionDead(error)) {
+          log(`${name} を押した後にセッションが切れた（アプリが入れ替わる）`)
+          return 'exited'
+        }
+        if (attempt >= 1) throw error
+        console.log(`    │ click retry (${name}): ${String(error?.message ?? error)}`)
+        await sleep(800)
+      }
     }
+  } catch (error) {
+    if (tolerateExit && isSessionDead(error)) {
+      log(`${name} の前にセッションが切れた（アプリが入れ替わる）`)
+      return 'exited'
+    }
+    throw error
+  }
+}
+
+/** present の耐性版。セッションが切れていたら 'dead' を返す。 */
+async function presentOrDead(testid) {
+  try {
+    return await present(testid)
+  } catch (error) {
+    if (isSessionDead(error)) return 'dead'
+    throw error
   }
 }
 
@@ -499,54 +538,21 @@ async function reattachAfterInstall() {
     driver = nativeDriver.driver
     await driver.newEdgeSession('127.0.0.1:9222')
   } else {
-    await stopApp()
-    const target = appImagePath ? resolve(appImagePath) : resolve(appPath)
-    const after = readFileSync(target)
-    if (after.equals(baseline)) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
-    await startApp()
-  }
-  await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
-}
-
-async function restartAndReattach() {
-  await clickTestId('update-restart', { timeoutMs: 30_000 })
-  await sleep(3000)
-  await stopDriverOnly()
-  await waitFor(
-    async () => {
-      try {
-        await fetch('http://127.0.0.1:9222/json/version')
-        return true
-      } catch {
-        return undefined
-      }
-    },
-    { timeoutMs: 30_000, intervalMs: 1000 },
-  ).catch(() => undefined)
-
-  if (process.platform === 'win32') {
-    let devtools = await waitDevtools(90_000)
-    if (devtools === undefined) {
-      log('再起動後の WebView2 が無い → インストール済みの exe を起動し直す')
-      appProcess = launchGui(resolve(appPath), {
-        configDir: work,
-        env: { WIN_DEV_E2E: '1' },
-        args: ['--remote-debugging-port=9222'],
-      })
-      devtools = await waitDevtools(90_000)
-    }
-    if (devtools === undefined) throw new Error('再起動後の WebView2 に繋がらない')
-    nativeDriver = await startMsedgedriver(resolve(process.env.TAURI_NATIVE_DRIVER), {
-      log: (entry) => console.log(JSON.stringify(entry)),
-    })
-    driver = nativeDriver.driver
-    await driver.newEdgeSession('127.0.0.1:9222')
-  } else {
     // AppImage はファイルが置き換わる。旧プロセスを落として差し替わった AppImage を起動し直す。
+    // 差し替えは「終了してから書く」ので、ファイルが変わるまで待つ（直後に読むと旧版を掴む）。
     await stopApp()
     const target = appImagePath ? resolve(appImagePath) : resolve(appPath)
-    const after = readFileSync(target)
-    if (after.equals(baseline)) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
+    const replaced = await waitFor(
+      () => {
+        try {
+          return readFileSync(target).equals(baseline) ? undefined : true
+        } catch {
+          return undefined
+        }
+      },
+      { timeoutMs: 90_000, intervalMs: 1000 },
+    )
+    if (replaced !== true) throw new Error('AppImage が置き換わっていない（更新が適用されていない）')
     await startApp()
   }
   await driver.waitForElement('[data-testid="cmd-input"]', { timeoutMs: 60_000 })
@@ -607,7 +613,7 @@ async function main() {
       const bannerText = await driver.textContent('[data-testid="update-banner"]')
       if (!bannerText.includes(versionAuto)) throw new Error(`banner の版が違う: ${bannerText}`)
       await screenshot('banner')
-      await clickTestId('update-restart', { timeoutMs: 30_000 })
+      await clickTestId('update-restart', { timeoutMs: 30_000, tolerateExit: true })
       await sleep(3000)
       await reattachAfterInstall()
     } else {
@@ -657,14 +663,8 @@ async function main() {
     const started = Date.now()
     let outcome = undefined
     while (Date.now() - started < 300_000) {
-      if (await present('update-progress')) {
-        if (!sawProgress) await screenshot('settings-progress')
-        sawProgress = true
-      }
-      if (await present('update-restart')) {
-        outcome = 'banner'
-        break
-      }
+      // Windows の NSIS はダウンロード後に自分でアプリを落として入れ替える。DOM を読む前に
+      // DevTools の生存を見て、落ちていたら「入れ替えが走った」として扱う（読むとセッションが死ぬ）。
       if (process.platform === 'win32') {
         const alive = await fetch('http://127.0.0.1:9222/json/version')
           .then((response) => response.ok)
@@ -673,6 +673,24 @@ async function main() {
           outcome = 'exited'
           break
         }
+      }
+      const progress = await presentOrDead('update-progress')
+      if (progress === 'dead') {
+        outcome = 'exited'
+        break
+      }
+      if (progress) {
+        if (!sawProgress) await screenshot('settings-progress')
+        sawProgress = true
+      }
+      const ready = await presentOrDead('update-restart')
+      if (ready === 'dead') {
+        outcome = 'exited'
+        break
+      }
+      if (ready) {
+        outcome = 'banner'
+        break
       }
       await sleep(400)
     }
@@ -686,7 +704,7 @@ async function main() {
       if (!(await present('update-restart'))) throw new Error('再確認で ready が消えた')
       await screenshot('settings-ready')
       await closeSettings()
-      await clickTestId('update-restart', { timeoutMs: 30_000 })
+      await clickTestId('update-restart', { timeoutMs: 30_000, tolerateExit: true })
       await sleep(3000)
       await reattachAfterInstall()
     } else {
