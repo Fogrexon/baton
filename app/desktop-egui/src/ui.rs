@@ -738,7 +738,9 @@ impl UiModel {
 
     fn ui_row(&self, ui: &mut Ui, row: &Row, selected: bool, palette: &Palette) -> egui::Response {
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
+        // 行ごとに固定の Id を振る（data-testid 相当。あとで egui_kittest から引く）。
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+        let response = ui.interact(rect, egui::Id::new(row.widget_key()), Sense::click());
         if selected {
             theme::fill_rounded(ui, rect, theme::RADIUS_ROW, palette.row_selected);
         } else if response.hovered() {
