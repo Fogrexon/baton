@@ -66,7 +66,7 @@ jobs:
           # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
           app/desktop/ui/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
-            ".phase0/feed/$(basename "$nsis")
+            ".phase0/feed/$(basename "$nsis")"
           ls -l .phase0/feed
           node -e '
           const fs = require("fs");
