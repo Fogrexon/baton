@@ -1,21 +1,29 @@
-//! Baton 0.7.0 Phase 0 — egui + eframe の最小構成。
+//! Baton 0.7.0 Phase 1 — Rust only（egui + eframe）のランチャー。
 //!
 //! WebView を使わない。トレイ・ホットキー・通知・単一インスタンス・自動起動・更新を
 //! Tauri プラグイン無しで動かし、失敗は画面に出す。
 //!
-//! TODO(Phase 1): 既定の送信先を持たない仕様（`config.default_bot`、未設定なら
-//! 「送信先を選ぶ」・素の文は送らない、最後に選んだ Bot を保存）をここでも実装する。
-//! Phase 0 は起動画面だけで、送信の UI を持っていない。
+//! 描画は **wgpu**（D3D12 / Metal / Vulkan / GL）。OpenGL 2.0+ が無い環境でも
+//! ソフトウェアアダプタ（Windows の WARP など）に落ちて動く。
 
 mod control;
 mod fonts;
+mod i18n;
+mod model;
 mod platform;
 mod text;
+mod theme;
+mod ui;
 mod updater;
+
+use std::time::SystemTime;
 
 use eframe::egui;
 use serde_json::json;
 
+use baton::launcher::Action;
+use baton::worker::{Event, Request, Worker};
+use ui::{UiAction, UiModel};
 use updater::{Phase, Updater};
 
 fn main() -> eframe::Result<()> {
@@ -36,6 +44,8 @@ fn main() -> eframe::Result<()> {
     let _ = control::start();
 
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: wgpu_configuration(),
         viewport: egui::ViewportBuilder::default()
             .with_title("Baton")
             .with_inner_size([800.0, 420.0])
@@ -56,6 +66,71 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+/// wgpu の設定。**どのアダプタを選んだかを必ずログに出す**（GPU 無し Windows の実証用）。
+///
+/// 既定の選択はハードウェア GPU を優先するが、無い環境（CI の windows-latest、
+/// GPU ドライバの無い VM / RDP）では D3D12 のソフトウェアアダプタ（WARP）に落ちる。
+/// ここでは「surface に出せるアダプタ」を全部候補にし、GPU → 仮想 → CPU の順で選ぶ。
+fn wgpu_configuration() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::wgpu;
+
+    let mut config = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+        setup.power_preference = wgpu::PowerPreference::HighPerformance;
+        // GL しか無い環境（Vulkan の無い VM）も候補にする。
+        setup.instance_descriptor.backends = wgpu::Backends::all();
+        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+            for adapter in adapters {
+                let info = adapter.get_info();
+                eprintln!(
+                    "baton: wgpu adapter candidate: backend={:?} type={:?} name={} driver={}",
+                    info.backend, info.device_type, info.name, info.driver
+                );
+            }
+            let mut scored: Vec<(u8, usize)> = adapters
+                .iter()
+                .enumerate()
+                .filter(|(_, adapter)| {
+                    surface
+                        .map(|surface| adapter.is_surface_supported(surface))
+                        .unwrap_or(true)
+                })
+                .map(|(index, adapter)| {
+                    let score = match adapter.get_info().device_type {
+                        wgpu::DeviceType::DiscreteGpu => 0,
+                        wgpu::DeviceType::IntegratedGpu => 1,
+                        wgpu::DeviceType::VirtualGpu => 2,
+                        wgpu::DeviceType::Cpu => 3,
+                        wgpu::DeviceType::Other => 4,
+                    };
+                    (score, index)
+                })
+                .collect();
+            scored.sort_by_key(|(score, _)| *score);
+            let Some((_, index)) = scored.first() else {
+                return Err("no surface-compatible wgpu adapter".to_string());
+            };
+            let adapter = &adapters[*index];
+            let info = adapter.get_info();
+            eprintln!(
+                "baton: wgpu adapter selected: backend={:?} type={:?} name={}",
+                info.backend, info.device_type, info.name
+            );
+            Ok(wgpu::Adapter::clone(adapter))
+        }));
+    }
+    config
+}
+
+fn adapter_label(cc: &eframe::CreationContext<'_>) -> Option<String> {
+    let render_state = cc.wgpu_render_state.as_ref()?;
+    let info = render_state.adapter.get_info();
+    Some(format!(
+        "{:?} / {:?} / {}",
+        info.backend, info.device_type, info.name
+    ))
+}
+
 #[derive(Clone)]
 struct StatusRow {
     label: &'static str,
@@ -64,16 +139,10 @@ struct StatusRow {
 }
 
 struct BatonApp {
-    show: bool,
-    language: String,
-    statuses: Vec<StatusRow>,
+    ui: UiModel,
+    worker: Worker,
     updater: Updater,
-    fonts: fonts::FontReport,
-    config_path: String,
-    paired: Option<String>,
-    identity: bool,
-    identity_device: Option<String>,
-    config_error: Option<String>,
+    statuses: Vec<StatusRow>,
     tray: Option<platform::Tray>,
     tray_error: Option<String>,
     hotkey: Option<platform::Hotkey>,
@@ -82,24 +151,33 @@ struct BatonApp {
     autostart: Option<bool>,
     focused: Option<bool>,
     quit: bool,
+    renderer: Option<String>,
+    config_error: Option<String>,
 }
-
-static LANG_CHOICES: &[(&str, &str)] = &[("ja", "日本語"), ("en", "English"), ("zh", "简体中文")];
 
 impl BatonApp {
     fn new(cc: &eframe::CreationContext<'_>, show: bool) -> Self {
         control::set_waker(cc.egui_ctx.clone());
         let fonts = fonts::install(&cc.egui_ctx);
-        let language = baton::lang::current().code().to_string();
         let loaded = baton::config::load();
         let config_error = loaded.as_ref().err().map(|error| format!("{error:#}"));
         let config = loaded.unwrap_or_default();
         let config_path = baton::config::config_path()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|_| "-".to_string());
-        let paired = config.host.as_ref().map(|host| host.name.clone());
-        let identity = config.identity.is_some();
-        let identity_device = config.identity.as_ref().map(|id| id.device_id.clone());
+        let renderer = adapter_label(cc);
+
+        let system_dark = cc
+            .egui_ctx
+            .input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
+        let palette = theme::palette(config.theme.as_deref(), system_dark)
+            .with_accent(config.accent.as_deref());
+        if let Some(code) = config.language.as_deref() {
+            baton::lang::set_override(baton::lang::Lang::parse(code));
+        }
+
+        let mut ui = UiModel::new(env!("CARGO_PKG_VERSION"), palette, &config, config_path);
+        ui.show = show;
 
         let mut statuses = Vec::new();
         statuses.push(StatusRow {
@@ -107,7 +185,6 @@ impl BatonApp {
             ok: Some(true),
             detail: "800x420 / frameless / transparent / always on top".to_string(),
         });
-        // トレイ・ホットキーはイベントループが動いてから作る（最初のフレームで）。
         statuses.push(StatusRow {
             label: "status.tray",
             ok: None,
@@ -147,18 +224,20 @@ impl BatonApp {
                 "off".to_string()
             },
         });
+        statuses.push(StatusRow {
+            label: "status.renderer",
+            ok: Some(renderer.is_some()),
+            detail: renderer.clone().unwrap_or_else(|| "unknown".to_string()),
+        });
+
+        let worker = baton::worker::spawn();
+        let _ = worker.tx.send(Request::Refresh);
 
         let mut app = Self {
-            show,
-            language,
-            statuses,
+            ui,
+            worker,
             updater: Updater::new(),
-            fonts,
-            config_path,
-            paired,
-            identity,
-            identity_device,
-            config_error,
+            statuses,
             tray: None,
             tray_error: None,
             hotkey: None,
@@ -167,6 +246,8 @@ impl BatonApp {
             autostart: None,
             focused: None,
             quit: false,
+            renderer,
+            config_error,
         };
         app.register_hotkey();
         Self::detect_autostart(&mut app);
@@ -194,11 +275,7 @@ impl BatonApp {
         match platform::autostart_enabled() {
             Ok(enabled) => {
                 app.autostart = Some(enabled);
-                app.set_status(
-                    "status.autostart",
-                    Some(true),
-                    status_bool(enabled),
-                );
+                app.set_status("status.autostart", Some(true), status_bool(enabled));
             }
             Err(error) => {
                 app.set_status("status.autostart", Some(false), error);
@@ -230,23 +307,57 @@ impl BatonApp {
     }
 
     fn toggle_window(&mut self, ctx: &egui::Context) {
-        self.show = !self.show;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.show));
-        if self.show {
+        self.ui.show = !self.ui.show;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.ui.show));
+        if self.ui.show {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.ui.request_input_focus();
         }
     }
 
-    fn handle_language_change(&mut self, ctx: &egui::Context, code: &str) {
-        self.language = code.to_string();
-        if let Some(lang) = baton::lang::Lang::parse(code) {
-            baton::lang::set_override(Some(lang));
-            if let Ok(mut config) = baton::config::load() {
-                config.language = Some(code.to_string());
-                let _ = baton::config::save(&config);
-            }
+    fn set_visible(&mut self, ctx: &egui::Context, visible: bool) {
+        self.ui.show = visible;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+        if visible {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.ui.request_input_focus();
         }
-        // ステータスの文言を作り直す。
+    }
+
+    /// 設定の保存（言語・テーマ・アクセント・既定の送信先・監視 Bot）。
+    fn save_settings(&mut self, ctx: &egui::Context, draft: ui::SettingsDraft) {
+        let mut config = match baton::config::load() {
+            Ok(config) => config,
+            Err(error) => {
+                self.ui.toast(format!("{error:#}"), ui_time(ctx));
+                return;
+            }
+        };
+        config.language = Some(draft.language.clone());
+        config.theme = Some(draft.theme.clone());
+        config.accent = Some(draft.accent.clone());
+        config.default_bot = draft.default_bot.clone();
+        config.watch_bot = draft.watch_bot.clone();
+        if let Err(error) = baton::config::save(&config) {
+            self.ui.toast(format!("{error:#}"), ui_time(ctx));
+            return;
+        }
+        baton::lang::set_override(baton::lang::Lang::parse(&draft.language));
+        self.ui.set_language(&draft.language);
+        // 言語・テーマ・アクセントは即時に反映する。
+        let system_dark = ctx
+            .input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
+        let palette = theme::palette(Some(&draft.theme), system_dark)
+            .with_accent(Some(&draft.accent));
+        self.ui.palette = palette;
+        self.ui.target = draft.default_bot.clone();
+        self.updater.relocalize();
+        self.rebuild_texts();
+        ctx.request_repaint();
+    }
+
+    /// 言語が変わったら、状態行の文言を作り直す。
+    fn rebuild_texts(&mut self) {
         let entries: Vec<(String, Option<bool>, String)> = self
             .statuses
             .iter()
@@ -255,22 +366,6 @@ impl BatonApp {
         for (label, ok, detail) in entries {
             self.set_status(&label, ok, detail);
         }
-        if let Some(hotkey) = &self.hotkey {
-            let label = hotkey.label.clone();
-            self.set_status("status.hotkey", Some(true), label);
-        }
-        if let Some(error) = &self.tray_error {
-            let error = error.clone();
-            self.set_status("status.tray", Some(false), error);
-        }
-        if let Some(error) = &self.hotkey_error {
-            let error = error.clone();
-            self.set_status("status.hotkey", Some(false), error);
-        }
-        if let Some(enabled) = self.autostart {
-            let detail = status_bool(enabled);
-            self.set_status("status.autostart", Some(true), detail);
-        }
         if self.notification.is_none() {
             self.set_status(
                 "status.notification",
@@ -278,25 +373,28 @@ impl BatonApp {
                 text::t("status.not_tested").to_string(),
             );
         }
-        self.updater.relocalize();
-        ctx.request_repaint();
+        if let Some(enabled) = self.autostart {
+            self.set_status("status.autostart", Some(true), status_bool(enabled));
+        }
     }
 
-    fn handle_commands(&mut self, ctx: &egui::Context) {
+    fn handle_control(&mut self, ctx: &egui::Context) {
+        let now = ui_time(ctx);
+        let mut actions = Vec::new();
         for request in control::take_commands() {
             match request.cmd.as_str() {
+                "input" => ui::set_input(&mut self.ui, request.arg.as_deref().unwrap_or("")),
+                "enter" => self.ui.press_enter(&mut actions, now),
+                "select" => self
+                    .ui
+                    .select_row(request.arg.as_deref().unwrap_or(""), &mut actions, now),
+                "back" => self.ui.back(),
+                "settings" => self.ui.open_settings(),
                 "check" => self.updater.check(),
                 "download" => self.updater.download(),
                 "cancel" => self.updater.cancel(),
-                "show" => {
-                    self.show = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                "hide" => {
-                    self.show = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                }
+                "show" => self.set_visible(ctx, true),
+                "hide" => self.set_visible(ctx, false),
                 "quit" => {
                     self.quit = true;
                 }
@@ -316,7 +414,13 @@ impl BatonApp {
                 }
                 "language" => {
                     if let Some(code) = request.arg.clone() {
-                        self.handle_language_change(ctx, &code);
+                        if let Some(lang) = baton::lang::Lang::parse(&code) {
+                            baton::lang::set_override(Some(lang));
+                        }
+                        self.ui.set_language(&code);
+                        self.updater.relocalize();
+                        self.rebuild_texts();
+                        ctx.request_repaint();
                     }
                 }
                 "autostart" => {
@@ -333,6 +437,86 @@ impl BatonApp {
                 }
                 _ => {}
             }
+        }
+        self.apply(ctx, actions);
+    }
+
+    /// 画面から出てきた操作を実行する。
+    fn apply(&mut self, ctx: &egui::Context, actions: Vec<UiAction>) {
+        for action in actions {
+            match action {
+                UiAction::Send(input) => {
+                    let parsed = baton::launcher::parse_action(&input);
+                    if matches!(parsed, Action::Empty) {
+                        continue;
+                    }
+                    if self.worker.tx.send(Request::Action(parsed)).is_err() {
+                        self.ui.toast("worker is gone", ui_time(ctx));
+                    }
+                }
+                UiAction::AnswerQuestion {
+                    session_id,
+                    question_id,
+                    selected,
+                    custom,
+                } => {
+                    let _ = self.worker.tx.send(Request::AnswerQuestion {
+                        session_id,
+                        question_id,
+                        selected,
+                        custom,
+                    });
+                }
+                UiAction::AnswerView {
+                    session_id,
+                    view_id,
+                    action,
+                    values,
+                } => {
+                    let _ = self.worker.tx.send(Request::AnswerView {
+                        session_id,
+                        view_id,
+                        action,
+                        values,
+                    });
+                }
+                UiAction::SelectBot(bot) => {
+                    if bot.is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut config) = baton::config::load() {
+                        // 最後に選んだ Bot を既定の送信先として保存する（他の設定は触らない）。
+                        config.default_bot = Some(bot);
+                        let _ = baton::config::save(&config);
+                    }
+                }
+                UiAction::CheckUpdate => self.updater.check(),
+                UiAction::SaveSettings(draft) => self.save_settings(ctx, draft),
+                UiAction::Quit => self.quit = true,
+                UiAction::Copy(text) => ctx.copy_text(text),
+                UiAction::Hide => self.set_visible(ctx, false),
+            }
+        }
+    }
+
+    fn drain_events(&mut self, ctx: &egui::Context) {
+        let now = SystemTime::now();
+        let time = ui_time(ctx);
+        loop {
+            let event = match self.worker.rx.try_recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            };
+            if let Event::Incoming { bot, text } = &event {
+                let visible = self.ui.show;
+                if !visible {
+                    let _ = platform::notify(
+                        &baton::lang::tf("notify.new_from", &[bot]),
+                        &text.chars().take(180).collect::<String>(),
+                    );
+                }
+            }
+            self.ui.on_event(event, now, time);
         }
     }
 
@@ -353,8 +537,9 @@ impl BatonApp {
             .collect();
         control::publish(json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "language": self.language,
+            "language": baton::lang::current().code(),
             "phase": self.updater.phase.as_str(),
+            "renderer": self.renderer,
             "update": {
                 "version": self.updater.version,
                 "message": self.updater.message,
@@ -364,174 +549,20 @@ impl BatonApp {
                 "endpoint": self.updater.endpoint,
             },
             "config": {
-                "path": self.config_path,
-                "paired": self.paired,
-                "identity": self.identity,
-                "device": self.identity_device,
+                "path": self.ui.config_path,
+                "paired": self.ui.host,
+                "identity": self.ui.device.is_some(),
+                "device": self.ui.device,
                 "error": self.config_error,
             },
             "status": status,
-            "fonts": {
-                "japanese": self.fonts.japanese,
-                "chinese": self.fonts.chinese,
-                "note": self.fonts.note,
-            },
+            "ui": self.ui.snapshot(),
         }));
     }
+}
 
-    fn ui_header(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Baton");
-            ui.label(egui::RichText::new(env!("CARGO_PKG_VERSION")).weak());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(text::t("ui.hide")).clicked() {
-                    self.show = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                }
-                if ui.button(text::t("ui.quit")).clicked() {
-                    self.quit = true;
-                }
-                let label = LANG_CHOICES
-                    .iter()
-                    .find(|(code, _)| *code == self.language)
-                    .map(|(_, name)| *name)
-                    .unwrap_or("日本語");
-                egui::ComboBox::from_id_salt("language")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        for (code, name) in LANG_CHOICES {
-                            if ui
-                                .selectable_label(self.language == *code, *name)
-                                .clicked()
-                            {
-                                self.handle_language_change(ctx, code);
-                            }
-                        }
-                    });
-            });
-        });
-        ui.separator();
-    }
-
-    fn ui_status(&self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new(text::t("status.title")).strong());
-        egui::Grid::new("status-grid")
-            .num_columns(3)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                for row in &self.statuses {
-                    let (color, mark) = match row.ok {
-                        Some(true) => (egui::Color32::from_rgb(0x4a, 0xde, 0x80), "●"),
-                        Some(false) => (egui::Color32::from_rgb(0xf8, 0x71, 0x71), "●"),
-                        None => (egui::Color32::from_rgb(0xf0, 0xb4, 0x3c), "○"),
-                    };
-                    ui.label(egui::RichText::new(mark).color(color));
-                    ui.label(text::t(row.label));
-                    ui.add_sized(
-                        [360.0, 16.0],
-                        egui::Label::new(egui::RichText::new(&row.detail).weak()).truncate(),
-                    )
-                    .on_hover_text(&row.detail);
-                    ui.end_row();
-                }
-            });
-    }
-
-    fn ui_update(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(text::t("ui.update_title")).strong());
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} {}",
-                    text::t("ui.version"),
-                    env!("CARGO_PKG_VERSION")
-                ))
-                .weak(),
-            );
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.updater.busy(), egui::Button::new(text::t("ui.check_update")))
-                .clicked()
-            {
-                self.updater.check();
-            }
-            if ui
-                .add_enabled(
-                    self.updater.phase == Phase::Available && self.updater.can_self_update,
-                    egui::Button::new(text::t("ui.install_update")),
-                )
-                .clicked()
-            {
-                self.updater.download();
-            }
-            if ui
-                .add_enabled(
-                    matches!(self.updater.phase, Phase::Downloading),
-                    egui::Button::new(text::t("ui.cancel")),
-                )
-                .clicked()
-            {
-                self.updater.cancel();
-            }
-            if ui
-                .add_enabled(self.updater.phase == Phase::Ready, egui::Button::new(text::t("ui.restart")))
-                .clicked()
-            {
-                if let Ok(()) = updater::relaunch() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    self.quit = true;
-                }
-            }
-            if !self.updater.can_self_update {
-                if ui.button(text::t("ui.open_page")).clicked() {
-                    updater::open_release_page();
-                }
-            }
-        });
-        if self.updater.phase == Phase::Downloading {
-            let total = self.updater.total.unwrap_or(0);
-            let fraction = if total > 0 {
-                self.updater.downloaded as f32 / total as f32
-            } else {
-                0.0
-            };
-            ui.add(
-                egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                    .show_percentage()
-                    .desired_width(320.0),
-            );
-        }
-        if !self.updater.message.is_empty() {
-            ui.label(&self.updater.message);
-        }
-        if !self.updater.notes.is_empty() && self.updater.phase == Phase::Available {
-            ui.collapsing(text::t("ui.notes"), |ui| {
-                ui.label(&self.updater.notes);
-            });
-        }
-    }
-
-    fn ui_config(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(text::t("ui.config")).strong());
-            ui.label(egui::RichText::new(&self.config_path).weak());
-        });
-        ui.horizontal(|ui| {
-            ui.label(match &self.paired {
-                Some(name) => {
-                    format!("{}: {name}", text::t("ui.paired"))
-                }
-                None => text::t("ui.unpaired").to_string(),
-            });
-            ui.label("・");
-            ui.label(if self.identity {
-                text::t("ui.identity_present")
-            } else {
-                text::t("ui.identity_missing")
-            });
-        });
-    }
+fn ui_time(ctx: &egui::Context) -> f64 {
+    ctx.input(|input| input.time)
 }
 
 fn status_bool(value: bool) -> String {
@@ -570,21 +601,19 @@ impl eframe::App for BatonApp {
             self.toggle_window(ctx);
         }
         if platform::take_show_request() {
-            self.show = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.set_visible(ctx, true);
         }
         if let Some("quit") = platform::poll_tray() {
             self.quit = true;
         }
-        self.handle_commands(ctx);
+        self.handle_control(ctx);
+        self.drain_events(ctx);
 
         // フォーカスを失ったら隠す（試験では WIN_DEV_NO_AUTOHIDE=1 で無効）。
         let focused = ctx.input(|input| input.viewport().focused);
         if let (Some(false), Some(true)) = (focused, self.focused) {
             if std::env::var("WIN_DEV_NO_AUTOHIDE").is_err() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                self.show = false;
+                self.set_visible(ctx, false);
             }
         }
         if focused.is_some() {
@@ -603,25 +632,12 @@ impl eframe::App for BatonApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let rect = ui.max_rect().shrink(6.0);
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(14),
-            egui::Color32::from_rgba_unmultiplied(0x14, 0x18, 0x20, 246),
-        );
-        let inner = rect.shrink(16.0);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            self.ui_header(&ctx, ui);
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.ui_status(ui);
-                ui.add_space(8.0);
-                ui.separator();
-                self.ui_update(&ctx, ui);
-                ui.add_space(8.0);
-                ui.separator();
-                self.ui_config(ui);
-            });
-        });
+        let now = ui_time(&ctx);
+        let actions = self.ui.show(ui, now);
+        self.apply(&ctx, actions);
+
+        if !self.ui.show {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 }
-

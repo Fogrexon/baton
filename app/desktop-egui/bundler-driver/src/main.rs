@@ -5,7 +5,7 @@
 //! <dir> に `baton-desktop`（Windows は `.exe`）を置いておくと、
 //! AppImage / NSIS などを <dir> 配下に作る。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri_bundler::{
     AppCategory, BundleBinary, BundleSettings, PackageSettings, PackageType, SettingsBuilder,
@@ -85,6 +85,7 @@ fn main() {
             for bundle in bundles {
                 for path in bundle.bundle_paths {
                     println!("bundle: {}", path.display());
+                    mark_lsuielement(&path);
                 }
             }
         }
@@ -92,5 +93,39 @@ fn main() {
             eprintln!("bundle: {error}");
             std::process::exit(1);
         }
+    }
+}
+
+/// macOS は Dock に出さない（トレイ常駐のランチャー）。
+///
+/// `.app/Contents/Info.plist` の `LSUIElement` を立てる。tauri-bundler は
+/// 非 Tauri バイナリでも .app を作れるが、この項目は設定できないので後から足す。
+/// PlistBuddy は macOS に標準で入っている（依存を増やさない）。
+fn mark_lsuielement(path: &Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    if path.extension().and_then(|value| value.to_str()) != Some("app") {
+        return;
+    }
+    let plist = path.join("Contents/Info.plist");
+    if !plist.exists() {
+        eprintln!("no Info.plist in {}", path.display());
+        return;
+    }
+    let status = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Delete :LSUIElement"])
+        .arg(&plist)
+        .status();
+    // 無い場合 Delete は失敗する（それが普通）。
+    let _ = status;
+    match std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Add :LSUIElement bool true"])
+        .arg(&plist)
+        .status()
+    {
+        Ok(status) if status.success() => println!("LSUIElement: {}", plist.display()),
+        Ok(status) => eprintln!("LSUIElement failed ({status}): {}", plist.display()),
+        Err(error) => eprintln!("cannot run PlistBuddy: {error}"),
     }
 }

@@ -4,7 +4,7 @@
 name = "baton-desktop-egui"
 version = "0.7.0-beta"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.95"
 description = "Baton desktop launcher (egui / Rust only, Phase 0)"
 license = "MIT"
 publish = false
@@ -15,14 +15,21 @@ path = "src/main.rs"
 
 [dependencies]
 baton = { path = ".." }
+# 描画は wgpu（D3D12 / Metal / Vulkan / GL）。OpenGL 2.0+ が無い環境でも
+# ソフトウェアアダプタ（Windows の WARP）に落ちて起動できる。
 eframe = { version = "0.38", default-features = false, features = [
   "default_fonts",
-  "glow",
+  "wgpu",
   "accesskit",
+  "links",
   "x11",
   "wayland",
 ] }
 egui = "0.38"
+# 返信詳細の Markdown（画像読み込みは使わないので切る）。
+egui_commonmark = { version = "0.27", default-features = false, features = [
+  "pulldown_cmark",
+] }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 global-hotkey = "0.11"
 notify-rust = "4.19"

@@ -1,0 +1,849 @@
+//! 画面の状態と、描画から独立した判断。
+//!
+//! ここには egui を触らない純粋な処理だけを置く（テストはこの層で書く）。
+//! v0.6.1 の仕様をそのまま持つ: **既定の送信先は無い**。送信先は `@Bot名` か
+//! 一覧の「送信先にする」で選び、`config.default_bot` に保存する。
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use baton::cards::{CardAction, Cards, FormSpec, InputSpec, QuestionCard, ViewCard};
+use serde_json::Value;
+
+use crate::i18n;
+
+/// 最近の返信（DS Bot から届いた本文）。Markdown として描画する。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    pub id: u64,
+    pub bot: String,
+    pub text: String,
+    pub at: SystemTime,
+}
+
+/// push 遷移で開いている詳細。`None` はコマンドパレット。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Detail {
+    Question(QuestionCard),
+    View(ViewCard),
+    Reply(Reply),
+}
+
+impl Detail {
+    /// data-testid 相当の識別子（egui のウィジェット id に使う）。
+    pub fn key(&self) -> String {
+        match self {
+            Detail::Question(card) => format!("detail:question:{}", card.id),
+            Detail::View(card) => format!("detail:view:{}", card.id),
+            Detail::Reply(reply) => format!("detail:reply:{}", reply.id),
+        }
+    }
+
+    pub fn bot(&self) -> &str {
+        match self {
+            Detail::Question(card) => &card.bot,
+            Detail::View(card) => &card.bot,
+            Detail::Reply(reply) => &reply.bot,
+        }
+    }
+
+    /// パンくずの 2 つ目（Bot 名の隣）。
+    pub fn crumb(&self) -> String {
+        match self {
+            Detail::Question(card) => card.question.clone(),
+            Detail::View(card) => card.title.clone(),
+            Detail::Reply(_) => i18n::t("detail.reply").to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Send,
+    Card,
+    Reply,
+    Bot,
+    Action,
+}
+
+impl RowKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RowKind::Send => "send",
+            RowKind::Card => "card",
+            RowKind::Reply => "reply",
+            RowKind::Bot => "bot",
+            RowKind::Action => "action",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Send,
+    Bots,
+    Questions,
+    Replies,
+    Output,
+    Actions,
+}
+
+impl Group {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Group::Send => "send",
+            Group::Bots => "bots",
+            Group::Questions => "questions",
+            Group::Replies => "replies",
+            Group::Output => "output",
+            Group::Actions => "actions",
+        }
+    }
+
+    pub fn heading(self, card_count: usize) -> String {
+        match self {
+            Group::Send => i18n::t("app.group.send").to_string(),
+            Group::Bots => i18n::t("app.group.bots").to_string(),
+            Group::Questions => {
+                i18n::tf("app.group.questions", &[("count", &card_count.to_string())])
+            }
+            Group::Replies => i18n::t("app.group.replies").to_string(),
+            Group::Output => i18n::t("app.group.output").to_string(),
+            Group::Actions => i18n::t("app.group.actions").to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Normal,
+    Accent,
+    Warn,
+    Good,
+    Muted,
+}
+
+/// 一覧の 1 行。`id` は data-testid 相当（`cmd-row` + kind + id）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub kind: RowKind,
+    pub id: String,
+    pub group: Group,
+    pub title: String,
+    pub subtitle: String,
+    /// アバターに出す 1 文字の元（Bot 名）。
+    pub avatar: String,
+    pub badge: Option<String>,
+    pub badge_tone: Tone,
+}
+
+impl Row {
+    /// egui のウィジェット id に使う一意な名前。
+    pub fn widget_key(&self) -> String {
+        format!("cmd-row:{:?}:{}", self.kind, self.id)
+    }
+}
+
+/// 一覧を作るための入力（状態の写し）。
+pub struct RowInput<'a> {
+    pub input: &'a str,
+    pub target: Option<&'a str>,
+    pub cards: &'a Cards,
+    pub replies: &'a [Reply],
+    pub bots: &'a [String],
+}
+
+/// 入力欄の先頭が `@` のときの補完プレフィックス。
+pub fn mention_prefix(input: &str) -> Option<&str> {
+    baton::launcher::mention_prefix(input)
+}
+
+/// 一覧の行を組み立てる（`App.tsx` の並びと同じ）。
+pub fn rows_for(state: &RowInput) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let card_count = state.cards.len();
+
+    if let Some(prefix) = mention_prefix(state.input) {
+        let names = baton::launcher::mention_candidates(state.bots, prefix);
+        for name in names {
+            rows.push(Row {
+                kind: RowKind::Bot,
+                id: name.clone(),
+                group: Group::Bots,
+                title: name.clone(),
+                subtitle: i18n::t("app.bot.send_to").to_string(),
+                avatar: name.clone(),
+                badge: (state.target == Some(name.as_str()))
+                    .then(|| i18n::t("app.bot.selected").to_string()),
+                badge_tone: Tone::Good,
+            });
+        }
+        return rows;
+    }
+
+    let text = state.input.trim();
+    if !text.is_empty() {
+        rows.push(Row {
+            kind: RowKind::Send,
+            id: "send".to_string(),
+            group: Group::Send,
+            title: match state.target {
+                Some(target) => i18n::tf("app.send.title", &[("target", target)]),
+                None => i18n::t("app.send.title.none").to_string(),
+            },
+            subtitle: state.input.to_string(),
+            avatar: state.target.unwrap_or("B").to_string(),
+            badge: Some("Enter".to_string()),
+            badge_tone: Tone::Accent,
+        });
+    }
+
+    if card_count > 0 {
+        for question in &state.cards.questions {
+            let mut subtitle = format!(
+                "{}・{}",
+                question.bot,
+                i18n::t(if question.multi_select {
+                    "app.card.multi"
+                } else {
+                    "app.card.single"
+                })
+            );
+            if question.allow_custom {
+                subtitle.push('・');
+                subtitle.push_str(i18n::t("app.card.custom"));
+            }
+            rows.push(Row {
+                kind: RowKind::Card,
+                id: question.id.clone(),
+                group: Group::Questions,
+                title: question.question.clone(),
+                subtitle,
+                avatar: question.bot.clone(),
+                badge: Some(i18n::t("app.card.question").to_string()),
+                badge_tone: Tone::Warn,
+            });
+        }
+        for view in &state.cards.views {
+            rows.push(Row {
+                kind: RowKind::Card,
+                id: view.id.clone(),
+                group: Group::Questions,
+                title: view.title.clone(),
+                avatar: view.bot.clone(),
+                subtitle: format!(
+                    "{}・{}",
+                    view.bot,
+                    i18n::t(if view.form.is_some() {
+                        "app.card.form"
+                    } else {
+                        "app.card.confirm"
+                    })
+                ),
+                badge: Some(i18n::t("app.card.card").to_string()),
+                badge_tone: Tone::Warn,
+            });
+        }
+    }
+
+    for reply in state.replies {
+        rows.push(Row {
+            kind: RowKind::Reply,
+            id: reply.id.to_string(),
+            group: Group::Replies,
+            title: summary(&reply.text),
+            subtitle: format!("{}・{}", reply.bot, time_of(reply.at)),
+            avatar: reply.bot.clone(),
+            badge: None,
+            badge_tone: Tone::Muted,
+        });
+    }
+
+    for name in state.bots {
+        rows.push(Row {
+            kind: RowKind::Bot,
+            id: name.clone(),
+            group: Group::Bots,
+            title: name.clone(),
+            subtitle: i18n::t("app.bot.make_target").to_string(),
+            avatar: name.clone(),
+            badge: (state.target == Some(name.as_str()))
+                .then(|| i18n::t("app.bot.selected").to_string()),
+            badge_tone: Tone::Good,
+        });
+    }
+
+    for (id, title_key, sub_key) in [
+        ("status", "app.action.status.title", "app.action.status.sub"),
+        ("pair", "app.action.pair.title", "app.action.pair.sub"),
+        ("update", "app.action.update.title", "app.action.update.sub"),
+        (
+            "settings",
+            "app.action.settings.title",
+            "app.action.settings.sub",
+        ),
+        ("quit", "app.action.quit.title", "app.action.quit.sub"),
+    ] {
+        rows.push(Row {
+            kind: RowKind::Action,
+            id: id.to_string(),
+            group: Group::Actions,
+            title: i18n::t(title_key).to_string(),
+            subtitle: i18n::t(sub_key).to_string(),
+            avatar: "•".to_string(),
+            badge: (id == "settings").then(|| "⌘ ,".to_string()),
+            badge_tone: Tone::Muted,
+        });
+    }
+
+    rows
+}
+
+/// ↑↓ の移動（両端で折り返す。cmdk と同じ）。
+pub fn move_selection(len: usize, current: Option<usize>, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let current = current.unwrap_or(0).min(len - 1);
+    let next = (current as isize + delta).rem_euclid(len as isize);
+    Some(next as usize)
+}
+
+/// Enter で実行する内容。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Submit {
+    /// 何も入力されていない。
+    Nothing,
+    /// 送信先が無い素の文。どこにも送らず案内する。
+    NeedsTarget,
+    /// ワーカーへ渡す入力（`@Bot名 文` もここで組み立てる）。
+    Action { input: String, target: Option<String> },
+}
+
+/// 送信先が要らない操作（`status` / `pair` / `update`）。
+fn is_bare_action(text: &str) -> bool {
+    ["pair", "status", "update"].iter().any(|action| {
+        text == *action
+            || text
+                .strip_prefix(action)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    })
+}
+
+/// 入力欄の内容を、ワーカーへ渡す形に解決する。
+pub fn submit_for(target: Option<&str>, input: &str) -> Submit {
+    let text = input.trim();
+    if text.is_empty() {
+        return Submit::Nothing;
+    }
+    if let Some(target) = target {
+        return Submit::Action {
+            input: format!("@{target} {text}"),
+            target: Some(target.to_string()),
+        };
+    }
+    // `@Bot名 文` は入力自体が送信先を持つ（選んでいなくても送れる）。
+    if text.starts_with('@') && !text.starts_with("@ ") {
+        return Submit::Action {
+            input: text.to_string(),
+            target: None,
+        };
+    }
+    if is_bare_action(text) {
+        return Submit::Action {
+            input: text.to_string(),
+            target: None,
+        };
+    }
+    Submit::NeedsTarget
+}
+
+/// 本文の 1 行目を一覧用に短くする。
+pub fn summary(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let cleaned = first.trim_start_matches('#').trim();
+    truncate(cleaned, 80)
+}
+
+/// 文字数ではなく「表示幅」ではなく、単純に文字数で切る（日本語は 1 文字 1 単位）。
+pub fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// 届いてからの経過時間（`HH:MM` の代わり。ロケール非依存で 3 言語に出せる）。
+pub fn time_of(at: SystemTime) -> String {
+    elapsed_label(at, SystemTime::now())
+}
+
+pub fn elapsed_label(at: SystemTime, now: SystemTime) -> String {
+    let elapsed = now.duration_since(at).unwrap_or(Duration::ZERO);
+    let minutes = elapsed.as_secs() / 60;
+    if minutes < 1 {
+        i18n::t("time.now").to_string()
+    } else if minutes < 60 {
+        i18n::tf("time.minutes", &[("count", &minutes.to_string())])
+    } else {
+        i18n::tf("time.hours", &[("count", &(minutes / 60).to_string())])
+    }
+}
+
+/// アバターの 1 文字（Bot 名の先頭。英字は大文字）。
+pub fn avatar_text(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/* ---------------- 回答カードの状態 ---------------- */
+
+/// 質問カードの選択状態。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QuestionState {
+    pub selected: Vec<String>,
+    pub custom: String,
+}
+
+impl QuestionState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn toggle(&mut self, label: &str) {
+        if let Some(index) = self.selected.iter().position(|item| item == label) {
+            self.selected.remove(index);
+        } else {
+            self.selected.push(label.to_string());
+        }
+    }
+
+    /// 固定アクションバーの主操作（multiSelect / allowCustom のときだけ）。
+    pub fn submit_label(&self, card: &QuestionCard) -> Option<String> {
+        if card.multi_select {
+            Some(i18n::tf(
+                "detail.submit.multi",
+                &[("count", &self.selected.len().to_string())],
+            ))
+        } else if card.allow_custom {
+            Some(i18n::t("detail.submit.free").to_string())
+        } else {
+            None
+        }
+    }
+
+    pub fn can_submit(&self, card: &QuestionCard) -> bool {
+        (card.multi_select && !self.selected.is_empty())
+            || (card.allow_custom && !self.custom.trim().is_empty())
+    }
+
+    /// 送る内容。送れないときは `None`。
+    pub fn answer(&self, card: &QuestionCard) -> Option<(Vec<String>, String)> {
+        if card.multi_select || card.allow_custom {
+            if !self.can_submit(card) {
+                return None;
+            }
+            return Some((self.selected.clone(), self.custom.trim().to_string()));
+        }
+        None
+    }
+}
+
+/// show_view の入力状態（inputs + form の値）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewState {
+    pub inputs: BTreeMap<String, Value>,
+    pub fields: BTreeMap<String, String>,
+}
+
+impl ViewState {
+    pub fn new(card: &ViewCard) -> Self {
+        let mut state = Self::default();
+        for spec in &card.inputs {
+            state
+                .inputs
+                .insert(spec.id().to_string(), spec.default_value());
+        }
+        if let Some(form) = &card.form {
+            for field in &form.fields {
+                state.fields.insert(field.id.clone(), field.value.clone());
+            }
+        }
+        state
+    }
+
+    /// `view-reply` の values。入力があれば `inputs` を足す。
+    pub fn payload(&self, values: Value) -> Value {
+        if self.inputs.is_empty() {
+            return values;
+        }
+        let mut object = match values {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        object.insert(
+            "inputs".to_string(),
+            Value::Object(self.inputs.clone().into_iter().collect()),
+        );
+        Value::Object(object)
+    }
+
+    /// form の送信値（readOnly はカードの初期値を使う）。
+    pub fn form_values(&self, form: &FormSpec) -> Value {
+        let mut object = serde_json::Map::new();
+        for field in &form.fields {
+            let value = if field.read_only {
+                field.value.clone()
+            } else {
+                self.fields.get(&field.id).cloned().unwrap_or_default()
+            };
+            object.insert(field.id.clone(), Value::String(value));
+        }
+        Value::Object(object)
+    }
+
+    pub fn set_input(&mut self, id: &str, value: Value) {
+        self.inputs.insert(id.to_string(), value);
+    }
+}
+
+/// 固定アクションバーの主操作（form か、最初のボタン）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Primary {
+    Form(FormSpec),
+    Button(CardAction),
+}
+
+impl Primary {
+    pub fn label(&self) -> String {
+        match self {
+            Primary::Form(form) => form.submit_label.clone(),
+            Primary::Button(action) => action.label.clone(),
+        }
+    }
+}
+
+/// show_view の主操作。
+pub fn view_primary(card: &ViewCard) -> Option<Primary> {
+    if let Some(form) = &card.form {
+        return Some(Primary::Form(form.clone()));
+    }
+    card.actions.first().cloned().map(Primary::Button)
+}
+
+/// 入力ウィジェットの見出し（カードの仕様から）。
+pub fn input_label(spec: &InputSpec) -> &str {
+    match spec {
+        InputSpec::Slider { label, .. }
+        | InputSpec::Number { label, .. }
+        | InputSpec::Choice { label, .. }
+        | InputSpec::Toggle { label, .. } => label,
+    }
+}
+
+/// スライダーの目盛り（`egui::Slider` は整数・小数の両方を扱える）。
+pub fn slider_bounds(spec: &InputSpec) -> Option<(f64, f64, f64)> {
+    match spec {
+        InputSpec::Slider {
+            min, max, step, ..
+        } => Some((*min, *max, step.unwrap_or(1.0))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use baton::cards::OptionItem;
+
+    fn question(multi: bool, custom: bool) -> QuestionCard {
+        QuestionCard {
+            session_id: "sess".into(),
+            id: "q-1".into(),
+            bot: "秘書".into(),
+            question: "どちらにしますか".into(),
+            detail: None,
+            options: vec![
+                OptionItem {
+                    label: "はい".into(),
+                    description: None,
+                },
+                OptionItem {
+                    label: "いいえ".into(),
+                    description: None,
+                },
+            ],
+            multi_select: multi,
+            allow_custom: custom,
+        }
+    }
+
+    fn view_with_form() -> ViewCard {
+        ViewCard {
+            session_id: "sess".into(),
+            id: "v-1".into(),
+            bot: "秘書".into(),
+            title: "フォーム".into(),
+            notes: vec![],
+            actions: vec![],
+            inputs: vec![],
+            form: Some(FormSpec {
+                action: "form-1".into(),
+                submit_label: "送信".into(),
+                cancel_label: "キャンセル".into(),
+                fields: vec![baton::cards::FormField {
+                    id: "name".into(),
+                    label: "お名前".into(),
+                    placeholder: None,
+                    value: String::new(),
+                    multiline: false,
+                    read_only: false,
+                }],
+            }),
+        }
+    }
+
+    fn reply(id: u64, text: &str) -> Reply {
+        Reply {
+            id,
+            bot: "秘書".into(),
+            text: text.into(),
+            at: SystemTime::now(),
+        }
+    }
+
+    fn rows(input: &str, target: Option<&str>, cards: &Cards, replies: &[Reply]) -> Vec<Row> {
+        rows_for(&RowInput {
+            input,
+            target,
+            cards,
+            replies,
+            bots: &["秘書".to_string(), "総指揮".to_string()],
+        })
+    }
+
+    #[test]
+    fn cards_are_listed_without_a_watch_bot_setting() {
+        // カードはワーカーが watch_bot に関係なく流してくる。ここでは
+        // 「カードが来たら必ず一覧に載る」ことを固定する（既定の送信先は無関係）。
+        let mut cards = Cards::default();
+        cards.questions.push(question(false, false));
+        let rows = rows("", None, &cards, &[]);
+        assert!(rows
+            .iter()
+            .any(|row| row.kind == RowKind::Card && row.id == "q-1"));
+    }
+
+    #[test]
+    fn mention_mode_lists_only_bots() {
+        let all = rows("@", None, &Cards::default(), &[]);
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|row| row.kind == RowKind::Bot));
+        // 候補は前方一致を優先する。
+        let filtered = rows("@秘", None, &Cards::default(), &[]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "秘書");
+    }
+
+    #[test]
+    fn plain_text_shows_the_send_row_and_keeps_the_command_rows() {
+        let rows = rows("こんにちは", Some("秘書"), &Cards::default(), &[]);
+        let first = &rows[0];
+        assert_eq!(first.kind, RowKind::Send);
+        assert_eq!(first.subtitle, "こんにちは");
+        assert!(first.title.contains("秘書"), "{}", first.title);
+        assert!(rows.iter().any(|row| row.kind == RowKind::Action));
+    }
+
+    #[test]
+    fn replies_are_listed_below_cards() {
+        let cards = Cards::default();
+        let rows = rows("", None, &cards, &[reply(1, "# 見出し\n本文")]);
+        let row = rows.iter().find(|row| row.kind == RowKind::Reply).unwrap();
+        assert_eq!(row.title, "見出し");
+        assert!(!row.title.contains('#'));
+    }
+
+    #[test]
+    fn selection_wraps_at_both_ends() {
+        assert_eq!(move_selection(3, Some(0), -1), Some(2));
+        assert_eq!(move_selection(3, Some(2), 1), Some(0));
+        assert_eq!(move_selection(3, None, 1), Some(1));
+        assert_eq!(move_selection(0, None, 1), None);
+    }
+
+    #[test]
+    fn enter_sends_to_the_selected_target() {
+        assert_eq!(
+            submit_for(Some("秘書"), "今日の予定"),
+            Submit::Action {
+                input: "@秘書 今日の予定".into(),
+                target: Some("秘書".into())
+            }
+        );
+    }
+
+    #[test]
+    fn a_plain_message_without_a_target_is_never_sent() {
+        assert_eq!(submit_for(None, "今日の予定"), Submit::NeedsTarget);
+        assert_eq!(submit_for(None, "   "), Submit::Nothing);
+    }
+
+    #[test]
+    fn bare_commands_and_mentions_work_without_a_target() {
+        for text in ["status", "pair", "pair dsbot://x", "update"] {
+            assert!(
+                matches!(submit_for(None, text), Submit::Action { .. }),
+                "{text}"
+            );
+        }
+        // コマンドで始まらない文は素の文（`update later` は update 操作）。
+        assert_eq!(submit_for(None, "please update later"), Submit::NeedsTarget);
+        assert!(matches!(submit_for(None, "update later"), Submit::Action { .. }));
+        assert!(matches!(
+            submit_for(None, "@秘書 こんにちは"),
+            Submit::Action { .. }
+        ));
+        // `@ 文`（Bot 名が空）は送信先にならない。
+        assert_eq!(submit_for(None, "@ こんにちは"), Submit::NeedsTarget);
+    }
+
+    #[test]
+    fn single_choice_questions_submit_nothing_from_the_bar() {
+        let card = question(false, false);
+        let mut state = QuestionState::new();
+        assert!(state.submit_label(&card).is_none());
+        state.toggle("はい");
+        assert!(state.answer(&card).is_none());
+    }
+
+    #[test]
+    fn multi_select_needs_at_least_one_answer() {
+        let card = question(true, false);
+        let mut state = QuestionState::new();
+        assert!(!state.can_submit(&card));
+        assert!(state
+            .submit_label(&card)
+            .unwrap()
+            .contains('0'));
+        state.toggle("はい");
+        state.toggle("いいえ");
+        assert_eq!(
+            state.answer(&card),
+            Some((vec!["はい".into(), "いいえ".into()], String::new()))
+        );
+        state.toggle("はい");
+        assert_eq!(state.answer(&card), Some((vec!["いいえ".into()], String::new())));
+    }
+
+    #[test]
+    fn custom_text_counts_as_an_answer() {
+        let card = question(false, true);
+        let mut state = QuestionState::new();
+        assert!(!state.can_submit(&card));
+        state.custom = "  自分で書く  ".into();
+        assert!(state.can_submit(&card));
+        assert_eq!(
+            state.answer(&card),
+            Some((Vec::new(), "自分で書く".to_string()))
+        );
+    }
+
+    #[test]
+    fn form_values_use_the_typed_text_and_keep_read_only() {
+        let mut card = view_with_form();
+        if let Some(form) = card.form.as_mut() {
+            form.fields.push(baton::cards::FormField {
+                id: "fixed".into(),
+                label: "固定".into(),
+                placeholder: None,
+                value: "そのまま".into(),
+                multiline: false,
+                read_only: true,
+            });
+        }
+        let mut state = ViewState::new(&card);
+        state.fields.insert("name".into(), "e2e から入力".into());
+        let values = state.form_values(card.form.as_ref().unwrap());
+        assert_eq!(values["name"], "e2e から入力");
+        assert_eq!(values["fixed"], "そのまま");
+    }
+
+    #[test]
+    fn inputs_are_merged_into_any_view_reply() {
+        let card = ViewCard {
+            inputs: vec![InputSpec::Toggle {
+                id: "notify".into(),
+                label: "通知".into(),
+                value: true,
+            }],
+            ..view_with_form()
+        };
+        let state = ViewState::new(&card);
+        let payload = state.payload(json!({ "confirmed": true }));
+        assert_eq!(payload["confirmed"], true);
+        assert_eq!(payload["inputs"]["notify"], true);
+    }
+
+    #[test]
+    fn the_primary_action_is_the_first_button() {
+        let card = ViewCard {
+            form: None,
+            actions: vec![CardAction {
+                label: "はい".into(),
+                action: "confirm-1".into(),
+                values: json!({ "confirmed": true }),
+            }],
+            ..view_with_form()
+        };
+        let primary = view_primary(&card).unwrap();
+        assert_eq!(primary.label(), "はい");
+        assert_eq!(
+            primary,
+            Primary::Button(CardAction {
+                label: "はい".into(),
+                action: "confirm-1".into(),
+                values: json!({ "confirmed": true }),
+            })
+        );
+    }
+
+    #[test]
+    fn elapsed_time_is_readable_in_three_languages() {
+        use baton::lang::{set_override, Lang};
+        let at = SystemTime::now();
+        let later = at + Duration::from_secs(90);
+        set_override(Some(Lang::Ja));
+        assert_eq!(elapsed_label(at, later), "1 分前");
+        set_override(Some(Lang::En));
+        assert_eq!(elapsed_label(at, later), "1 min ago");
+        set_override(Some(Lang::Zh));
+        assert_eq!(elapsed_label(at, later), "1 分钟前");
+        set_override(None);
+    }
+
+    #[test]
+    fn summary_drops_markdown_noise_and_shortens() {
+        assert_eq!(summary("\n\n  ## 見出し  \n本文"), "見出し");
+        let long = "あ".repeat(120);
+        let text = summary(&long);
+        assert_eq!(text.chars().count(), 80);
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn avatar_uses_the_first_character() {
+        assert_eq!(avatar_text("総指揮"), "総");
+        assert_eq!(avatar_text("pilot"), "P");
+        assert_eq!(avatar_text(""), "?");
+    }
+}
