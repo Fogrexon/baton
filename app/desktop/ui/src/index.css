@@ -98,9 +98,12 @@
   }
 }
 
-/* アプリ全体のパネル。角丸と影は CSS で付ける（透過は OS のコンポジタ依存）。 */
+/* アプリ全体のパネル。
+   - 角丸はここだけで作る（Windows は DWM の角丸を切る。OS 側と重ねない）。
+   - 高さは窓（= viewport）に合わせる。中身が短いときに下が透明になるのを防ぐ。
+   窓の高さは中身に合わせて resize_window が決める（CSS 側で固定しない）。 */
 .baton-panel {
-  @apply flex w-full flex-col overflow-hidden rounded-2xl border border-border/70 bg-background/95 text-foreground shadow-2xl backdrop-blur-xl;
+  @apply flex h-screen w-full flex-col overflow-hidden rounded-2xl border border-border/70 bg-background/95 text-foreground shadow-2xl backdrop-blur-xl;
 }
 
 /* 返信の Markdown。 */

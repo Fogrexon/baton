@@ -182,17 +182,104 @@ fn refresh(state: State<AppState>) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// 窓の幅（固定）と高さの範囲。**高さの決定はここ 1 か所だけ**で行う
+/// （UI 側は中身の高さを送るだけでクランプしない）。
+const WINDOW_WIDTH: f64 = 800.0;
+const WINDOW_MIN_HEIGHT: f64 = 200.0;
+const WINDOW_MAX_HEIGHT: f64 = 560.0;
+
+/// 中身の高さ（CSS px）→ 窓に要求する高さ。
+///
+/// `frame` は「窓の外寸 - 内寸」（物理 px を論理 px に直したもの）。
+/// `set_size` は外寸を設定するので、内寸を中身に合わせるには枠の分を足す。
+/// これを足さないと、中身より窓が数 px 小さくなり下端が切れる（0.6.1 までの症状）。
+fn window_size_for(content_height: f64, frame: f64) -> f64 {
+    let inner = if content_height.is_finite() {
+        content_height.clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT)
+    } else {
+        WINDOW_MIN_HEIGHT
+    };
+    (inner + frame.max(0.0)).max(1.0)
+}
+
 /// 中身の高さに窓を合わせる（幅は固定）。
 #[tauri::command]
 fn resize_window(window: tauri::WebviewWindow, height: f64) {
-    let target = height.clamp(320.0, 560.0);
-    if let Ok(size) = window.inner_size() {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        if (size.height as f64 / scale - target).abs() < 2.0 {
-            return;
-        }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let Ok(inner) = window.inner_size() else {
+        return;
+    };
+    // 枠（外寸 - 内寸）を実測して足す。DPI はここで一度だけ論理 px に換算する。
+    let frame = window
+        .outer_size()
+        .map(|outer| (outer.height.saturating_sub(inner.height)) as f64 / scale)
+        .unwrap_or(0.0);
+    let target = height.clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT);
+    if (inner.height as f64 / scale - target).abs() < 1.0 {
+        return;
     }
-    let _ = window.set_size(tauri::LogicalSize::new(800.0, target));
+    let _ = window.set_size(tauri::LogicalSize::new(
+        WINDOW_WIDTH,
+        window_size_for(height, frame),
+    ));
+}
+
+/// Windows 11 の DWM の角丸を切る（角丸は CSS の `.baton-panel` だけで作る）。
+///
+/// 既定では OS が窓の角を 8px で丸め、その枠と影が CSS の 16px の丸めと重なって
+/// 「角が浮いて」見える。DWM 側を無効にして 1 か所に寄せる。
+/// Windows 10 では属性が無いので失敗するが、その場合は何もしない。
+#[cfg(windows)]
+fn disable_dwm_rounding(window: &tauri::WebviewWindow) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let preference = DWMWCP_DONOTROUND;
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&preference) as u32,
+        )
+    };
+    if let Err(error) = result {
+        eprintln!("baton: cannot disable the DWM rounded corners: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_dwm_rounding(_window: &tauri::WebviewWindow) {}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_height_is_clamped_in_one_place() {
+        assert_eq!(window_size_for(100.0, 0.0), WINDOW_MIN_HEIGHT);
+        assert_eq!(window_size_for(400.0, 0.0), 400.0);
+        assert_eq!(window_size_for(900.0, 0.0), WINDOW_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn the_frame_is_added_so_the_inner_size_matches_the_content() {
+        // 枠が 2px ある環境では、外寸に +2 して内寸を中身に合わせる。
+        assert_eq!(window_size_for(557.0, 2.0), 559.0);
+        assert_eq!(window_size_for(400.0, 1.25), 401.25);
+        // 枠が負（取得できなかった）でも壊れない。
+        assert_eq!(window_size_for(400.0, -3.0), 400.0);
+    }
+
+    #[test]
+    fn invalid_heights_fall_back_to_the_minimum() {
+        assert_eq!(window_size_for(f64::NAN, 0.0), WINDOW_MIN_HEIGHT);
+        assert_eq!(window_size_for(f64::INFINITY, 0.0), WINDOW_MIN_HEIGHT);
+    }
 }
 
 #[tauri::command]
@@ -466,7 +553,7 @@ pub fn main() {
                 )
                 .title("Baton")
                 .inner_size(800.0, 420.0)
-                .min_inner_size(620.0, 320.0)
+                .min_inner_size(620.0, WINDOW_MIN_HEIGHT)
                 .decorations(false)
                 .transparent(true)
                 .always_on_top(true)
@@ -479,6 +566,8 @@ pub fn main() {
                     }
                 }
                 let window = builder.build()?;
+                // 角丸は CSS だけで作る（OS 側の丸めと重ねない）。
+                disable_dwm_rounding(&window);
                 let _ = window.center();
             }
 

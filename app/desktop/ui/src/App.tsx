@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { Toaster, toast } from "sonner"
 import { useTranslation } from "react-i18next"
+import { windowHeightRequest } from "@/lib/window"
 import {
   completeMention,
   mentionCandidates as filterMentionCandidates,
@@ -243,9 +244,9 @@ export default function App() {
     const measure = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const natural = Math.ceil(content.getBoundingClientRect().height)
-        const height = Math.min(560, Math.max(360, natural))
-        invoke("resize_window", { height }).catch(() => undefined)
+        // クランプと枠の補正は Rust 側（resize_window）だけで行う。
+        const natural = content.getBoundingClientRect().height
+        invoke("resize_window", { height: windowHeightRequest(natural) }).catch(() => undefined)
       })
     }
     const observer = new ResizeObserver(measure)

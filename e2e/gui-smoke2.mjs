@@ -562,28 +562,49 @@ try {
   await step('3c. 窓と描画領域のサイズを実測する', async () => {
     const guard = guardWebDriver()
     if (guard !== undefined) return guard
-    const metrics = await driver.js(`return (() => {
-      const panel = document.querySelector('.baton-panel')
-      const rect = panel ? panel.getBoundingClientRect() : null
-      return {
-        dpr: window.devicePixelRatio,
-        inner: [window.innerWidth, window.innerHeight],
-        outer: [window.outerWidth, window.outerHeight],
-        client: [document.documentElement.clientWidth, document.documentElement.clientHeight],
-        panel: rect ? [Math.round(rect.width * 100) / 100, Math.round(rect.height * 100) / 100] : null,
-        panelRadius: panel ? getComputedStyle(panel).borderTopLeftRadius : null,
-        bodyScrollHeight: document.body ? document.body.scrollHeight : null,
-        rows: document.querySelectorAll('[data-testid="cmd-row"]').length,
-      }
-    })()`)
+    const measure = () =>
+      driver.js(`return (() => {
+        const panel = document.querySelector('.baton-panel')
+        const rect = panel ? panel.getBoundingClientRect() : null
+        const client = [document.documentElement.clientWidth, document.documentElement.clientHeight]
+        return {
+          dpr: window.devicePixelRatio,
+          inner: [window.innerWidth, window.innerHeight],
+          outer: [window.outerWidth, window.outerHeight],
+          client,
+          panel: rect ? [Math.round(rect.width * 100) / 100, Math.round(rect.height * 100) / 100] : null,
+          panelRadius: panel ? getComputedStyle(panel).borderTopLeftRadius : null,
+          gap: rect
+            ? {
+                width: Math.round((client[0] - rect.width) * 100) / 100,
+                height: Math.round((client[1] - rect.height) * 100) / 100,
+              }
+            : null,
+          rows: document.querySelectorAll('[data-testid="cmd-row"]').length,
+        }
+      })()`)
+    // 窓の高さは中身に合わせて非同期に変わるので、落ち着くまで待つ。
+    const settled = await waitFor(
+      async () => {
+        const value = await measure()
+        return value?.gap !== null &&
+          Math.abs(value.gap.width) <= 1 &&
+          Math.abs(value.gap.height) <= 1
+          ? value
+          : undefined
+      },
+      { timeoutMs: 6_000, intervalMs: 300 },
+    )
+    const metrics = settled ?? (await measure())
     show('ui-metrics', JSON.stringify(metrics))
     await screenshot('window-metrics')
-    const [cw, ch] = metrics.client
-    const [pw, ph] = metrics.panel ?? [0, 0]
-    const gap = Math.round((ch - ph) * 100) / 100
-    const widthGap = Math.round((cw - pw) * 100) / 100
-    show('ui-metrics-gap', `height ${gap} / width ${widthGap} (client ${cw}x${ch}, panel ${pw}x${ph})`)
-    return { detail: `dpr=${metrics.dpr} client=${cw}x${ch} panel=${pw}x${ph} gap=${gap}/${widthGap}` }
+    assert(
+      metrics.gap !== null &&
+        Math.abs(metrics.gap.width) <= 1 &&
+        Math.abs(metrics.gap.height) <= 1,
+      `窓と描画領域がずれている（panel gap ${JSON.stringify(metrics.gap)}, client ${JSON.stringify(metrics.client)}, panel ${JSON.stringify(metrics.panel)}）`,
+    )
+    return { detail: `dpr=${metrics.dpr} client=${metrics.client} panel=${metrics.panel} gap=${JSON.stringify(metrics.gap)}` }
   })
 
   // ── 4. 回答カード ───────────────────────────────────────────

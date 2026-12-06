@@ -25,6 +25,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 anyhow = "1"
 
+# Windows 11 の DWM の角丸を切るためだけに使う（tauri と同じバージョン）。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
 [profile.release]
 opt-level = "z"
 lto = true
