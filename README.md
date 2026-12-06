@@ -12,6 +12,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 >
 > **0.6.1 で同梱の既定 Bot を廃止しました。** 送信先は `@` か一覧から選び、設定の
 > 「既定の送信先」に保存されます（[送信先](#送信先)）。
+>
+> **0.6.2 で `@` の宛先は一時的になりました。** `@Bot名` はその送信だけに使い、
+> 送信後は既定の送信先に戻ります（既定が未設定なら未設定のまま）。
 
 ![起動直後の画面](docs/screenshot-0.6.0-01-startup.png)
 
@@ -35,10 +38,13 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 - グローバルホットキー（既定 `Alt+Space`）で窓を表示/非表示。入力して `Ctrl+Enter` で送信
 - 返信を Markdown（見出し・リスト・コード・リンク）で表示
-- `@` で送信先の Bot を選ぶ（補完候補つき）。一覧で選ぶと**既定の送信先**として保存され、次からは素の文で届く
+- `@` で送信先を選ぶ。`@` に続けて打つと候補が出て、`Tab` で補完できる。
+  `@` で指定した宛先は**その送信だけ**の一時指定（送信後は既定の送信先に戻る）
+- 一覧の「送信先にする」や設定の「既定の送信先」で選んだ Bot は**保存され**、次からは素の文で届く
 - 一覧の項目を選んで `Enter` すると詳細へ **push 遷移**（`Esc` / `←` で戻る）
 - 詳細の下に**固定アクションバー**（やめる / 送信する）。長いフォームでも送信ボタンが隠れない
 - **設定も全画面の push 画面**（`← 戻る` / 保存 / キャンセル）。小さい窓でも切れない
+- 窓の高さは中身に合わせて決まる（下の透明な帯や Windows での 2px はみ出しを解消。角丸は 16px に統一）
 - Bot が出した `ask_user` の選択カードと `show_view`（確認 / フォーム / スライダー等）に回答
 - 常駐して指定 Bot の新着を OS 通知（監視する Bot は自分で選ぶ。**未設定なら通知しない**）
 - **自動更新**（起動時＋6時間ごと）。署名を検証してから適用し、失敗したら適用しない
@@ -52,9 +58,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `Baton_0.6.1_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
-| macOS (Apple Silicon・Intel) | `Baton_0.6.1_universal.dmg` | universal バイナリ。署名なし |
-| Linux (x86_64) | `Baton_0.6.1_amd64.deb` / `Baton_0.6.1_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
+| Windows (x64) | `Baton_0.6.2_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
+| macOS (Apple Silicon・Intel) | `Baton_0.6.2_universal.dmg` | universal バイナリ。署名なし |
+| Linux (x86_64) | `Baton_0.6.2_amd64.deb` / `Baton_0.6.2_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
 
 - macOS / Windows は OS 側の WebView（WebKit / WebView2）で動くため、追加の同梱物はない。
 - Linux の GUI は **webkit2gtk 4.1**（Debian/Ubuntu なら `libwebkit2gtk-4.1-0`）が実行時に必要。
@@ -65,14 +71,14 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ## 入手
 
 [Releases](https://github.com/Fogrexon/baton/releases/latest) から落とす。
-GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.6.1。
+GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.6.2。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `Baton_0.6.1_x64-setup.exe` | GUI | Windows インストーラ |
-| `Baton_0.6.1_universal.dmg` | GUI | macOS（`Baton.app`） |
-| `Baton_0.6.1_amd64.AppImage` | GUI | Linux ポータブル |
-| `Baton_0.6.1_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `Baton_0.6.2_x64-setup.exe` | GUI | Windows インストーラ |
+| `Baton_0.6.2_universal.dmg` | GUI | macOS（`Baton.app`） |
+| `Baton_0.6.2_amd64.AppImage` | GUI | Linux ポータブル |
+| `Baton_0.6.2_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
 | `baton-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
 | `baton-macos-aarch64` / `baton-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
 | `baton-linux-x86_64` | CLI | Linux の CLI 単体 |
@@ -85,14 +91,14 @@ https://github.com/Fogrexon/baton/releases/latest/download/<ファイル名>
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\Baton_0.6.1_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\Baton_0.6.2_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `Baton_0.6.1_x64-setup.exe` を実行
+1. `Baton_0.6.2_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
 4. スタートメニュー（とデスクトップ）の **Baton** から起動
@@ -102,11 +108,11 @@ shasum -a 256 -c SHA256SUMS                  # macOS
   （[乗り換え](#win-dev-から乗り換える方へ)）
 - 初回インストール時、WebView2 ランタイムが無ければ自動で取得します（インターネット接続が必要）。
   オフライン環境では先に [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/) を入れてください。
-- サイレント導入（配布スクリプト向け）: `Baton_0.6.1_x64-setup.exe /S`
+- サイレント導入（配布スクリプト向け）: `Baton_0.6.2_x64-setup.exe /S`
 
 ### macOS
 
-1. `Baton_0.6.1_universal.dmg` を開く
+1. `Baton_0.6.2_universal.dmg` を開く
 2. `Baton.app` を **Applications** フォルダへドラッグ
 3. 署名なしビルドのため、隔離属性を外す:
 
@@ -125,7 +131,7 @@ xattr -dr com.apple.quarantine /Applications/Baton.app
 **Debian / Ubuntu（.deb・推奨）**
 
 ```sh
-sudo apt install ./Baton_0.6.1_amd64.deb     # webkit2gtk などの依存も入る
+sudo apt install ./Baton_0.6.2_amd64.deb     # webkit2gtk などの依存も入る
 baton-desktop                                # またはアプリ一覧の Baton
 ```
 
@@ -135,8 +141,8 @@ baton-desktop                                # またはアプリ一覧の Baton
 # 実行時依存（webkit2gtk 4.1）を先に入れる
 sudo apt install libwebkit2gtk-4.1-0            # Fedora 系は webkit2gtk4.1
 
-chmod +x Baton_0.6.1_amd64.AppImage
-./Baton_0.6.1_amd64.AppImage
+chmod +x Baton_0.6.2_amd64.AppImage
+./Baton_0.6.2_amd64.AppImage
 ```
 
 - グローバルホットキーは **X11 セッションでのみ**動きます（Wayland では登録できません）。
@@ -179,7 +185,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 | Windows のインストール先 | `%LOCALAPPDATA%\win-dev\` | `%LOCALAPPDATA%\Baton\` |
 | 設定ディレクトリ | `…/win-dev/config.json` | `…/baton/config.json` |
 
-- **Windows**: 新しい `Baton_0.6.1_x64-setup.exe` を実行するだけで OK。
+- **Windows**: 新しい `Baton_0.6.2_x64-setup.exe` を実行するだけで OK。
   インストーラが旧 win-dev を先にアンインストールし（`%LOCALAPPDATA%\win-dev\` を削除）、
   そのあと Baton を入れます。設定ファイルは移行のため残る場合がありますが、初回起動で baton 側へ移されます。
 - **macOS / Linux**: 新しい Baton をインストールして起動してください。初回起動時に設定
@@ -248,7 +254,8 @@ CLI でも同じ案内を標準エラーに出します（`baton pair …` が�
 | `↑` `↓` | 一覧（回答待ち・最近の返信・Bot・操作）の移動 |
 | `Enter` | 選んだ項目を開く（詳細へ push 遷移）／ `@` 補完の決定 |
 | `Ctrl+Enter`（macOS は `⌘+Enter`） | 入力を送信（詳細画面の送信ボタンと同じ） |
-| `@` | 送信先の Bot を選ぶ（補完候補が出る） |
+| `@` | 送信先を一時指定する（その送信だけ。候補が出る） |
+| `Tab` | `@` の補完。1 件なら確定、複数は共通前方一致まで伸ばし、それ以上は Tab ごとに次の候補へ |
 | `Esc` | 詳細・設定を閉じる／何も開いていなければ窓を隠す |
 | `←` | 詳細・設定から一覧へ戻る（ヘッダの「戻る」と同じ） |
 | `Ctrl+,` / `⌘,` | 設定を開く |
@@ -266,16 +273,23 @@ CLI でも同じ案内を標準エラーに出します（`baton pair …` が�
 0.6.1 で、同梱の既定 Bot を廃止しました（環境固有の名前をアプリの既定にしないため）。
 送信先は次のどれかで決めます。
 
-![一覧から送信先を選ぶ](docs/screenshot-0.6.1-01-select.png)
+1. **`@Bot名` で一時指定**（その送信だけ）。`@` に続けて打つと候補が出て、`Tab` で補完できます
+2. **一覧の Bot を選んで `Enter`**（「送信先にする」）。選んだ Bot には「選択中」が付き、
+   **既定の送信先として保存**されます
+3. **設定の「既定の送信先」**で選ぶ（こちらも保存されます）
 
-1. `@Bot名` を付けて送る（補完候補が出ます）
-2. 一覧の Bot を選んで `Enter`（「送信先にする」）。選んだ Bot には「選択中」が付きます
-3. 設定の「既定の送信先」で選ぶ
+![@ の補完候補](docs/screenshot-0.6.2-01-mention.png)
+
+![@ で一時指定して送る](docs/screenshot-0.6.2-02-confirm.png)
+
+- **`@` の宛先はその送信だけ**に使われ、`default_bot` には保存しません。
+  送信に成功すると既定の送信先に戻ります（既定が未設定なら未設定に戻ります）。送信に失敗したときは戻しません。
+- `Tab` 補完は、候補が 1 件なら確定（末尾に空白）、複数なら共通前方一致まで伸ばし、
+  それ以上は `Tab` ごとに次の候補へ巡回します。候補が無いときや `@` が無いときは、既定の `Tab` を奪いません。
+- 一覧・設定で選んだ Bot は `default_bot` に保存され、次からは素の文でその Bot に届きます。
+- **未設定のまま素の文を送ろうとすると、どこにも送らずに案内を出します。**
 
 ![選択中の表示](docs/screenshot-0.6.1-04-selected.png)
-
-選んだ Bot は設定ファイルの `default_bot` に保存され、次からは素の文でその Bot に届きます。
-**未設定のまま素の文を送ろうとすると、どこにも送らずに案内を出します。**
 
 ![送信先が未設定のときの案内](docs/screenshot-0.6.1-02-guidance.png)
 
@@ -285,7 +299,6 @@ CLI でも同じ案内を標準エラーに出します（`baton pair …` が�
 - 0.6.0 以前に `watch_bot` を設定している場合は、その値がそのまま使われます（勝手に書き換えません）。
 
 ![設定の「既定の送信先」](docs/screenshot-0.6.1-03-settings.png)
-
 
 ## 設定
 
@@ -414,7 +427,7 @@ rm -f ~/.config/autostart/*baton*
 **Linux（AppImage）**
 
 ```sh
-rm Baton_0.6.1_amd64.AppImage
+rm Baton_0.6.2_amd64.AppImage
 rm -rf ~/.config/baton
 rm -f ~/.config/autostart/*baton*
 ```

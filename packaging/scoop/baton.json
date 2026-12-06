@@ -1,12 +1,12 @@
 {
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Baton — DS Bot remote launcher (Raycast-style GUI + CLI over the DS Bot relay link)",
   "homepage": "https://github.com/Fogrexon/baton",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Fogrexon/baton/releases/download/v0.6.1/Baton_0.6.1_x64-setup.exe",
-      "hash": "c4dbbd2c0ff3cd27196baae7d1f9b26bf71c86c815f483ff829048b10d3d86f0"
+      "url": "https://github.com/Fogrexon/baton/releases/download/v0.6.2/Baton_0.6.2_x64-setup.exe",
+      "hash": "58b0900102c88916ad419f5fca2142c6048a05fdaabbf9afe06a952e764fdb8a"
     }
   },
   "installer": {
