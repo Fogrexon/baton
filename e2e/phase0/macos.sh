@@ -110,7 +110,22 @@ if [ -z "$STATE" ]; then
   fail "制御チャネルが上がらない（アプリが起動していない）"
 fi
 
-# 差し替わるまで待つ（アプリは差し替え後に open -n で自分を起動し、終了する）
+# egui 版は起動時に自動確認しない（UI か制御チャネルの check で始まる）。
+control check >/dev/null 2>&1 || true
+deadline=$((SECONDS + 90))
+seen_available=0
+while [ $SECONDS -lt $deadline ]; do
+  sleep 2
+  probe="$(control state 2>/dev/null || true)"
+  if printf '%s' "$probe" | grep -q "\"version\":\"$VERSION_NEXT\""; then seen_available=1; break; fi
+  case "$probe" in *'"phase":"error"'*) break ;; esac
+done
+show "check found ${VERSION_NEXT}: $seen_available"
+if [ "$seen_available" = "1" ]; then
+  control download >/dev/null 2>&1 || true
+fi
+
+# 差し替わるまで待つ（アプリは差し替え後に自分を起動し、終了する）
 deadline=$((SECONDS + 240))
 swapped=0
 while [ $SECONDS -lt $deadline ]; do
