@@ -180,7 +180,8 @@ try {
 
   $checks = [ordered]@{}
   $checks["registry_present_after"] = ($regAfter.Count -gt 0)
-  $checks["registry_version"] = if ($regAfter.Count -gt 0) { $regAfter[0].DisplayVersion } else { "<none>" }
+  $checks["registry_version"] = "<none>"
+  if ($regAfter.Count -gt 0) { $checks["registry_version"] = $regAfter[0].DisplayVersion }
   $checks["config_unchanged"] = ($configBefore -eq $configAfter)
   $checks["exe_replaced"] = ($exeAfterHash -ne $exeBefore)
 
@@ -203,9 +204,12 @@ try {
   $checks["version_ok"] = ($state.version -eq "0.7.0-beta")
   $checks["paired_kept"] = $state.config.paired
   $checks["identity_kept"] = $state.config.identity
-  $checks["tray"] = if ($statusBy.ContainsKey("status.tray")) { "$($statusBy['status.tray'].ok): $($statusBy['status.tray'].detail)" } else { "<none>" }
-  $checks["hotkey"] = if ($statusBy.ContainsKey("status.hotkey")) { "$($statusBy['status.hotkey'].ok): $($statusBy['status.hotkey'].detail)" } else { "<none>" }
-  $checks["single_instance"] = if ($statusBy.ContainsKey("status.single_instance")) { "$($statusBy['status.single_instance'].ok): $($statusBy['status.single_instance'].detail)" } else { "<none>" }
+  $checks["tray"] = "<none>"
+  if ($statusBy.ContainsKey("status.tray")) { $checks["tray"] = "$($statusBy['status.tray'].ok): $($statusBy['status.tray'].detail)" }
+  $checks["hotkey"] = "<none>"
+  if ($statusBy.ContainsKey("status.hotkey")) { $checks["hotkey"] = "$($statusBy['status.hotkey'].ok): $($statusBy['status.hotkey'].detail)" }
+  $checks["single_instance"] = "<none>"
+  if ($statusBy.ContainsKey("status.single_instance")) { $checks["single_instance"] = "$($statusBy['status.single_instance'].ok): $($statusBy['status.single_instance'].detail)" }
 
   # 2 本目を起動 → 即終了して 1 本目が生きていること
   $second = Start-Process -FilePath $exeAfter -PassThru
@@ -231,7 +235,8 @@ try {
   Start-Sleep -Seconds 2
   $state3 = Wait-State 20
   $notify = $state3.status | Where-Object { $_.label -eq "status.notification" }
-  $checks["notification"] = if ($null -ne $notify) { "$($notify.ok): $($notify.detail)" } else { "<none>" }
+  $checks["notification"] = "<none>"
+  if ($null -ne $notify) { $checks["notification"] = "$($notify.ok): $($notify.detail)" }
   Show "notification: $($checks['notification'])"
 
   # 後片付け（自動起動を戻す）
