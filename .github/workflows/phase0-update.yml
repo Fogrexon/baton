@@ -63,11 +63,10 @@ jobs:
           cp "$nsis" .phase0/feed/
           # 署名は tauri CLI（ui の devDependency）で行う。鍵は一時ファイルに置いて消す。
           ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
-          printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" > .phase0/key.txt
+          # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
           app/desktop/ui/node_modules/.bin/tauri signer sign \
-            -f .phase0/key.txt -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
-            ".phase0/feed/$(basename "$nsis")"
-          rm -f .phase0/key.txt
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
+            ".phase0/feed/$(basename "$nsis")
           ls -l .phase0/feed
           node -e '
           const fs = require("fs");
@@ -160,11 +159,9 @@ jobs:
           [ -n "$app" ] || { echo "::error::beta2 の Baton.app が無い"; exit 1; }
           tar -czf .phase0/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
           ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
-          printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" > .phase0/key.txt
-          chmod 600 .phase0/key.txt
-          app/desktop/ui/node_modules/.bin/tauri signer sign -f .phase0/key.txt \
+          # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .phase0/feed/Baton.app.tar.gz
-          rm -f .phase0/key.txt
           node -e '
           const fs = require("fs");
           const signature = fs.readFileSync(".phase0/feed/Baton.app.tar.gz.sig", "utf8").trim();
