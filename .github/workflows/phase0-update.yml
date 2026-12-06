@@ -83,6 +83,18 @@ jobs:
           console.log(manifest.platforms["windows-x86_64"].url);
           '
 
+      # windows-latest には OpenGL 2.0+ のドライバが無く、egui(glow) が起動できない。
+      # Mesa の llvmpipe（ソフトウェア GL）をアプリの隣に置いて起動する。
+      - name: fetch software OpenGL (Mesa llvmpipe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-mingw.7z"
+          Invoke-WebRequest -Uri $url -OutFile mesa.7z
+          New-Item -ItemType Directory -Force .phase0/mesa | Out-Null
+          7z x mesa.7z -o.phase0/mesa -y | Out-Null
+          Get-ChildItem .phase0/mesa/x64 -Filter *.dll | Select-Object -First 8 | ForEach-Object { Write-Host $_.Name }
+
       - name: run the Windows verification
         shell: pwsh
         run: |
@@ -96,7 +108,7 @@ jobs:
             Write-Host "new: $new"
             # pwsh で走らせる（Windows PowerShell 5.1 は UTF-8 のスクリプトを ANSI として読み、
             # 日本語の文字列が壊れて構文エラーになる）。
-            & "$PWD/e2e/phase0/windows.ps1" -OldSetup $old -NewSetup $new -FeedDir ".phase0/feed" -Work ".phase0/work" -Port 8788
+            & "$PWD/e2e/phase0/windows.ps1" -OldSetup $old -NewSetup $new -FeedDir ".phase0/feed" -Work ".phase0/work" -Port 8788 -MesaDir "$PWD/.phase0/mesa/x64"
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
