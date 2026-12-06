@@ -1,0 +1,218 @@
+name: phase0-update
+
+# Phase 0（Rust only 化）の Windows / macOS 実証。
+#   - Windows: 0.6.0（Tauri/NSIS）の上に 0.7.0-beta（egui/NSIS）を上書きし、
+#     アンインストール情報・設定と鍵・OS 連携を確かめる。さらに 0.6.0 の
+#     既存の自動更新経路（latest.json + 署名 → NSIS /UPDATE）で 0.7.0-beta を受け取れるか。
+#   - macOS: 0.7.0-beta と 0.7.0-beta.2 の .app を作り、.app.tar.gz の差し替え
+#     （同一ボリューム内 rename・0755・差し替え後の起動）と quarantine / LSUIElement を見る。
+#   - Linux: 0.7.0-beta の AppImage / deb が生成できるか（サイズだけ）。
+#
+# 秘密（署名鍵）は env から一時ファイルに書いて使い、使ったら消す。ログには出さない。
+# タグも Release も作らない。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: phase0 windows (0.6.0 → 0.7.0-beta)
+    runs-on: windows-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build the egui app and the bundler driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+
+      - name: bundle 0.7.0-beta (NSIS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/work/icons .phase0/out
+          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop.exe .phase0/out/baton-desktop.exe
+          cd .phase0/work
+          cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+            --out "$GITHUB_WORKSPACE/.phase0/out" \
+            --target x86_64-pc-windows-msvc --types nsis --version 0.7.0-beta
+          find "$GITHUB_WORKSPACE/.phase0/out" -type f -maxdepth 3 -printf '%s %p\n' | sort -n
+
+      - name: fetch 0.6.0 and sign the new NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/pkg .phase0/feed
+          gh release download v0.6.0 --repo "${{ github.repository }}" --pattern "*setup.exe" --dir .phase0/pkg
+          ls -l .phase0/pkg
+          nsis="$(find .phase0/out -name '*setup.exe' | head -n1)"
+          [ -n "$nsis" ] || { echo "::error::0.7.0-beta の NSIS が無い"; exit 1; }
+          cp "$nsis" .phase0/feed/
+          # 署名は tauri CLI（ui の devDependency）で行う。鍵は一時ファイルに置いて消す。
+          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
+            ".phase0/feed/$(basename "$nsis")
+          ls -l .phase0/feed
+          node -e '
+          const fs = require("fs");
+          const dir = ".phase0/feed";
+          const exe = fs.readdirSync(dir).find((f) => f.endsWith("setup.exe"));
+          const sig = fs.readFileSync(`${dir}/${exe}.sig`, "utf8").trim();
+          const manifest = {
+            version: "0.7.0-beta",
+            notes: "Phase 0 の更新実証（Windows）",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "windows-x86_64": { signature: sig, url: `http://127.0.0.1:8788/${exe}` } },
+          };
+          fs.writeFileSync(`${dir}/latest.json`, JSON.stringify(manifest, null, 2) + "\n");
+          console.log(manifest.platforms["windows-x86_64"].url);
+          '
+
+      - name: run the Windows verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $server = Start-Process node -ArgumentList "e2e/phase0/serve.mjs",".phase0/feed","8788" -PassThru
+          try {
+            Start-Sleep -Seconds 2
+            $old = (Get-ChildItem .phase0/pkg -Filter "*setup.exe" | Select-Object -First 1).FullName
+            $new = (Get-ChildItem .phase0/feed -Filter "*setup.exe" | Select-Object -First 1).FullName
+            Write-Host "old: $old"
+            Write-Host "new: $new"
+            powershell -NoProfile -File e2e/phase0/windows.ps1 -OldSetup $old -NewSetup $new -FeedDir .phase0/feed -Work .phase0/work -Port 8788
+            if ($LASTEXITCODE -ne 0) { throw "windows verification failed: $LASTEXITCODE" }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase0-windows
+          path: |
+            .phase0/work/*.txt
+            .phase0/work/*.log
+          if-no-files-found: warn
+
+  macos:
+    name: phase0 macos (app.tar.gz swap)
+    runs-on: macos-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build the egui app and the bundler driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+
+      - name: bundle 0.7.0-beta (app + dmg + tar.gz)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/work/icons .phase0/out
+          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
+          cd .phase0/work
+          cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+            --out "$GITHUB_WORKSPACE/.phase0/out" \
+            --target aarch64-apple-darwin --types app,dmg --version 0.7.0-beta
+          find "$GITHUB_WORKSPACE/.phase0/out" -maxdepth 4 -type f -exec ls -l {} \;
+          app="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          [ -n "$app" ] || { echo "::error::Baton.app が無い"; exit 1; }
+          tar -czf "$GITHUB_WORKSPACE/.phase0/Baton.app.tar.gz" -C "$(dirname "$app")" Baton.app
+          ls -l "$GITHUB_WORKSPACE/.phase0/Baton.app.tar.gz"
+
+      - name: build 0.7.0-beta.2 and sign the tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/feed .phase0/out2
+          sed -i '' 's/^version = "0.7.0-beta"$/version = "0.7.0-beta.2"/' app/desktop-egui/Cargo.toml
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out2/baton-desktop
+          ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.phase0/out2" --target aarch64-apple-darwin --types app --version 0.7.0-beta.2 )
+          app="$(find "$GITHUB_WORKSPACE/.phase0/out2" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          [ -n "$app" ] || { echo "::error::beta2 の Baton.app が無い"; exit 1; }
+          tar -czf .phase0/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .phase0/feed/Baton.app.tar.gz
+          node -e '
+          const fs = require("fs");
+          const signature = fs.readFileSync(".phase0/feed/Baton.app.tar.gz.sig", "utf8").trim();
+          const manifest = {
+            version: "0.7.0-beta.2",
+            notes: "Phase 0 の更新実証（macOS の swap）",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "darwin-aarch64": { signature, url: "http://127.0.0.1:8788/Baton.app.tar.gz" } },
+          };
+          fs.writeFileSync(".phase0/feed/latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          ls -l .phase0/feed
+
+      - name: run the macOS verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          beta="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          bash e2e/phase0/macos.sh --bundle "$beta" --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work" \
+            --version-now 0.7.0-beta --version-next 0.7.0-beta.2 --port 8788
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase0-macos
+          path: |
+            .phase0/work/*.txt
+            .phase0/work/*.log
+          if-no-files-found: warn
+
+  linux:
+    name: phase0 linux bundles (appimage + deb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            libgtk-3-dev libsoup-3.0-dev build-essential pkg-config libssl-dev \
+            libxdo-dev libxkbcommon-dev
+      - name: build and bundle (appimage, deb)
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .phase0/work/icons .phase0/out
+          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
+          ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu \
+              --types appimage,deb --version 0.7.0-beta )
+          find .phase0/out -type f -printf '%s %p\n' | sort -n
