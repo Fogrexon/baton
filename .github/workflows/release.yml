@@ -319,8 +319,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       UPDATE_PORT: "8787"
-      UPDATE_VERSION_AUTO: "0.5.99"
-      UPDATE_VERSION_MANUAL: "0.5.100"
       UPDATE_DIR: updates
       GUI_SHOTS: update-shots
     steps:
@@ -391,7 +389,20 @@ jobs:
           name: ${{ matrix.artifact }}
           path: artifacts
 
-      - name: build the update target (${{ env.UPDATE_VERSION_AUTO }})
+      # 試験用の版は「今の版の minor.99 / minor.100」。固定値にすると、版が上がったときに
+      # 配信の方が古くなって「最新です」で何も起きない（0.6.0 で実際に起きた）。
+      - name: pick the test versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
+          [ -n "$base" ] || { echo "::error::cannot read version"; exit 1; }
+          minor="${base%.*}"
+          echo "UPDATE_VERSION_AUTO=${minor}.99" >> "$GITHUB_ENV"
+          echo "UPDATE_VERSION_MANUAL=${minor}.100" >> "$GITHUB_ENV"
+          echo "base=${base} auto=${minor}.99 manual=${minor}.100"
+
+      - name: build the automatic update target
         working-directory: app/desktop
         shell: bash
         env:
@@ -400,7 +411,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          sed -i "s/^version = \"0\.5\.1\"$/version = \"${UPDATE_VERSION_AUTO}\"/" ../Cargo.toml Cargo.toml
+          sed -i "s/^version = \"[0-9][0-9.]*\"$/version = \"${UPDATE_VERSION_AUTO}\"/" ../Cargo.toml Cargo.toml
           node -e '
           const fs = require("fs");
           const path = "tauri.conf.json";
@@ -415,7 +426,7 @@ jobs:
           ls -l "$GITHUB_WORKSPACE/updates"
 
       # 手動の流れ用にもう 1 段上の版を作る（差分ビルドなので数十秒〜2 分）。
-      - name: build the manual update target (${{ env.UPDATE_VERSION_MANUAL }})
+      - name: build the manual update target
         working-directory: app/desktop
         shell: bash
         env:
@@ -424,7 +435,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          sed -i "s/^version = \"${UPDATE_VERSION_AUTO}\"$/version = \"${UPDATE_VERSION_MANUAL}\"/" ../Cargo.toml Cargo.toml
+          sed -i "s/^version = \"[0-9][0-9.]*\"$/version = \"${UPDATE_VERSION_MANUAL}\"/" ../Cargo.toml Cargo.toml
           node -e '
           const fs = require("fs");
           const path = "tauri.conf.json";
