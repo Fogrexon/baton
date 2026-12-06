@@ -15,6 +15,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 >
 > **0.6.2 で `@` の宛先は一時的になりました。** `@Bot名` はその送信だけに使い、
 > 送信後は既定の送信先に戻ります（既定が未設定なら未設定のまま）。
+>
+> **0.6.3 で、本文に書いた `@Bot名` がそのまま宛先になります。** 既定の宛先を二重に付けず、
+> ホストに届く本文から `@Bot名` は取り除かれます。
 
 ![起動直後の画面](docs/screenshot-0.6.0-01-startup.png)
 
@@ -58,9 +61,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `Baton_0.6.2_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
-| macOS (Apple Silicon・Intel) | `Baton_0.6.2_universal.dmg` | universal バイナリ。署名なし |
-| Linux (x86_64) | `Baton_0.6.2_amd64.deb` / `Baton_0.6.2_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
+| Windows (x64) | `Baton_0.6.3_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
+| macOS (Apple Silicon・Intel) | `Baton_0.6.3_universal.dmg` | universal バイナリ。署名なし |
+| Linux (x86_64) | `Baton_0.6.3_amd64.deb` / `Baton_0.6.3_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
 
 - macOS / Windows は OS 側の WebView（WebKit / WebView2）で動くため、追加の同梱物はない。
 - Linux の GUI は **webkit2gtk 4.1**（Debian/Ubuntu なら `libwebkit2gtk-4.1-0`）が実行時に必要。
@@ -71,14 +74,14 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ## 入手
 
 [Releases](https://github.com/Fogrexon/baton/releases/latest) から落とす。
-GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.6.2。
+GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.6.3。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `Baton_0.6.2_x64-setup.exe` | GUI | Windows インストーラ |
-| `Baton_0.6.2_universal.dmg` | GUI | macOS（`Baton.app`） |
-| `Baton_0.6.2_amd64.AppImage` | GUI | Linux ポータブル |
-| `Baton_0.6.2_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `Baton_0.6.3_x64-setup.exe` | GUI | Windows インストーラ |
+| `Baton_0.6.3_universal.dmg` | GUI | macOS（`Baton.app`） |
+| `Baton_0.6.3_amd64.AppImage` | GUI | Linux ポータブル |
+| `Baton_0.6.3_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
 | `baton-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
 | `baton-macos-aarch64` / `baton-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
 | `baton-linux-x86_64` | CLI | Linux の CLI 単体 |
@@ -91,14 +94,14 @@ https://github.com/Fogrexon/baton/releases/latest/download/<ファイル名>
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\Baton_0.6.2_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\Baton_0.6.3_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `Baton_0.6.2_x64-setup.exe` を実行
+1. `Baton_0.6.3_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
 4. スタートメニュー（とデスクトップ）の **Baton** から起動
@@ -108,11 +111,11 @@ shasum -a 256 -c SHA256SUMS                  # macOS
   （[乗り換え](#win-dev-から乗り換える方へ)）
 - 初回インストール時、WebView2 ランタイムが無ければ自動で取得します（インターネット接続が必要）。
   オフライン環境では先に [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/) を入れてください。
-- サイレント導入（配布スクリプト向け）: `Baton_0.6.2_x64-setup.exe /S`
+- サイレント導入（配布スクリプト向け）: `Baton_0.6.3_x64-setup.exe /S`
 
 ### macOS
 
-1. `Baton_0.6.2_universal.dmg` を開く
+1. `Baton_0.6.3_universal.dmg` を開く
 2. `Baton.app` を **Applications** フォルダへドラッグ
 3. 署名なしビルドのため、隔離属性を外す:
 
@@ -131,7 +134,7 @@ xattr -dr com.apple.quarantine /Applications/Baton.app
 **Debian / Ubuntu（.deb・推奨）**
 
 ```sh
-sudo apt install ./Baton_0.6.2_amd64.deb     # webkit2gtk などの依存も入る
+sudo apt install ./Baton_0.6.3_amd64.deb     # webkit2gtk などの依存も入る
 baton-desktop                                # またはアプリ一覧の Baton
 ```
 
@@ -141,8 +144,8 @@ baton-desktop                                # またはアプリ一覧の Baton
 # 実行時依存（webkit2gtk 4.1）を先に入れる
 sudo apt install libwebkit2gtk-4.1-0            # Fedora 系は webkit2gtk4.1
 
-chmod +x Baton_0.6.2_amd64.AppImage
-./Baton_0.6.2_amd64.AppImage
+chmod +x Baton_0.6.3_amd64.AppImage
+./Baton_0.6.3_amd64.AppImage
 ```
 
 - グローバルホットキーは **X11 セッションでのみ**動きます（Wayland では登録できません）。
@@ -185,7 +188,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 | Windows のインストール先 | `%LOCALAPPDATA%\win-dev\` | `%LOCALAPPDATA%\Baton\` |
 | 設定ディレクトリ | `…/win-dev/config.json` | `…/baton/config.json` |
 
-- **Windows**: 新しい `Baton_0.6.2_x64-setup.exe` を実行するだけで OK。
+- **Windows**: 新しい `Baton_0.6.3_x64-setup.exe` を実行するだけで OK。
   インストーラが旧 win-dev を先にアンインストールし（`%LOCALAPPDATA%\win-dev\` を削除）、
   そのあと Baton を入れます。設定ファイルは移行のため残る場合がありますが、初回起動で baton 側へ移されます。
 - **macOS / Linux**: 新しい Baton をインストールして起動してください。初回起動時に設定
@@ -280,10 +283,15 @@ CLI でも同じ案内を標準エラーに出します（`baton pair …` が�
 
 ![@ の補完候補](docs/screenshot-0.6.2-01-mention.png)
 
-![@ で一時指定して送る](docs/screenshot-0.6.2-02-confirm.png)
+![@ で一時指定して送る](docs/screenshot-0.6.3-01-send-row.png)
 
+- **本文の `@Bot名` がそのまま宛先**になります。既定の送信先があっても `@alice @bob …` のように
+  二重に付けず、本文からは `@Bot名` を除いて送るので、ホストに届く本文に `@` は残りません。
+  送信行に出す宛先と実際に送る宛先は同じ値です（`@bob status` は status の操作で、宛先は bob）。
 - **`@` の宛先はその送信だけ**に使われ、`default_bot` には保存しません。
   送信に成功すると既定の送信先に戻ります（既定が未設定なら未設定に戻ります）。送信に失敗したときは戻しません。
+
+![@ で送ったあと（既定の送信先に戻る）](docs/screenshot-0.6.3-02-after-send.png)
 - `Tab` 補完は、候補が 1 件なら確定（末尾に空白）、複数なら共通前方一致まで伸ばし、
   それ以上は `Tab` ごとに次の候補へ巡回します。候補が無いときや `@` が無いときは、既定の `Tab` を奪いません。
 - 一覧・設定で選んだ Bot は `default_bot` に保存され、次からは素の文でその Bot に届きます。
@@ -427,7 +435,7 @@ rm -f ~/.config/autostart/*baton*
 **Linux（AppImage）**
 
 ```sh
-rm Baton_0.6.2_amd64.AppImage
+rm Baton_0.6.3_amd64.AppImage
 rm -rf ~/.config/baton
 rm -f ~/.config/autostart/*baton*
 ```
