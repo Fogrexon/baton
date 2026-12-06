@@ -65,7 +65,10 @@ function Wait-State([int]$timeoutSec = 60) {
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ((Get-Date) -lt $deadline) {
     $reply = Control "state" $null
-    if ($null -ne $reply -and $reply.ok -and $null -ne $reply.state) { return $reply.state }
+    # 最初の数フレームは state が空のことがある。版が入ったものだけを採用する。
+    if ($null -ne $reply -and $reply.ok -and $null -ne $reply.state -and $reply.state.version) {
+      return $reply.state
+    }
     Start-Sleep -Milliseconds 700
   }
   return $null
