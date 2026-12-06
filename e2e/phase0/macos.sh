@@ -96,8 +96,15 @@ run_app() {
   launchctl setenv BATON_E2E 1
   launchctl setenv BATON_CONFIG_DIR "$CONFIG_DIR"
   launchctl setenv BATON_UPDATE_ENDPOINT "http://127.0.0.1:$PORT/latest.json"
-  open -n "$APP" >> "$WORK/app.log" 2>&1 || \
-    "$APP/Contents/MacOS/baton-desktop" >> "$WORK/app.log" 2>&1 &
+  # 窓を出した状態で起動する（隠したままだとフレームが回らず、更新の確認も走らない）。
+  open -n "$APP" --args --show >> "$WORK/app.log" 2>&1 || true
+  sleep 3
+  if ! pgrep -f "Baton.app/Contents/MacOS/baton-desktop" >/dev/null; then
+    echo "open did not start the app; running the binary directly" >> "$WORK/app.log"
+    BATON_E2E=1 BATON_CONFIG_DIR="$CONFIG_DIR" \
+      BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
+      "$APP/Contents/MacOS/baton-desktop" --show >> "$WORK/app.log" 2>&1 &
+  fi
 }
 
 run_app
@@ -105,7 +112,11 @@ sleep 8
 control show >/dev/null 2>&1 || true
 STATE="$(control state --wait 60)"
 show "state(before): ${STATE:0:200}"
-[ -n "$STATE" ] || fail "制御チャネルが上がらない（アプリが起動していない）"
+if [ -z "$STATE" ]; then
+  pgrep -fl baton-desktop | lines || true
+  tail -30 "$WORK/app.log" | lines || true
+  fail "制御チャネルが上がらない（アプリが起動していない）"
+fi
 
 # 差し替わるまで待つ（アプリは差し替え後に open -n で自分を起動し、終了する）
 deadline=$((SECONDS + 240))
