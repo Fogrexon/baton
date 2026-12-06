@@ -712,6 +712,8 @@ try {
         typeof title === 'string' && title.includes('秘書') && !title.includes('総指揮'),
         `送信行の宛先が本文の @ になっていない: ${JSON.stringify(title)}`,
       )
+      // 送信前の画面（宛先は本文の @ になっている）を証跡に残す。
+      await screenshot('mention-target-row')
       const beforeCount = host.sentTo().length
       await driver.keys(input, [RETURN_KEY])
       const received = await waitFor(
