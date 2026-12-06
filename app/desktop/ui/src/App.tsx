@@ -128,7 +128,8 @@ export default function App() {
       })
       .catch(() => undefined)
     startUpdateStore()
-    invoke("refresh").catch(() => undefined)
+    // 先にイベントを購読してから refresh を呼ぶ。逆にすると、worker が返す
+    // 最初の `bots` / `cards` が購読前に届いて取りこぼす（Windows で実際に起きた）。
     const unlisten = listen<WorkerEvent>("worker-event", (payload) => {
       const event = normalizeEvent(payload.payload)
       if (event === null) return
@@ -172,6 +173,14 @@ export default function App() {
           break
       }
     })
+    // 購読が確立してから状態を取り直す（取りこぼし防止）。
+    unlisten
+      .then(() => {
+        invoke("refresh").catch(() => undefined)
+      })
+      .catch(() => {
+        invoke("refresh").catch(() => undefined)
+      })
     return () => {
       unlisten.then((dispose) => dispose()).catch(() => undefined)
     }

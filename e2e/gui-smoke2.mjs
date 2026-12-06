@@ -493,69 +493,100 @@ try {
     if (guard !== undefined) return guard
     const input = await waitTestId('cmd-input')
     assert(input !== undefined, 'cmd-input が見つからない')
-    await driver.click(input)
-    await driver.clear(input)
-    // React の状態にも空が伝わるまで待つ（制御コンポーネントなので value で確かめる）。
-    await waitFor(
-      () => driver.js('return document.querySelector(\'[data-testid="cmd-input"]\').value === ""'),
-      { timeoutMs: 5_000, intervalMs: 200 },
-    )
-    // 既定の送信先（fixture は総指揮）とは別の Bot にして、Tab が保存することを見る。
-    await driver.type(input, '@秘')
-    // 候補が 1 件（総指揮）に絞られるまで待つ。空配列を「成功」にしない。
-    const candidates = await waitFor(
-      async () => {
-        const list = await driver.js(
-          'return [...document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\')]' +
-            '.map((el) => el.getAttribute("data-id"))',
-        )
-        return Array.isArray(list) && list.length > 0 ? list : undefined
-      },
-      { timeoutMs: 10_000, intervalMs: 300 },
-    )
-    show('mention-candidates', JSON.stringify(candidates))
-    assert(
-      candidates.length === 1 && candidates[0] === '秘書',
-      `@秘 の候補が 1 件（秘書）にならない: ${JSON.stringify(candidates)}`,
-    )
-    await driver.keys(input, ['\uE004']) // Tab
-    const value = await waitFor(
-      async () => {
-        const text = await driver.js(
+    try {
+      await driver.click(input)
+      await driver.clear(input)
+      // React の状態にも空が伝わるまで待つ（制御コンポーネントなので value で確かめる）。
+      await waitFor(
+        () => driver.js('return document.querySelector(\'[data-testid="cmd-input"]\').value === ""'),
+        { timeoutMs: 5_000, intervalMs: 200 },
+      )
+      // Bot 一覧が届くまで待つ（購読前に refresh が返ると空のままになることがある）。
+      const bots = await waitFor(
+        async () => {
+          const list = await driver.js(
+            'return [...document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\')]' +
+              '.map((el) => el.getAttribute("data-id"))',
+          )
+          return Array.isArray(list) && list.length > 0 ? list : undefined
+        },
+        { timeoutMs: 20_000, intervalMs: 300 },
+      )
+      show('bots', JSON.stringify(bots))
+      assert(bots !== undefined, 'Bot 一覧が空のまま（worker の bots イベントが届いていない）')
+
+      // 既定の送信先（fixture は総指揮）とは別の Bot にして、Tab が保存することを見る。
+      await driver.type(input, '@秘')
+      // 候補が 1 件（秘書）に絞られるまで待つ。空配列を「成功」にしない。
+      const candidates = await waitFor(
+        async () => {
+          const list = await driver.js(
+            'return [...document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\')]' +
+              '.map((el) => el.getAttribute("data-id"))',
+          )
+          return Array.isArray(list) && list.length > 0 ? list : undefined
+        },
+        { timeoutMs: 10_000, intervalMs: 300 },
+      )
+      if (candidates === undefined) {
+        const value = await driver.js(
           'return document.querySelector(\'[data-testid="cmd-input"]\').value',
         )
-        return typeof text === 'string' && text.trim() === '@秘書' ? text : undefined
-      },
-      { timeoutMs: 5_000, intervalMs: 200 },
-    )
-    await sleep(600)
-    show('tab-value', value)
-    await screenshot('tab-complete')
-    assert(
-      typeof value === 'string' && value.trim() === '@秘書',
-      `Tab 補完の結果が違う: ${JSON.stringify(value)}`,
-    )
-    // 補完で確定した送信先が default_bot に保存される（v0.6.1 の仕様）。
-    const saved = await waitFor(
-      () => {
-        try {
-          return JSON.parse(readFileSync(join(work, 'config.json'), 'utf8')).default_bot
-        } catch {
-          return undefined
-        }
-      },
-      { timeoutMs: 10_000, intervalMs: 300 },
-    )
-    assert(saved === '秘書', `Tab 補完で default_bot が保存されない: ${JSON.stringify(saved)}`)
-    // 候補一覧は消え、送信行が出る（`@名 文` を打てる状態）。
-    const sendRow = await driver.waitForElement(
-      `${testid('cmd-row')}[data-kind="action"][data-id="send"]`,
-      { timeoutMs: 8_000 },
-    )
-    assert(sendRow !== undefined, 'Tab 補完後に送信行が出ない')
-    await driver.clear(input)
-    await sleep(400)
-    return { detail: `@秘 → ${value} / default_bot=${saved}` }
+        throw new Error(
+          `@秘 の候補が出ない（input=${JSON.stringify(value)} bots=${JSON.stringify(bots)}）`,
+        )
+      }
+      show('mention-candidates', JSON.stringify(candidates))
+      assert(
+        candidates.length === 1 && candidates[0] === '秘書',
+        `@秘 の候補が 1 件（秘書）にならない: ${JSON.stringify(candidates)}`,
+      )
+      await driver.keys(input, ['\uE004']) // Tab
+      const value = await waitFor(
+        async () => {
+          const text = await driver.js(
+            'return document.querySelector(\'[data-testid="cmd-input"]\').value',
+          )
+          return typeof text === 'string' && text.trim() === '@秘書' ? text : undefined
+        },
+        { timeoutMs: 5_000, intervalMs: 200 },
+      )
+      await sleep(600)
+      show('tab-value', value)
+      await screenshot('tab-complete')
+      const finalValue = await driver.js(
+        'return document.querySelector(\'[data-testid="cmd-input"]\').value',
+      )
+      assert(
+        typeof finalValue === 'string' && finalValue.trim() === '@秘書',
+        `Tab 補完の結果が違う: ${JSON.stringify(finalValue)}`,
+      )
+      // 補完で確定した送信先が default_bot に保存される（v0.6.1 の仕様）。
+      const saved = await waitFor(
+        () => {
+          try {
+            return JSON.parse(readFileSync(join(work, 'config.json'), 'utf8')).default_bot
+          } catch {
+            return undefined
+          }
+        },
+        { timeoutMs: 10_000, intervalMs: 300 },
+      )
+      assert(saved === '秘書', `Tab 補完で default_bot が保存されない: ${JSON.stringify(saved)}`)
+      // 候補一覧は消え、送信行が出る（`@名 文` を打てる状態）。
+      const sendRow = await driver.waitForElement(
+        `${testid('cmd-row')}[data-kind="action"][data-id="send"]`,
+        { timeoutMs: 8_000 },
+      )
+      assert(sendRow !== undefined, 'Tab 補完後に送信行が出ない')
+      return { detail: `@秘 → ${finalValue} / default_bot=${saved}` }
+    } finally {
+      // 失敗しても後続の段が空の一覧で詰まらないように、入力だけは戻す。
+      try {
+        await driver.clear(input)
+      } catch {}
+      await sleep(300)
+    }
   })
 
   // ── 3c. 窓と描画領域の実測（v0.6.2 の見た目の崩れ）──────────────
