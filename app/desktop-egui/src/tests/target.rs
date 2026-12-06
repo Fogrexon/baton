@@ -134,3 +134,55 @@ fn sending_from_the_settings_default_does_not_create_a_pending_restore() {
     assert_eq!(fixture.default_bot().as_deref(), Some("alice"));
     let _ = SystemTime::now();
 }
+
+#[test]
+fn a_mention_in_the_text_wins_over_the_default_target() {
+    // v0.6.3: 既定 alice + `@bob hello` は bob に送る（@alice @bob hello にしない）。
+    let mut fixture = Fixture::with_bots_and_default(&["alice", "bob"], "alice");
+    fixture.type_input("@bob hello");
+
+    // 送信行の宛先も実際に送る宛先と同じ。
+    let send = fixture
+        .labels()
+        .into_iter()
+        .find(|label| label.contains("[cmd-row:Send:send]"))
+        .expect("送信行が無い");
+    assert!(send.contains("bob"), "送信行の宛先が bob でない: {send}");
+    assert!(!send.contains("alice"), "送信行に既定が残っている: {send}");
+
+    fixture.press(egui::Key::Enter);
+    let actions = fixture.take_actions();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Send(text)] if text == "@bob hello"),
+        "宛先が二重に付いた: {actions:?}"
+    );
+}
+
+#[test]
+fn a_tab_completed_mention_also_wins_over_the_default_target() {
+    let mut fixture = Fixture::with_bots_and_default(&["alice", "bob"], "alice");
+    fixture.type_input("@bob");
+    fixture.press(egui::Key::Tab);
+    assert_eq!(fixture.input(), "@bob ");
+    fixture.model_mut().input.push_str("hello");
+    fixture.refresh();
+    fixture.press(egui::Key::Enter);
+    let actions = fixture.take_actions();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Send(text)] if text == "@bob hello"),
+        "Tab 補完でも宛先を二重にしない: {actions:?}"
+    );
+}
+
+#[test]
+fn a_command_after_the_mention_is_still_that_command() {
+    // `@bob status` は status（宛先は bob、送る行は status）。
+    let mut fixture = Fixture::with_bots_and_default(&["alice", "bob"], "alice");
+    fixture.type_input("@bob status");
+    fixture.press(egui::Key::Enter);
+    let actions = fixture.take_actions();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Send(text)] if text == "status"),
+        "@ を付けたままコマンドを送っている: {actions:?}"
+    );
+}

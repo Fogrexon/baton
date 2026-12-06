@@ -13,7 +13,7 @@ use crate::theme::Palette;
 use crate::ui::{Screen, UiAction, UiModel};
 
 pub const NOW: f64 = 1_000.0;
-pub const VERSION: &str = "0.7.0-beta";
+pub const VERSION: &str = "0.7.0";
 
 /// 試験用の設定（既定の送信先だけ指定できる）。
 pub fn config(default_bot: Option<&str>) -> Config {

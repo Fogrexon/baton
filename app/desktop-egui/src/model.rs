@@ -188,16 +188,18 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
 
     let text = state.input.trim();
     if !text.is_empty() {
+        // 表示する宛先は、実際に送る宛先と同じ値（v0.6.3）。
+        let plan = plan_send(state.target, state.input);
         rows.push(Row {
             kind: RowKind::Send,
             id: "send".to_string(),
             group: Group::Send,
-            title: match state.target.or_else(|| mention_target(state.input)) {
+            title: match &plan.target {
                 Some(target) => i18n::tf("app.send.title", &[("target", target)]),
                 None => i18n::t("app.send.title.none").to_string(),
             },
             subtitle: state.input.to_string(),
-            avatar: state.target.unwrap_or("B").to_string(),
+            avatar: plan.target.clone().unwrap_or_else(|| "B".to_string()),
             badge: Some("Enter".to_string()),
             badge_tone: Tone::Accent,
             persist_target: false,
@@ -321,53 +323,119 @@ pub fn move_selection(len: usize, current: Option<usize>, delta: isize) -> Optio
     Some(next as usize)
 }
 
-/// Enter で実行する内容。
+/// `pair` / `status` / `update`（本文の先頭がこれらの語のとき）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendCommand {
+    Pair,
+    Status,
+    Update,
+}
+
+impl SendCommand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SendCommand::Pair => "pair",
+            SendCommand::Status => "status",
+            SendCommand::Update => "update",
+        }
+    }
+}
+
+/// 実際に送る 1 行（Tauri 版 v0.6.3 の `planSend()` と同じ責務）。
 #[derive(Clone, Debug, PartialEq)]
-pub enum Submit {
-    /// 何も入力されていない。
-    Nothing,
-    /// 送信先が無い素の文。どこにも送らず案内する。
-    NeedsTarget,
-    /// ワーカーへ渡す入力（`@Bot名 文` もここで組み立てる）。
-    Action { input: String, target: Option<String> },
+pub struct SendPlan {
+    /// 実際に送る宛先（送信行の表示と同じ値）。
+    pub target: Option<String>,
+    /// 宛先として消費したあとの本文（`@Bot名` を含まない）。
+    pub body: String,
+    /// バックエンドへ渡す 1 行（コマンドなら本文そのもの）。
+    pub input: String,
+    /// コマンドとして扱うならその名前。
+    pub command: Option<SendCommand>,
 }
 
-/// 送信先が要らない操作（`status` / `pair` / `update`）。
-fn is_bare_action(text: &str) -> bool {
-    ["pair", "status", "update"].iter().any(|action| {
-        text == *action
-            || text
-                .strip_prefix(action)
+/// `@` を除いた本文がコマンドか（`@bob status` は status）。
+pub fn command_of(body: &str) -> Option<SendCommand> {
+    let trimmed = body.trim();
+    for (word, command) in [
+        ("pair", SendCommand::Pair),
+        ("status", SendCommand::Status),
+        ("update", SendCommand::Update),
+    ] {
+        if trimmed == word
+            || trimmed
+                .strip_prefix(word)
                 .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-    })
+        {
+            return Some(command);
+        }
+    }
+    None
 }
 
-/// 入力欄の内容を、ワーカーへ渡す形に解決する。
-pub fn submit_for(target: Option<&str>, input: &str) -> Submit {
-    let text = input.trim();
-    if text.is_empty() {
-        return Submit::Nothing;
+/// 宛先を書いた `@Bot名`（空白で終わるものだけ。`@Bot名` 単体は宛先にしない）。
+fn mentioned_name(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('@')?;
+    let name = rest.split(char::is_whitespace).next()?;
+    (!name.is_empty() && name.len() != rest.len()).then_some(name)
+}
+
+/// 送信先が決まる文か（決まらない素の文は送らずに案内する）。
+///
+/// 本文が `@Bot名` で始まる文は、送信先を選んでいなくても送れる。
+pub fn decide_send(target: Option<&str>, text: &str) -> bool {
+    if target.is_some_and(|value| !value.trim().is_empty()) {
+        return true;
     }
-    if let Some(target) = target {
-        return Submit::Action {
-            input: format!("@{target} {text}"),
-            target: Some(target.to_string()),
-        };
+    let trimmed = text.trim();
+    if command_of(trimmed).is_some() {
+        return true;
     }
-    // `@Bot名 文` は入力自体が送信先を持つ（選んでいなくても送れる）。
-    if text.starts_with('@') && !text.starts_with("@ ") {
-        return Submit::Action {
-            input: text.to_string(),
-            target: None,
-        };
+    match trimmed.strip_prefix('@') {
+        Some(rest) => rest
+            .split(char::is_whitespace)
+            .next()
+            .is_some_and(|name| !name.is_empty()),
+        None => false,
     }
-    if is_bare_action(text) {
-        return Submit::Action {
-            input: text.to_string(),
-            target: None,
-        };
+}
+
+/// 実際に送る 1 行を組み立てる（v0.6.3）。
+///
+/// 既定の送信先があるときに `@bob hello` を打つと、以前は `@alice @bob hello` の
+/// ように二重に付いていた（ホストは alice を宛先に取り、本文に `@bob` が残った）。
+/// 本文が `@Bot名 ` で始まるときは、そちらを宛先にして本文からは取り除く。
+pub fn plan_send(target: Option<&str>, text: &str) -> SendPlan {
+    // 先頭の空白だけ落とす（末尾の空白は本文の一部なので触らない）。
+    let head = text.trim_start();
+    let mentioned = mentioned_name(head);
+    let body = match mentioned {
+        // `@` + 名前のあとの 1 文字（空白）を落としてから、先頭の空白を落とす。
+        Some(name) => head[1 + name.len()..].trim_start().to_string(),
+        None => text.to_string(),
+    };
+    let effective = mentioned
+        .map(str::to_string)
+        .or_else(|| {
+            target
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string)
+        });
+    let command = command_of(&body);
+    let input = match command {
+        // コマンドは宛先を付けない（バックエンドが操作として解釈する）。
+        Some(_) => body.trim().to_string(),
+        None => match &effective {
+            Some(target) => format!("@{target} {body}"),
+            None => body.clone(),
+        },
+    };
+    SendPlan {
+        target: effective,
+        body,
+        input,
+        command,
     }
-    Submit::NeedsTarget
 }
 
 /// 本文の 1 行目を一覧用に短くする。
@@ -796,40 +864,157 @@ mod tests {
         assert_eq!(move_selection(0, None, 1), None);
     }
 
+    fn plan_of(target: Option<&str>, text: &str) -> SendPlan {
+        plan_send(target, text)
+    }
+
     #[test]
-    fn enter_sends_to_the_selected_target() {
+    fn the_mention_in_the_text_wins_over_the_default_target() {
+        // 既定 alice + `@bob hello` → 宛先 bob・本文 hello（以前は @alice @bob hello）。
         assert_eq!(
-            submit_for(Some("秘書"), "今日の予定"),
-            Submit::Action {
-                input: "@秘書 今日の予定".into(),
-                target: Some("秘書".into())
+            plan_of(Some("alice"), "@bob hello"),
+            SendPlan {
+                target: Some("bob".into()),
+                body: "hello".into(),
+                input: "@bob hello".into(),
+                command: None,
             }
         );
     }
 
     #[test]
-    fn a_plain_message_without_a_target_is_never_sent() {
-        assert_eq!(submit_for(None, "今日の予定"), Submit::NeedsTarget);
-        assert_eq!(submit_for(None, "   "), Submit::Nothing);
+    fn tab_completion_behaves_like_a_typed_mention() {
+        let completion = complete_mention("@b", &["bob".to_string(), "alice".to_string()], None)
+            .expect("completion");
+        assert_eq!(completion.value, "@bob ");
+        let value = format!("{}hello", completion.value);
+        assert_eq!(plan_of(Some("alice"), &value).target.as_deref(), Some("bob"));
+        assert_eq!(plan_of(Some("alice"), &value).input, "@bob hello");
     }
 
     #[test]
-    fn bare_commands_and_mentions_work_without_a_target() {
-        for text in ["status", "pair", "pair dsbot://x", "update"] {
-            assert!(
-                matches!(submit_for(None, text), Submit::Action { .. }),
-                "{text}"
-            );
+    fn the_mention_works_without_a_default_target() {
+        assert_eq!(
+            plan_of(None, "@bob hello"),
+            SendPlan {
+                target: Some("bob".into()),
+                body: "hello".into(),
+                input: "@bob hello".into(),
+                command: None,
+            }
+        );
+    }
+
+    #[test]
+    fn plain_text_uses_the_selected_target() {
+        assert_eq!(
+            plan_of(Some("alice"), "hello"),
+            SendPlan {
+                target: Some("alice".into()),
+                body: "hello".into(),
+                input: "@alice hello".into(),
+                command: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_body_never_keeps_the_mention() {
+        let plan = plan_of(Some("alice"), "@bob  hello");
+        assert_eq!(plan.body, "hello");
+        assert_eq!(plan.input, "@bob hello");
+        // 本文が空でも宛先は bob（`@bob ` のまま送る）。
+        assert_eq!(
+            plan_of(Some("alice"), "@bob "),
+            SendPlan {
+                target: Some("bob".into()),
+                body: String::new(),
+                input: "@bob ".into(),
+                command: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_command_after_the_mention_is_that_command() {
+        // `@bob status` は status（宛先は bob）。`@` は付けて送らない。
+        assert_eq!(
+            plan_of(Some("alice"), "@bob status"),
+            SendPlan {
+                target: Some("bob".into()),
+                body: "status".into(),
+                input: "status".into(),
+                command: Some(SendCommand::Status),
+            }
+        );
+        assert_eq!(plan_of(None, "@bob status").command, Some(SendCommand::Status));
+        assert_eq!(
+            plan_of(Some("alice"), "@bob pair dsbot://pair?x=1"),
+            SendPlan {
+                target: Some("bob".into()),
+                body: "pair dsbot://pair?x=1".into(),
+                input: "pair dsbot://pair?x=1".into(),
+                command: Some(SendCommand::Pair),
+            }
+        );
+        assert_eq!(plan_of(Some("alice"), "@bob update").command, Some(SendCommand::Update));
+        // 文中の語はコマンドにしない。
+        assert_eq!(plan_of(Some("alice"), "@bob please update later").command, None);
+        assert_eq!(plan_of(Some("alice"), "hello status").command, None);
+    }
+
+    #[test]
+    fn commands_need_a_word_boundary() {
+        assert_eq!(command_of("status"), Some(SendCommand::Status));
+        assert_eq!(command_of("  pair dsbot://x"), Some(SendCommand::Pair));
+        assert_eq!(command_of("update now"), Some(SendCommand::Update));
+        assert_eq!(command_of("pairing"), None);
+        assert_eq!(command_of("updatex"), None);
+    }
+
+    #[test]
+    fn a_bare_at_or_at_with_space_is_plain_text() {
+        // `@ こんにちは` は宛先にならない（空白が先に来る）。
+        assert_eq!(
+            plan_of(Some("alice"), "@ こんにちは"),
+            SendPlan {
+                target: Some("alice".into()),
+                body: "@ こんにちは".into(),
+                input: "@alice @ こんにちは".into(),
+                command: None,
+            }
+        );
+        assert_eq!(plan_of(None, "@ こんにちは").target, None);
+        assert!(!decide_send(None, "@ こんにちは"));
+        assert!(!decide_send(None, "   "));
+    }
+
+    #[test]
+    fn decide_send_matches_the_v063_rules() {
+        assert!(decide_send(Some("秘書"), "今日の予定"));
+        assert!(!decide_send(None, "今日の予定"));
+        // コマンドは送信先が要らない（`@` を除いた本文で判定）。
+        for text in ["status", "pair dsbot://pair?x=1", "update", "@bob status"] {
+            assert!(decide_send(None, text), "{text}");
         }
-        // コマンドで始まらない文は素の文（`update later` は update 操作）。
-        assert_eq!(submit_for(None, "please update later"), Submit::NeedsTarget);
-        assert!(matches!(submit_for(None, "update later"), Submit::Action { .. }));
-        assert!(matches!(
-            submit_for(None, "@秘書 こんにちは"),
-            Submit::Action { .. }
-        ));
-        // `@ 文`（Bot 名が空）は送信先にならない。
-        assert_eq!(submit_for(None, "@ こんにちは"), Submit::NeedsTarget);
+        // コマンドで始まらない文は素の文。
+        assert!(!decide_send(None, "please update later"));
+        // Tab 補完で `@Bot名 ` まで確定した入力も、そのまま送れる。
+        assert!(decide_send(None, "@総指揮 今日の予定"));
+        assert!(decide_send(None, "@秘书 你好"));
+        // `@` 単体・`@ 文` は宛先にならない。
+        assert!(!decide_send(None, "@"));
+        assert!(!decide_send(None, "@ こんにちは"));
+    }
+
+    #[test]
+    fn the_send_row_shows_the_same_target_it_will_send_to() {
+        // 既定 alice + `@bob hello` の送信行は bob（v0.6.3）。
+        let cards = Cards::default();
+        let rows = rows("@bob hello", Some("alice"), &cards, &[]);
+        let send = rows.iter().find(|row| row.kind == RowKind::Send).unwrap();
+        assert!(send.title.contains("bob"), "{}", send.title);
+        assert!(!send.title.contains("alice"), "{}", send.title);
     }
 
     #[test]

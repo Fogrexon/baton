@@ -28,8 +28,7 @@ use serde_json::json;
 
 use crate::i18n;
 use crate::model::{
-    self, Detail, Group, Primary, QuestionState, Reply, Row, RowInput, RowKind, Submit, Tone,
-    ViewState,
+    self, Detail, Group, Primary, QuestionState, Reply, Row, RowInput, RowKind, Tone, ViewState,
 };
 use crate::theme::{self, Palette};
 
@@ -661,14 +660,28 @@ impl UiModel {
     }
 
     /// 入力欄の内容を送る（送信先が無い素の文は送らない）。
+    ///
+    /// 組み立ては `model::plan_send`（Tauri 版 v0.6.3 の `planSend()` と同じ）。
+    /// 本文の `@Bot名 ` は **その宛先を優先** し、本文からは取り除く
+    /// （既定の送信先を二重に付けない）。送信行の宛先も同じ値になる。
     fn submit_input(&mut self, actions: &mut Vec<UiAction>, now: f64) {
-        let text = self.input.trim().to_string();
-        let bare = self.target.is_none();
-        let is_pair = bare && starts_with_word(&text, "pair");
-        let is_update = bare && starts_with_word(&text, "update");
+        if self.input.trim().is_empty() {
+            return;
+        }
+        let plan = model::plan_send(self.target.as_deref(), &self.input);
+        let is_pair = plan.command == Some(model::SendCommand::Pair);
+        let is_update = plan.command == Some(model::SendCommand::Update);
         // 別の操作を始めたら、前回のペアリング失敗の案内は片付ける。
         if self.pairing.is_failed() && !is_pair {
             self.pairing = PairingState::Idle;
+        }
+        // 送信先が決まらない素の文（`@ こんにちは` など）は送らずに案内する。
+        if !model::decide_send(self.target.as_deref(), &self.input) {
+            let message = i18n::t("app.send.no_target").to_string();
+            self.input.clear();
+            self.status = message.clone();
+            self.toast(message, now);
+            return;
         }
         // `update` は設定の更新欄を開く操作（送信ではない）。
         if is_update {
@@ -677,27 +690,16 @@ impl UiModel {
             actions.push(UiAction::OpenUpdate);
             return;
         }
-        match model::submit_for(self.target.as_deref(), &self.input) {
-            Submit::Nothing => {}
-            Submit::NeedsTarget => {
-                let message = i18n::t("app.send.no_target").to_string();
-                self.input.clear();
-                self.status = message.clone();
-                self.toast(message, now);
-            }
-            Submit::Action { input, .. } => {
-                self.input.clear();
-                self.busy = true;
-                self.selected = Some(0);
-                self.focus_input = true;
-                // 返信が来たら（成功したら）送信先を既定へ戻す。ここでは印だけ付ける。
-                self.pending_send = true;
-                if is_pair {
-                    self.begin_pairing();
-                }
-                actions.push(UiAction::Send(input));
-            }
+        self.input.clear();
+        self.busy = true;
+        self.selected = Some(0);
+        self.focus_input = true;
+        // 返信が来たら（成功したら）送信先を既定へ戻す。ここでは印だけ付ける。
+        self.pending_send = true;
+        if is_pair {
+            self.begin_pairing();
         }
+        actions.push(UiAction::Send(plan.input));
     }
 
     /// 詳細画面の主操作（Cmd/Ctrl+Enter と固定バーのボタン）。
@@ -2000,14 +2002,6 @@ pub fn pairing_message(text: &str) -> String {
     }
 }
 
-/// `word` のあとが空白か行末（`pair` / `update` の判定）。
-fn starts_with_word(text: &str, word: &str) -> bool {
-    text == word
-        || text
-            .strip_prefix(word)
-            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-}
-
 /// 回転するスピナー（ペアリング中）。
 fn draw_spinner(ui: &mut Ui, now: f64, color: Color32) {
     let center = ui.cursor().min + Vec2::new(8.0, 8.0);
@@ -2094,7 +2088,7 @@ mod tests {
 
     fn model() -> UiModel {
         UiModel::new(
-            "0.7.0-beta",
+            "0.7.0",
             Palette::dark(),
             &Config::default(),
             "/tmp/config.json".to_string(),
@@ -2346,16 +2340,6 @@ mod tests {
             PairingState::Failed(message) => assert!(message.contains("Connect"), "{message}"),
             other => panic!("unexpected pairing state: {other:?}"),
         }
-    }
-
-    #[test]
-    fn commands_need_a_word_boundary() {
-        assert!(starts_with_word("pair", "pair"));
-        assert!(starts_with_word("pair dsbot://x", "pair"));
-        assert!(starts_with_word("update now", "update"));
-        assert!(!starts_with_word("pairing", "pair"));
-        assert!(!starts_with_word("updatex", "update"));
-        assert!(!starts_with_word("status", "pair"));
     }
 
     #[test]

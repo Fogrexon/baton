@@ -140,11 +140,11 @@ function startFeed() {
 
   const pubkey = Buffer.from(readFileSync(publicKey, 'utf8'), 'utf8').toString('base64')
   const signature = Buffer.from(readFileSync(signaturePath, 'utf8'), 'utf8').toString('base64')
-  const version = '0.7.0-beta.9'
+  const version = '0.7.1'
   const manifest = {
     version,
     notes:
-      '## 0.7.0-beta.9\n\n- 設定・ペアリング・更新の画面を追加\n- 送信先は送信後に既定へ戻る\n\n`baton status` で確認できます。',
+      '## 0.7.1\n\n- 設定・ペアリング・更新の画面を追加\n- 送信先は送信後に既定へ戻る\n\n`baton status` で確認できます。',
     platforms: {
       'linux-x86_64-appimage': {
         signature,
@@ -432,7 +432,7 @@ try {
   console.log('checks:', JSON.stringify(checks, null, 2))
   writeFileSync(
     join(outDir, `${prefix}.json`),
-    `${JSON.stringify({ version: '0.7.0-beta', checks, shots }, null, 2)}\n`
+    `${JSON.stringify({ version: '0.7.0', checks, shots }, null, 2)}\n`
   )
   console.log('done')
 } finally {
