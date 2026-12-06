@@ -664,6 +664,97 @@ try {
     }
   })
 
+  // ── 3e. 既定ありで @ 付きの文を送る（v0.6.3 の二重付与）─────────────
+  await step('3e. 既定ありで @ 付きの文を送っても宛先が二重にならない', async () => {
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const input = await waitTestId('cmd-input')
+    assert(input !== undefined, 'cmd-input が見つからない')
+    const chip = () =>
+      driver.js(
+        'const el = document.querySelector(\'[data-testid="target-chip"]\'); return el ? el.innerText : ""',
+      )
+    // 送信行の「宛先」はタイトル（1 行目）だけを見る（副題には入力そのものが入る）。
+    const sendRowTitle = () =>
+      driver.js(`return (() => {
+        const row = document.querySelector('[data-testid="cmd-row"][data-kind="action"][data-id="send"]')
+        if (!row) return null
+        const title = row.querySelector('div.min-w-0 > div')
+        return title ? title.textContent : row.innerText
+      })()`)
+    try {
+      await driver.click(input)
+      await driver.clear(input)
+      // fixture の既定は総指揮。ここが入っていないと二重付与の再現にならない。
+      const before = await chip()
+      show('default-target', before)
+      assert(
+        typeof before === 'string' && before.includes('総指揮'),
+        `既定の送信先が総指揮ではない: ${JSON.stringify(before)}`,
+      )
+      const body = 'e2e mention wins'
+      await driver.type(input, `@秘書 ${body}`)
+      const row = await driver.waitForElement(
+        `${testid('cmd-row')}[data-kind="action"][data-id="send"]`,
+        { timeoutMs: 10_000 },
+      )
+      assert(row !== undefined, '送信行が出ない')
+      const title = await waitFor(
+        async () => {
+          const text = await sendRowTitle()
+          return typeof text === 'string' && text.length > 0 ? text : undefined
+        },
+        { timeoutMs: 8_000, intervalMs: 250 },
+      )
+      show('send-row-title', title)
+      // 表示の宛先が本文の @（秘書）になり、既定（総指揮）が混ざらない。
+      assert(
+        typeof title === 'string' && title.includes('秘書') && !title.includes('総指揮'),
+        `送信行の宛先が本文の @ になっていない: ${JSON.stringify(title)}`,
+      )
+      const beforeCount = host.sentTo().length
+      await driver.keys(input, [RETURN_KEY])
+      const received = await waitFor(
+        () => {
+          const messages = host.sentTo()
+          return messages.length > beforeCount ? messages[messages.length - 1] : undefined
+        },
+        { timeoutMs: 30_000, intervalMs: 500 },
+      )
+      show('received', JSON.stringify(received))
+      assert(received !== undefined, '送信が模擬ホストに届かない')
+      // ホストが受け取った宛先は秘書、本文に @ は残らない。
+      assert(received.bot === '秘書', `宛先が違う（既定に付いている）: ${JSON.stringify(received)}`)
+      assert(
+        received.text === body,
+        `本文が違う（@ が残っている）: ${JSON.stringify(received)}`,
+      )
+      // 送信成功後は既定へ戻り、default_bot は書き換わらない。
+      const restored = await waitFor(
+        async () => {
+          const text = await chip()
+          return typeof text === 'string' && text.includes('総指揮') ? text : undefined
+        },
+        { timeoutMs: 30_000, intervalMs: 500 },
+      )
+      assert(
+        restored !== undefined,
+        `送信後に既定の送信先へ戻らない: ${JSON.stringify(await chip())}`,
+      )
+      const saved = JSON.parse(readFileSync(join(work, 'config.json'), 'utf8')).default_bot
+      assert(saved === '総指揮', `@ の宛先が default_bot に保存されている: ${JSON.stringify(saved)}`)
+      await screenshot('mention-target')
+      return {
+        detail: `既定 ${before} + 本文 @秘書 → 宛先 ${received.bot} / 本文 ${JSON.stringify(received.text)} / default_bot=${saved}`,
+      }
+    } finally {
+      try {
+        await driver.clear(input)
+      } catch {}
+      await sleep(300)
+    }
+  })
+
   // ── 3c. 窓と描画領域の実測（v0.6.2 の見た目の崩れ）──────────────
   await step('3c. 窓と描画領域のサイズを実測する', async () => {
     const guard = guardWebDriver()

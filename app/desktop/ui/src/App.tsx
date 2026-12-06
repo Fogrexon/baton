@@ -61,7 +61,7 @@ import { describeError } from "@/lib/messages"
 import { PairingPanel } from "@/components/PairingPanel"
 import { UpdatePanel } from "@/components/UpdatePanel"
 import { checkForUpdates, startUpdateStore, useUpdateState } from "@/lib/update"
-import { decideSend } from "@/lib/send"
+import { decideSend, planSend } from "@/lib/send"
 import { applyLanguage, resolveLanguage } from "@/i18n"
 import { type PairingState, IDLE, beginPairing, failPairing, finishPairing } from "@/lib/pairing"
 import type {
@@ -286,8 +286,8 @@ export default function App() {
   const mention = mentionPrefix(input)
   const sending = input.trim() !== "" && mention === null
   const targetName = target ?? t("app.target.none")
-  // 送信行に出す宛先（Tab 補完で `@名` が入っている場合も含める）。
-  const effectiveTarget = target ?? mentionTarget(input)
+  // 送信行に出す宛先。本文の `@名` が優先（v0.6.3。表示と送信を一致させる）。
+  const effectiveTarget = mentionTarget(input) ?? target
 
   const startPairing = React.useCallback(() => {
     pairingRef.current = true
@@ -305,15 +305,17 @@ export default function App() {
         toast.error(message)
         return
       }
-      const value = (target ? `@${target} ` : "") + text
+      // 本文の `@Bot名` を宛先として消費する（既定の宛先を二重に付けない）。
+      const plan = planSend(target, text)
       setInput("")
       setBusy(true)
       // 返信が来たら送信先を既定へ戻す（失敗したときは戻さない）。
       pendingSendRef.current = true
+      // コマンドの判定は `@` を除いた本文で行う（`@bob status` は status）。
       // `pair` の単独入力と `pair dsbot://...` はどちらもバックエンドでペアリングになる。
-      if (target === null && /^pair(\s|$)/.test(text.trim())) {
+      if (plan.command === "pair") {
         startPairing()
-      } else if (target === null && /^update(\s|$)/.test(text.trim())) {
+      } else if (plan.command === "update") {
         setSettingsAction("update")
         setSettingsOpen(true)
         setBusy(false)
@@ -321,7 +323,7 @@ export default function App() {
         // 別の操作を始めたら、前回のペアリング失敗の案内は片付ける。
         setPairing((before) => (before.status === "failed" ? IDLE : before))
       }
-      invoke("submit", { input: value }).catch((error) => {
+      invoke("submit", { input: plan.input }).catch((error) => {
         toast.error(String(error))
         setBusy(false)
       })

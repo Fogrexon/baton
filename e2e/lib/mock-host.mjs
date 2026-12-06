@@ -62,6 +62,9 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
   const chats = Object.fromEntries(BOTS.map((bot) => [bot.id, []]))
   /** @type {string[]} */
   const sentTexts = []
+  /** 宛先（Bot 名）つきの送信。@ の宛先が効いているかを実機で見るため（v0.6.3）。 */
+  /** @type {Array<{bot: string, text: string}>} */
+  const sentMessages = []
   /** @type {Record<string, object>} sessionId -> 回答待ちカード */
   const questions = {}
   /** @type {Record<string, object>} sessionId -> 回答待ちの show_view カード */
@@ -99,6 +102,7 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
           return { ok: false, error: { code: 'bot/not-found', message: 'Unknown Session', details: {} } }
         }
         sentTexts.push(text)
+        sentMessages.push({ bot: bot.name, text })
         log({ event: 'bot.send', bot: bot.name, chars: text.length })
         const time = Date.now()
         chats[bot.id].push({ kind: 'user', text, time })
@@ -201,6 +205,8 @@ export async function startMockHost({ relayUrl, log = () => {} }) {
       }
     },
     sent: () => [...sentTexts],
+    /** 宛先つきの送信履歴（`@` の二重付与を見る）。 */
+    sentTo: () => sentMessages.map((item) => ({ ...item })),
     /** 登録済みの端末を忘れる（未登録の端末 × 誤ったコードを作る）。 */
     forgetDevices() {
       registry.devices.clear()
