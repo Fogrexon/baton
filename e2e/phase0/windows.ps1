@@ -1,0 +1,304 @@
+# Phase 0 の Windows 実証（0.6.0 Tauri/NSIS → 0.7.0-beta egui/NSIS）。
+#
+#   powershell -File e2e/phase0/windows.ps1 -OldSetup <0.6.0 setup.exe> -NewSetup <0.7.0-beta setup.exe>
+#       -FeedDir <latest.json と NSIS を置いた dir> -Work <作業 dir> -Port 8788
+#
+# 見るもの:
+#   A. 上書きインストール: アンインストール情報（DisplayName / DisplayVersion / UninstallString）、
+#      設定と鍵（config.json の sha256）、インストール先のファイル。
+#      そのあと egui 版を起動して、トレイ・ホットキー・単一インスタンス・自動起動・版。
+#   B. 既存クライアント（0.6.0 Tauri）の自動更新経路で 0.7.0-beta を受け取れるか
+#      （latest.json + 本物の鍵の署名 → NSIS /UPDATE）。
+#
+# 秘密は使わない（署名は workflow 側で作る）。結果は $Work\windows-result.txt に書く。
+
+param(
+  [Parameter(Mandatory = $true)][string]$OldSetup,
+  [Parameter(Mandatory = $true)][string]$NewSetup,
+  [Parameter(Mandatory = $true)][string]$FeedDir,
+  [Parameter(Mandatory = $true)][string]$Work,
+  [int]$Port = 8788
+)
+
+$ErrorActionPreference = "Stop"
+$lines = New-Object System.Collections.Generic.List[string]
+function Show([string]$text) {
+  Write-Host "    │ $text"
+  $lines.Add($text) | Out-Null
+}
+function Fail([string]$text) {
+  Write-Host "  FAIL: $text"
+  $lines.Add("FAIL: $text") | Out-Null
+  throw $text
+}
+
+function Sha([string]$path) {
+  if (-not (Test-Path $path)) { return "<missing>" }
+  return (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLower()
+}
+
+function Control([string]$cmd, [string]$arg) {
+  $payload = @{ cmd = $cmd }
+  if ($arg) { $payload.arg = $arg }
+  $json = ($payload | ConvertTo-Json -Compress) + "`n"
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $client.Connect("127.0.0.1", 41791)
+    $stream = $client.GetStream()
+    $writer = New-Object System.IO.StreamWriter($stream)
+    $writer.NewLine = "`n"
+    $writer.Write($json)
+    $writer.Flush()
+    $reader = New-Object System.IO.StreamReader($stream)
+    $line = $reader.ReadLine()
+    if ([string]::IsNullOrWhiteSpace($line)) { return $null }
+    return $line | ConvertFrom-Json
+  } catch {
+    return $null
+  } finally {
+    $client.Close()
+  }
+}
+
+function Wait-State([int]$timeoutSec = 60) {
+  $deadline = (Get-Date).AddSeconds($timeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    $reply = Control "state" $null
+    if ($null -ne $reply -and $reply.ok -and $null -ne $reply.state) { return $reply.state }
+    Start-Sleep -Milliseconds 700
+  }
+  return $null
+}
+
+function Kill-App {
+  Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
+}
+
+function UninstallRows {
+  $rows = @()
+  $roots = @(
+    "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+  )
+  foreach ($root in $roots) {
+    if (-not (Test-Path $root)) { continue }
+    Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+      $props = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+      if ($null -ne $props.DisplayName -and $props.DisplayName -like "*Baton*") {
+        $rows += [pscustomobject]@{
+          Key            = $_.PSChildName
+          DisplayName    = $props.DisplayName
+          DisplayVersion = $props.DisplayVersion
+          InstallLocation = $props.InstallLocation
+          UninstallString = $props.UninstallString
+        }
+      }
+    }
+  }
+  return $rows
+}
+
+function Install-App([string]$setup) {
+  Show "installing $setup"
+  $process = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+  Show "installer exit: $($process.ExitCode)"
+  Start-Sleep -Seconds 2
+}
+
+function AppExe {
+  $candidates = @(
+    (Join-Path $env:LOCALAPPDATA "Baton\baton-desktop.exe"),
+    (Join-Path $env:LOCALAPPDATA "Baton\Baton.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\Baton\baton-desktop.exe"),
+    (Join-Path $env:ProgramFiles "Baton\baton-desktop.exe")
+  )
+  foreach ($path in $candidates) { if (Test-Path $path) { return $path } }
+  return $null
+}
+
+function Write-Result {
+  $path = Join-Path $Work "windows-result.txt"
+  $lines | Set-Content -Path $path -Encoding utf8
+  Write-Host "result: $path"
+}
+
+New-Item -ItemType Directory -Force $Work | Out-Null
+$configDir = Join-Path $env:APPDATA "baton"
+New-Item -ItemType Directory -Force $configDir | Out-Null
+$configPath = Join-Path $configDir "config.json"
+
+# 更新前の「設定と鍵」。実物と同じ形（identity / host / paired_at）を置く。
+$config = [ordered]@{
+  version    = 1
+  identity   = [ordered]@{
+    device_id   = "d-phase0-update"
+    public_key  = "phase0-public-key-placeholder"
+    private_key = "phase0-private-key-placeholder"
+  }
+  host       = [ordered]@{
+    server       = "ws://127.0.0.1:1/phase0/v1/link"
+    device_id    = "d-phase0-host"
+    identity_key = "phase0-host-key"
+    name         = "mock-host"
+  }
+  paired_at  = 1765000000000
+  theme      = "dark"
+  language   = "ja"
+  update_check = $false
+  update_apply = $true
+}
+$config | ConvertTo-Json -Depth 6 | Set-Content -Path $configPath -Encoding utf8
+$configBefore = Sha $configPath
+Show "config: $configPath sha256=$configBefore"
+
+try {
+  # ── A. 上書きインストール ───────────────────────────────
+  Show "== A. overwrite install =="
+  Kill-App
+  Install-App $OldSetup
+  $exe = AppExe
+  if (-not $exe) { Fail "0.6.0 の exe が見つからない" }
+  $exeBefore = Sha $exe
+  $regBefore = UninstallRows
+  foreach ($row in $regBefore) {
+    Show ("registry before: {0} / {1} / {2}" -f $row.Key, $row.DisplayName, $row.DisplayVersion)
+  }
+  Show "exe before: $exe $exeBefore"
+
+  Install-App $NewSetup
+  $exeAfter = AppExe
+  $exeAfterHash = Sha $exeAfter
+  $regAfter = UninstallRows
+  foreach ($row in $regAfter) {
+    Show ("registry after : {0} / {1} / {2}" -f $row.Key, $row.DisplayName, $row.DisplayVersion)
+  }
+  $configAfter = Sha $configPath
+  Show "exe after : $exeAfter $exeAfterHash"
+  Show "config after: $configAfter"
+
+  $checks = [ordered]@{}
+  $checks["registry_present_after"] = ($regAfter.Count -gt 0)
+  $checks["registry_version"] = if ($regAfter.Count -gt 0) { $regAfter[0].DisplayVersion } else { "<none>" }
+  $checks["config_unchanged"] = ($configBefore -eq $configAfter)
+  $checks["exe_replaced"] = ($exeAfterHash -ne $exeBefore)
+
+  # 新しい exe を起動して OS 連携を確かめる
+  Kill-App
+  $env:BATON_E2E = "1"
+  $env:BATON_CONFIG_DIR = $configDir
+  Start-Process -FilePath $exeAfter -WindowStyle Minimized | Out-Null
+  $state = Wait-State 90
+  if ($null -eq $state) { Fail "egui 版の制御チャネルが上がらない（起動できていない）" }
+  Show "version: $($state.version) / phase: $($state.phase)"
+  Show "config.paired=$($state.config.paired) identity=$($state.config.identity) path=$($state.config.path)"
+  foreach ($row in $state.status) {
+    Show ("status {0}: ok={1} detail={2}" -f $row.label, $row.ok, $row.detail)
+  }
+  $statusBy = @{}
+  foreach ($row in $state.status) { $statusBy[$row.label] = $row }
+
+  $checks["version"] = $state.version
+  $checks["version_ok"] = ($state.version -eq "0.7.0-beta")
+  $checks["paired_kept"] = $state.config.paired
+  $checks["identity_kept"] = $state.config.identity
+  $checks["tray"] = if ($statusBy.ContainsKey("status.tray")) { "$($statusBy['status.tray'].ok): $($statusBy['status.tray'].detail)" } else { "<none>" }
+  $checks["hotkey"] = if ($statusBy.ContainsKey("status.hotkey")) { "$($statusBy['status.hotkey'].ok): $($statusBy['status.hotkey'].detail)" } else { "<none>" }
+  $checks["single_instance"] = if ($statusBy.ContainsKey("status.single_instance")) { "$($statusBy['status.single_instance'].ok): $($statusBy['status.single_instance'].detail)" } else { "<none>" }
+
+  # 2 本目を起動 → 即終了して 1 本目が生きていること
+  $second = Start-Process -FilePath $exeAfter -PassThru
+  Start-Sleep -Seconds 4
+  $alive = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue)
+  $checks["second_instance_exited"] = $second.HasExited
+  $checks["first_instance_alive"] = ($alive.Count -ge 1)
+  $state2 = Control "state" $null
+  $checks["first_still_answers"] = ($null -ne $state2 -and $state2.ok)
+  Show "single instance: second exited=$($second.HasExited) alive=$($alive.Count)"
+
+  # 自動起動（レジストリ Run）
+  Control "autostart" "on" | Out-Null
+  Start-Sleep -Seconds 2
+  $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+  $runValue = $null
+  if (Test-Path $runKey) { $runValue = (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Baton }
+  $checks["autostart_run_key"] = $runValue
+  Show "autostart run key: $runValue"
+
+  # 通知（送出できるか。表示そのものは OS 依存）
+  Control "notify" $null | Out-Null
+  Start-Sleep -Seconds 2
+  $state3 = Wait-State 20
+  $notify = $state3.status | Where-Object { $_.label -eq "status.notification" }
+  $checks["notification"] = if ($null -ne $notify) { "$($notify.ok): $($notify.detail)" } else { "<none>" }
+  Show "notification: $($checks['notification'])"
+
+  # 後片付け（自動起動を戻す）
+  Control "autostart" "off" | Out-Null
+  Control "quit" $null | Out-Null
+  Start-Sleep -Seconds 2
+  Kill-App
+
+  # ── B. 0.6.0（Tauri）の自動更新経路 ────────────────────
+  Show "== B. Tauri client auto-update path =="
+  Install-App $OldSetup
+  $exe = AppExe
+  Show "reinstalled 0.6.0: $exe $(Sha $exe)"
+
+  # 自動確認・自動適用を有効に戻す（上書きインストールでは config は残る）
+  $config = Get-Content $configPath -Raw | ConvertFrom-Json
+  $config.update_check = $true
+  $config.update_apply = $true
+  $config | ConvertTo-Json -Depth 6 | Set-Content -Path $configPath -Encoding utf8
+  $configAutoBefore = Sha $configPath
+
+  $env:BATON_E2E = "1"
+  $env:BATON_CONFIG_DIR = $configDir
+  $env:BATON_UPDATE_ENDPOINT = "http://127.0.0.1:$Port/latest.json"
+  Show "endpoint: $env:BATON_UPDATE_ENDPOINT"
+  $old = Start-Process -FilePath $exe -PassThru
+  $deadline = (Get-Date).AddSeconds(240)
+  $replaced = $false
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 3
+    $current = AppExe
+    if ((Sha $current) -eq $exeAfterHash) { $replaced = $true; break }
+  }
+  Show "installed exe replaced by 0.7.0-beta: $replaced"
+  Start-Sleep -Seconds 5
+  Kill-App
+
+  $stateAfter = $null
+  Start-Process -FilePath (AppExe) -WindowStyle Minimized | Out-Null
+  $stateAfter = Wait-State 90
+  if ($null -eq $stateAfter) { Fail "自動更新後のアプリが起動しない" }
+  Show "version after auto update: $($stateAfter.version)"
+  $checks["tauri_auto_update_replaced"] = $replaced
+  $checks["tauri_auto_update_version"] = $stateAfter.version
+  $checks["tauri_auto_update_ok"] = ($stateAfter.version -eq "0.7.0-beta")
+  $checks["config_unchanged_auto"] = ($configAutoBefore -eq (Sha $configPath))
+  $checks["paired_after_auto"] = $stateAfter.config.paired
+  Control "quit" $null | Out-Null
+  Start-Sleep -Seconds 1
+  Kill-App
+
+  $json = $checks | ConvertTo-Json -Depth 5
+  Show "checks: $json"
+  $ok = $true
+  foreach ($key in @("version_ok", "paired_kept", "identity_kept", "second_instance_exited", "first_instance_alive", "tauri_auto_update_ok")) {
+    if (-not $checks[$key]) { $ok = $false; Show "NG: $key" }
+  }
+  Show ("RESULT: {0}" -f ($(if ($ok) { "PASS" } else { "FAIL" })))
+  Write-Result
+  if (-not $ok) { exit 1 }
+  exit 0
+} catch {
+  Show ("ERROR: {0}" -f $_.Exception.Message)
+  Write-Result
+  exit 1
+} finally {
+  Kill-App
+  Remove-Item Env:BATON_E2E -ErrorAction SilentlyContinue
+  Remove-Item Env:BATON_UPDATE_ENDPOINT -ErrorAction SilentlyContinue
+}
