@@ -64,6 +64,8 @@ pub struct Updater {
     rx: Option<Receiver<Event>>,
     cancel: Option<Arc<AtomicBool>>,
     restart_ready: bool,
+    /// 自動確認（起動時・6 時間ごと）で始めたか。完了後に自動取得するかの判断に使う。
+    auto: bool,
 }
 
 #[derive(Clone)]
@@ -123,11 +125,17 @@ impl Updater {
         std::mem::take(&mut self.restart_ready)
     }
 
-    /// 1 回ぶんの確認を始める。
+    /// 手動の確認を始める。
     pub fn check(&mut self) {
+        self.check_with(false);
+    }
+
+    /// 1 回ぶんの確認を始める。`auto` は起動時・定期確認（設定 `update_check`）。
+    pub fn check_with(&mut self, auto: bool) {
         if self.busy() {
             return;
         }
+        self.auto = auto;
         self.phase = Phase::Checking;
         self.message.clear();
         self.downloaded = 0;
@@ -139,6 +147,23 @@ impl Updater {
         self.rx = Some(rx);
         let url = self.endpoint.clone();
         std::thread::spawn(move || check_worker(url, tx));
+    }
+
+    /// 自動確認の結果、そのまま取得してよいか（1 回だけ true）。
+    ///
+    /// Tauri 版と同じ: 自動確認で新しい版が見つかり、設定 `update_apply` が
+    /// OFF でなく、自分自身を差し替えられる場合だけ自動で取得する。
+    pub fn should_auto_download(&mut self, apply_enabled: bool) -> bool {
+        if !self.auto {
+            return false;
+        }
+        if matches!(self.phase, Phase::Checking | Phase::Downloading | Phase::Verifying) {
+            return false;
+        }
+        let wanted =
+            self.phase == Phase::Available && self.can_self_update && apply_enabled;
+        self.auto = false;
+        wanted
     }
 
     /// ダウンロード → 検証 → 適用を始める。
@@ -426,7 +451,7 @@ fn download(
 
 /// 署名検証（tauri-plugin-updater と同じ手順）。
 pub fn verify(data: &[u8], signature_base64: &str) -> Result<(), String> {
-    let pubkey_text = base64_decode(UPDATE_PUBKEY)?;
+    let pubkey_text = base64_decode(&update_pubkey())?;
     let public_key = minisign_verify::PublicKey::decode(&pubkey_text)
         .map_err(|error| format!("public key: {error}"))?;
     let signature_text = base64_decode(signature_base64)?;
@@ -435,6 +460,26 @@ pub fn verify(data: &[u8], signature_base64: &str) -> Result<(), String> {
     public_key
         .verify(data, &signature, true)
         .map_err(|error| format!("verify: {error}"))
+}
+
+/// 検証に使う公開鍵。配布物と同じ鍵が既定。
+///
+/// `BATON_E2E=1` のときだけ `BATON_UPDATE_PUBKEY` で差し替えられる
+/// （UI の更新状態を実配布物なしで通しで確かめるための試験用。本番では効かない）。
+pub fn update_pubkey() -> String {
+    let e2e = std::env::var("BATON_E2E").ok().as_deref() == Some("1");
+    pubkey_for(e2e, std::env::var("BATON_UPDATE_PUBKEY").ok())
+}
+
+pub fn pubkey_for(e2e: bool, value: Option<String>) -> String {
+    if e2e {
+        if let Some(value) = value {
+            if !value.trim().is_empty() {
+                return value;
+            }
+        }
+    }
+    UPDATE_PUBKEY.to_string()
 }
 
 fn base64_decode(text: &str) -> Result<String, String> {
@@ -688,5 +733,41 @@ mod tests {
     fn endpoint_override_requires_both_variables() {
         assert!(DEFAULT_ENDPOINT.ends_with("latest.json"));
         assert!(!UPDATE_PUBKEY.is_empty());
+    }
+
+    #[test]
+    fn auto_download_only_follows_an_auto_check_that_found_an_update() {
+        let mut updater = Updater::default();
+        updater.phase = Phase::Available;
+        updater.can_self_update = true;
+        // 手動の確認（auto = false）では自動取得しない。
+        assert!(!updater.should_auto_download(true));
+
+        updater.auto = true;
+        // 設定で自動適用が OFF なら取得しない（印は消費される）。
+        assert!(!updater.should_auto_download(false));
+        assert!(!updater.should_auto_download(true));
+
+        updater.auto = true;
+        assert!(updater.should_auto_download(true));
+        assert!(!updater.should_auto_download(true));
+    }
+
+    #[test]
+    fn auto_download_waits_until_the_check_finishes() {
+        let mut updater = Updater::default();
+        updater.auto = true;
+        updater.phase = Phase::Checking;
+        assert!(!updater.should_auto_download(true));
+        updater.phase = Phase::Latest;
+        assert!(!updater.should_auto_download(true));
+    }
+
+    #[test]
+    fn the_public_key_override_is_for_e2e_only() {
+        assert_eq!(pubkey_for(false, Some("abc".into())), UPDATE_PUBKEY);
+        assert_eq!(pubkey_for(true, Some("abc".into())), "abc");
+        assert_eq!(pubkey_for(true, Some("   ".into())), UPDATE_PUBKEY);
+        assert_eq!(pubkey_for(true, None), UPDATE_PUBKEY);
     }
 }

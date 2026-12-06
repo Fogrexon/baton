@@ -1,8 +1,18 @@
 //! 画面（コマンドパレット / 詳細 / 設定）。
 //!
-//! egui を触るのはこのファイルだけ。判断は `model.rs`、色は `theme.rs` に置く。
+//! egui を触るのはこのモジュール（`ui/mod.rs` と `ui/settings_screen.rs`・
+//! `ui/update.rs`）だけ。判断は `model.rs`、色は `theme.rs`、設定の写しは
+//! `settings.rs` に置く。
+//!
 //! 画面は Tauri 版（`app/desktop/ui/src/App.tsx`）の見た目と操作を写している:
 //! ↑↓ で移動、Enter で開く、Esc で戻る / 隠す、`@` で Bot 補完。
+//!
+//! **窓の大きさはここ 1 か所で決める**。描画は `ui.max_rect()`（= 窓の実サイズ、
+//! egui の論理座標）をそのまま使い、窓へ返すのも [`clamp_height`] を通した同じ値だけ。
+//! DPI 換算は egui が論理座標に寄せているので、ここでは行わない。
+
+mod settings_screen;
+mod update;
 
 use std::time::SystemTime;
 
@@ -23,12 +33,29 @@ use crate::model::{
 };
 use crate::theme::{self, Palette};
 
+pub use crate::settings::SettingsDraft;
+pub use update::UpdateView;
+
 const HEADER_H: f32 = 44.0;
 const INPUT_H: f32 = 56.0;
 const FOOTER_H: f32 = 32.0;
 const ROW_H: f32 = 52.0;
-const MIN_HEIGHT: f32 = 360.0;
-const MAX_HEIGHT: f32 = 560.0;
+pub const MIN_HEIGHT: f32 = 360.0;
+pub const MAX_HEIGHT: f32 = 560.0;
+
+/// 一覧の上に出す帯（ペアリング・更新）の高さ。
+/// 文言が長いものは中でスクロールさせるため、ここは固定にして高さを二重管理しない。
+const PAIR_WAITING_H: f32 = 42.0;
+const PAIR_FAILED_H: f32 = 124.0;
+const UPDATE_BANNER_H: f32 = 42.0;
+
+/// 窓の高さを 1 か所で決める（Tauri 版 `window_size_for` と同じ）。
+pub fn clamp_height(height: f32) -> f32 {
+    if !height.is_finite() {
+        return MIN_HEIGHT;
+    }
+    height.clamp(MIN_HEIGHT, MAX_HEIGHT)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
@@ -37,14 +64,90 @@ pub enum Screen {
     Settings,
 }
 
-/// 設定画面で編集する値（保存は即時）。
+/// ペアリングの表示状態（Tauri 版 `lib/pairing.ts` と同じ 3 状態）。
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct SettingsDraft {
-    pub language: String,
-    pub theme: String,
-    pub accent: String,
-    pub default_bot: Option<String>,
-    pub watch_bot: Option<String>,
+pub enum PairingState {
+    #[default]
+    Idle,
+    Waiting,
+    Failed(String),
+}
+
+impl PairingState {
+    pub fn is_idle(&self) -> bool {
+        matches!(self, PairingState::Idle)
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self, PairingState::Waiting)
+    }
+
+    pub fn is_failed(&self) -> bool {
+        matches!(self, PairingState::Failed(_))
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PairingState::Idle => "idle",
+            PairingState::Waiting => "waiting",
+            PairingState::Failed(_) => "failed",
+        }
+    }
+}
+
+/// data-testid 相当の識別子。あとで `egui_kittest` から引く。
+pub mod ids {
+    pub const SETTINGS_DIALOG: &str = "settings-dialog";
+    pub const SETTINGS_BACK: &str = "detail-back";
+    pub const SETTINGS_HOTKEY: &str = "settings-hotkey";
+    pub const SETTINGS_WATCH: &str = "settings-watch";
+    pub const SETTINGS_DEFAULT_BOT: &str = "settings-default-bot";
+    pub const SETTINGS_THEME: &str = "settings-theme";
+    pub const SETTINGS_LANGUAGE: &str = "settings-language";
+    pub const SETTINGS_AUTOSTART: &str = "settings-autostart";
+    pub const SETTINGS_UPDATE_AUTO: &str = "settings-update-auto";
+    pub const SETTINGS_UPDATE_APPLY: &str = "settings-update-apply";
+    pub const SETTINGS_UPDATE_CHECK: &str = "settings-update-check";
+    pub const SETTINGS_SAVE: &str = "action-submit";
+    pub const SETTINGS_CANCEL: &str = "action-cancel";
+    pub const PAIRING_PROGRESS: &str = "pairing-progress";
+    pub const PAIRING_ERROR: &str = "pairing-error";
+    pub const UPDATE_BANNER: &str = "update-banner";
+    pub const UPDATE_CANCEL: &str = "update-cancel";
+    pub const UPDATE_DOWNLOAD: &str = "update-download";
+    pub const UPDATE_DOWNLOAD_PAGE: &str = "update-download-page";
+    pub const UPDATE_RESTART: &str = "update-restart";
+    pub const UPDATE_RETRY: &str = "update-retry";
+    pub const UPDATE_PROGRESS: &str = "update-progress";
+    pub const TARGET_CHIP: &str = "target-chip";
+    pub const SETTINGS_BUTTON: &str = "settings-button";
+
+    pub const ALL: &[&str] = &[
+        SETTINGS_DIALOG,
+        SETTINGS_BACK,
+        SETTINGS_HOTKEY,
+        SETTINGS_WATCH,
+        SETTINGS_DEFAULT_BOT,
+        SETTINGS_THEME,
+        SETTINGS_LANGUAGE,
+        SETTINGS_AUTOSTART,
+        SETTINGS_UPDATE_AUTO,
+        SETTINGS_UPDATE_APPLY,
+        SETTINGS_UPDATE_CHECK,
+        SETTINGS_SAVE,
+        SETTINGS_CANCEL,
+        PAIRING_PROGRESS,
+        PAIRING_ERROR,
+        UPDATE_BANNER,
+        UPDATE_CANCEL,
+        UPDATE_DOWNLOAD,
+        UPDATE_DOWNLOAD_PAGE,
+        UPDATE_RESTART,
+        UPDATE_RETRY,
+        UPDATE_PROGRESS,
+        TARGET_CHIP,
+        SETTINGS_BUTTON,
+    ];
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +156,7 @@ struct Toast {
     until: f64,
 }
 
-/// 画面から外へ出す操作（ワーカー・設定・終了）。
+/// 画面から外へ出す操作（ワーカー・設定・更新・終了）。
 #[derive(Clone, Debug)]
 pub enum UiAction {
     Send(String),
@@ -69,11 +172,23 @@ pub enum UiAction {
         action: String,
         values: serde_json::Value,
     },
-    SelectBot(String),
-    /// Tab 補完で決まった Bot を `default_bot` に保存する（送信先 state は変えない）。
-    SaveDefaultBot(String),
-    CheckUpdate,
+    /// 一覧の「送信先にする」（既定の送信先として保存する）。
+    SelectDefaultBot(String),
+    /// 設定を開く（保存済みの設定を読み直す）。
+    OpenSettings,
+    /// 設定の「更新」欄を開いて確認を始める（`update` の入力・操作から）。
+    OpenUpdate,
+    /// 設定の保存（画面を閉じる）。
     SaveSettings(SettingsDraft),
+    /// 言語の即時保存（設定画面の言語欄だけは即時）。
+    SetLanguage(String),
+    CheckUpdate,
+    DownloadUpdate,
+    CancelUpdate,
+    RestartUpdate,
+    OpenDownloadPage,
+    /// 失敗からやり直す（ダウンロードできた版があるなら再取得）。
+    RetryUpdate { download: bool },
     Quit,
     Copy(String),
     Hide,
@@ -85,6 +200,11 @@ pub struct UiModel {
     pub input: String,
     pub selected: Option<usize>,
     pub target: Option<String>,
+    /// 設定に保存された既定の送信先（送信成功後に戻る先）。
+    pub default_bot: Option<String>,
+    /// 送信を出して返信待ちか（成功したときだけ送信先を既定へ戻す）。
+    pub pending_send: bool,
+    pub pairing: PairingState,
     pub bots: Vec<String>,
     pub cards: Cards,
     pub replies: Vec<Reply>,
@@ -99,6 +219,11 @@ pub struct UiModel {
     pub view: ViewState,
     pub detail_key: String,
     pub draft: SettingsDraft,
+    /// 設定画面の「更新」欄の写し（`updater` から毎フレーム写す）。
+    pub update: UpdateView,
+    pub notes_expanded: bool,
+    /// 設定を開いた次の数フレームで「更新」欄までスクロールする（残りフレーム数）。
+    pub scroll_to_update: u8,
     /// Tab 補完の巡回状態（入力が変わったら捨てる）。
     pub mention_cycle: Option<model::MentionCycle>,
     pub host: Option<String>,
@@ -118,19 +243,15 @@ impl UiModel {
         config: &baton::config::Config,
         config_path: String,
     ) -> Self {
-        let draft = SettingsDraft {
-            language: config.language.clone().unwrap_or_else(|| "auto".to_string()),
-            theme: config.theme.clone().unwrap_or_else(|| "system".to_string()),
-            accent: config.accent.clone().unwrap_or_else(|| "blue".to_string()),
-            default_bot: config.default_bot.clone(),
-            watch_bot: config.watch_bot.clone(),
-        };
         Self {
             show: true,
             screen: Screen::Palette,
             input: String::new(),
             selected: Some(0),
             target: config.default_bot.clone(),
+            default_bot: config.default_bot.clone(),
+            pending_send: false,
+            pairing: PairingState::Idle,
             bots: Vec::new(),
             cards: Cards::default(),
             replies: Vec::new(),
@@ -144,7 +265,10 @@ impl UiModel {
             question: QuestionState::new(),
             view: ViewState::default(),
             detail_key: String::new(),
-            draft,
+            draft: SettingsDraft::from_config(config),
+            update: UpdateView::default(),
+            notes_expanded: false,
+            scroll_to_update: 0,
             mention_cycle: None,
             host: config.host.as_ref().map(|host| host.name.clone()),
             device: config
@@ -158,6 +282,47 @@ impl UiModel {
             focus_input: true,
             scroll_to_selected: false,
         }
+    }
+
+    /// 設定を開き直す（保存済みの設定を読み直してから画面を出す）。
+    pub fn open_settings_with(&mut self, config: &baton::config::Config) {
+        self.draft = SettingsDraft::from_config(config);
+        self.host = config.host.as_ref().map(|host| host.name.clone());
+        self.notes_expanded = false;
+        self.scroll_to_update = 0;
+        self.screen = Screen::Settings;
+    }
+
+    /// 設定の「更新」欄を開く（`update` の入力・操作）。最初のフレームで下まで送る。
+    pub fn open_settings_for_update(&mut self, config: &baton::config::Config) {
+        self.open_settings_with(config);
+        // 画面が組み上がるまで数フレームかかるので、少しのあいだ送り続ける。
+        self.scroll_to_update = 4;
+    }
+
+    /// `updater` の状態を画面へ写す（描画は写しだけを見る）。
+    pub fn sync_update(&mut self, view: UpdateView) {
+        self.update = view;
+    }
+
+    /// 試験用: Bot 一覧を直接入れる（制御チャネル）。
+    pub fn set_bots(&mut self, bots: Vec<String>) {
+        self.bots = bots;
+    }
+
+    /// 試験用: ペアリングの表示状態を直接入れる（制御チャネル）。
+    pub fn set_pairing(&mut self, state: PairingState) {
+        self.pairing = state;
+    }
+
+    pub fn begin_pairing(&mut self) {
+        self.pairing = PairingState::Waiting;
+        self.busy = true;
+    }
+
+    pub fn fail_pairing(&mut self, message: impl Into<String>) {
+        self.pairing = PairingState::Failed(message.into());
+        self.busy = false;
     }
 
     /// 言語が変わったら、設定の写しも合わせる。
@@ -202,19 +367,16 @@ impl UiModel {
     }
 
     /// ワーカーのイベントを取り込む。
+    ///
+    /// 送信先の戻し（v0.6.2）はここが唯一の場所:
+    /// - 返信が来た（= 送信成功）→ 既定の送信先へ戻す（未設定なら未設定）
+    /// - エラー → **戻さない**（同じ宛先で送り直せるように）
+    /// - 返信を伴わない完了（status など）→ 何もしない
     pub fn on_event(&mut self, event: Event, now: SystemTime, ui_time: f64) {
         match event {
             Event::Status(text) => self.status = text,
             Event::WatchStatus(text) => self.watch_status = text,
-            Event::Bots(bots) => {
-                self.bots = bots;
-                // 消えた Bot を送信先に残さない。
-                if let Some(target) = self.target.clone() {
-                    if !self.bots.is_empty() && !self.bots.iter().any(|bot| *bot == target) {
-                        self.target = None;
-                    }
-                }
-            }
+            Event::Bots(bots) => self.bots = bots,
             Event::Line(line) => {
                 self.lines.push(line);
                 if self.lines.len() > 40 {
@@ -222,9 +384,19 @@ impl UiModel {
                     self.lines.drain(..cut);
                 }
             }
-            Event::Reply { bot, text } | Event::Incoming { bot, text } => {
+            Event::Reply { bot, text } => {
                 self.push_reply(bot, text, now);
                 self.busy = false;
+                if self.pending_send {
+                    self.pending_send = false;
+                    self.target = self.default_bot.clone();
+                }
+                if self.pairing.is_waiting() {
+                    self.pairing = PairingState::Idle;
+                }
+            }
+            Event::Incoming { bot, text } => {
+                self.push_reply(bot, text, now);
             }
             Event::Cards(cards) => {
                 // 開いているカードが消えたら一覧へ戻す。
@@ -242,11 +414,23 @@ impl UiModel {
             }
             Event::Error(text) => {
                 self.busy = false;
+                // 失敗した送信は送信先を残す（同じ宛先で再送できるように）。
+                self.pending_send = false;
+                let was_pairing = self.pairing.is_waiting();
                 self.toast(text.clone(), ui_time);
-                self.status = text;
+                self.status = text.clone();
+                if was_pairing {
+                    // ペアリング中のタイムアウトだけ、`lang.rs` の案内文に置き換える
+                    // （Tauri 版 `describeError` と同じ）。それ以外の失敗は元の文言。
+                    self.pairing = PairingState::Failed(pairing_message(&text));
+                }
             }
             Event::Done => {
                 self.busy = false;
+                self.pending_send = false;
+                if self.pairing.is_waiting() {
+                    self.pairing = PairingState::Idle;
+                }
             }
         }
     }
@@ -354,7 +538,7 @@ impl UiModel {
             return;
         }
         if command_comma {
-            self.screen = Screen::Settings;
+            actions.push(UiAction::OpenSettings);
             return;
         }
 
@@ -367,12 +551,11 @@ impl UiModel {
                     ctx.input_mut(|input| {
                         input.consume_key(egui::Modifiers::NONE, egui::Key::Tab);
                     });
+                    // v0.6.2: Tab で確定した `@Bot名` は **今回だけ** の宛先。
+                    // `default_bot` には保存しない（保存するのは一覧の「送信先にする」と設定）。
                     self.input = completion.value;
                     self.mention_cycle = completion.cycle;
                     self.selected = Some(0);
-                    if let Some(bot) = completion.save_default_bot {
-                        actions.push(UiAction::SaveDefaultBot(bot));
-                    }
                 }
             }
         }
@@ -437,12 +620,16 @@ impl UiModel {
                 }
             }
             RowKind::Bot => {
-                // 最後に選んだ Bot を既定の送信先として保存する。
                 self.target = Some(row.id.clone());
                 self.input.clear();
                 self.selected = Some(0);
                 self.focus_input = true;
-                actions.push(UiAction::SelectBot(row.id.clone()));
+                if row.persist_target {
+                    // 一覧の「送信先にする」= 既定の送信先として保存する。
+                    self.default_bot = Some(row.id.clone());
+                    actions.push(UiAction::SelectDefaultBot(row.id.clone()));
+                }
+                // `@` の候補から選ぶのは今回だけの宛先（保存しない）。
             }
             RowKind::Action => match row.id.as_str() {
                 "status" => {
@@ -453,14 +640,20 @@ impl UiModel {
                 }
                 "pair" => {
                     self.input.clear();
-                    self.busy = true;
+                    // スピナーを出して待つ。10 秒で応答が無ければ worker が
+                    // `lang.rs` の案内文つきで Error を返し、失敗表示に切り替わる。
+                    self.begin_pairing();
                     actions.push(UiAction::Send("pair".to_string()));
                 }
                 "update" => {
+                    // 設定の「更新」欄へ push 遷移して、そのまま確認を始める。
                     self.input.clear();
-                    actions.push(UiAction::CheckUpdate);
+                    self.busy = false;
+                    actions.push(UiAction::OpenUpdate);
                 }
-                "settings" => self.screen = Screen::Settings,
+                "settings" => {
+                    actions.push(UiAction::OpenSettings);
+                }
                 "quit" => actions.push(UiAction::Quit),
                 _ => {}
             },
@@ -470,15 +663,18 @@ impl UiModel {
     /// 入力欄の内容を送る（送信先が無い素の文は送らない）。
     fn submit_input(&mut self, actions: &mut Vec<UiAction>, now: f64) {
         let text = self.input.trim().to_string();
+        let bare = self.target.is_none();
+        let is_pair = bare && starts_with_word(&text, "pair");
+        let is_update = bare && starts_with_word(&text, "update");
+        // 別の操作を始めたら、前回のペアリング失敗の案内は片付ける。
+        if self.pairing.is_failed() && !is_pair {
+            self.pairing = PairingState::Idle;
+        }
         // `update` は設定の更新欄を開く操作（送信ではない）。
-        if self.target.is_none()
-            && (text == "update"
-                || text
-                    .strip_prefix("update")
-                    .is_some_and(|rest| rest.starts_with(char::is_whitespace)))
-        {
+        if is_update {
             self.input.clear();
-            actions.push(UiAction::CheckUpdate);
+            self.busy = false;
+            actions.push(UiAction::OpenUpdate);
             return;
         }
         match model::submit_for(self.target.as_deref(), &self.input) {
@@ -494,6 +690,11 @@ impl UiModel {
                 self.busy = true;
                 self.selected = Some(0);
                 self.focus_input = true;
+                // 返信が来たら（成功したら）送信先を既定へ戻す。ここでは印だけ付ける。
+                self.pending_send = true;
+                if is_pair {
+                    self.begin_pairing();
+                }
                 actions.push(UiAction::Send(input));
             }
         }
@@ -551,15 +752,151 @@ impl UiModel {
             egui::pos2(full.left(), full.bottom() - FOOTER_H),
             full.max,
         );
+
+        // 一覧の上に出す帯（ペアリング → 更新）。高さは固定で二重管理しない。
+        let mut top = input.bottom();
+        let pairing_banner = self.pairing_banner_height().map(|height| {
+            let rect = Rect::from_min_size(
+                egui::pos2(full.left() + 2.0, top),
+                Vec2::new(full.width() - 4.0, height),
+            );
+            top += height;
+            rect
+        });
+        let update_banner = self
+            .update
+            .ready()
+            .then(|| {
+                let rect = Rect::from_min_size(
+                    egui::pos2(full.left() + 2.0, top),
+                    Vec2::new(full.width() - 4.0, UPDATE_BANNER_H),
+                );
+                top += UPDATE_BANNER_H;
+                rect
+            });
         let list = Rect::from_min_max(
-            egui::pos2(full.left(), input.bottom()),
+            egui::pos2(full.left(), top),
             egui::pos2(full.right(), footer.top()),
         );
 
         self.ui_palette_header(ui, header, actions);
         self.ui_input(ui, input, actions, now);
+        if let Some(rect) = pairing_banner {
+            self.ui_pairing_banner(ui, rect, now);
+        }
+        if let Some(rect) = update_banner {
+            self.ui_update_banner(ui, rect, actions);
+        }
         let rows = self.ui_list(ui, list, actions, now);
         self.ui_footer(ui, footer, &rows);
+    }
+
+    /// ペアリングの帯の高さ（出さないときは `None`）。
+    fn pairing_banner_height(&self) -> Option<f32> {
+        match self.pairing {
+            PairingState::Idle => None,
+            PairingState::Waiting => Some(PAIR_WAITING_H),
+            PairingState::Failed(_) => Some(PAIR_FAILED_H),
+        }
+    }
+
+    /// ペアリング中はスピナー、失敗したら案内文（`lang.rs` の文面）を出す。
+    fn ui_pairing_banner(&mut self, ui: &mut Ui, rect: Rect, now: f64) {
+        let palette = self.palette;
+        match &self.pairing {
+            PairingState::Idle => {}
+            PairingState::Waiting => {
+                let mut child = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rect.shrink2(Vec2::new(10.0, 6.0)))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                child.push_id(ids::PAIRING_PROGRESS, |ui| {
+                    draw_spinner(ui, now, palette.accent);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(i18n::t("pairing.waiting"))
+                            .size(13.0)
+                            .color(palette.muted),
+                    );
+                });
+            }
+            PairingState::Failed(message) => {
+                let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(
+                    Vec2::new(10.0, 4.0),
+                )));
+                child.push_id(ids::PAIRING_ERROR, |ui| {
+                    egui::Frame::NONE
+                        .fill(theme::warning_bg(&palette))
+                        .corner_radius(CornerRadius::same(9))
+                        .stroke(Stroke::new(1.0, palette.warn))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(i18n::t("pairing.failed"))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(palette.warn),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("pairing-hint")
+                                .max_height(PAIR_FAILED_H - 40.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(message)
+                                                .size(12.5)
+                                                .color(palette.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        });
+                });
+            }
+        }
+    }
+
+    /// 自動更新の「準備ができました［再起動して更新］」。
+    fn ui_update_banner(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<UiAction>) {
+        let palette = self.palette;
+        let version = self.update.version.clone().unwrap_or_default();
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(10.0, 4.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.push_id(ids::UPDATE_BANNER, |ui| {
+            egui::Frame::NONE
+                .fill(theme::success_bg(&palette))
+                .corner_radius(CornerRadius::same(9))
+                .stroke(Stroke::new(1.0, palette.good))
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(i18n::tf(
+                                    "app.update.ready",
+                                    &[("version", &version)],
+                                ))
+                                .size(13.0)
+                                .color(palette.text),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button(RichText::new(i18n::t("app.update.restart")).size(13.0))
+                                .clicked()
+                            {
+                                actions.push(UiAction::RestartUpdate);
+                            }
+                        });
+                    });
+                });
+        });
     }
 
     fn ui_palette_header(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<UiAction>) {
@@ -580,27 +917,30 @@ impl UiModel {
                 .color(self.palette.muted),
         );
         let right = child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .button(RichText::new(i18n::t("app.settings.aria")).size(12.5))
-                .clicked()
-            {
-                self.screen = Screen::Settings;
-            }
-            // 送信先（未設定なら「Bot を選ぶ」）。
+            ui.push_id(ids::SETTINGS_BUTTON, |ui| {
+                if ui
+                    .button(RichText::new(i18n::t("app.settings.aria")).size(12.5))
+                    .clicked()
+                {
+                    actions.push(UiAction::OpenSettings);
+                }
+            });
+            // 送信先（未設定なら「Bot を選ぶ」）。押すと未設定へ戻す（今回だけの宛先）。
             let label = match &self.target {
                 Some(target) => target.clone(),
                 None => i18n::t("app.target.none").to_string(),
             };
-            if ui
-                .button(RichText::new(format!("→ {label}")).size(12.5))
-                .on_hover_text(i18n::t("app.target.tooltip"))
-                .clicked()
-            {
-                self.target = None;
-                self.input.clear();
-                self.focus_input = true;
-                actions.push(UiAction::SelectBot(String::new()));
-            }
+            ui.push_id(ids::TARGET_CHIP, |ui| {
+                if ui
+                    .button(RichText::new(format!("→ {label}")).size(12.5))
+                    .on_hover_text(i18n::t("app.target.tooltip"))
+                    .clicked()
+                {
+                    self.target = None;
+                    self.input.clear();
+                    self.focus_input = true;
+                }
+            });
         });
         right.response.on_hover_text(i18n::t("app.target.tooltip"));
         ui.painter().line_segment(
@@ -702,6 +1042,10 @@ impl UiModel {
         self.scroll_to_selected = false;
         let mut clicked: Option<Row> = None;
         let mut hovered_index: Option<usize> = None;
+        // ポインタが **動いたときだけ** 選択を移す（Tauri 版 cmdk と同じ）。
+        // 止まったままのポインタで選択を上書きすると、入力中に Enter が
+        // 別の行（返信など）を開いてしまう。
+        let pointer_moved = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
 
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(2.0, 4.0))));
         egui::ScrollArea::vertical()
@@ -753,8 +1097,10 @@ impl UiModel {
                 ui.add_space(8.0);
             });
 
-        if let Some(index) = hovered_index {
-            self.selected = Some(index);
+        if pointer_moved {
+            if let Some(index) = hovered_index {
+                self.selected = Some(index);
+            }
         }
         if let Some(row) = clicked {
             self.selected = rows.iter().position(|item| item == &row);
@@ -828,9 +1174,34 @@ impl UiModel {
     }
 
     fn ui_footer(&self, ui: &mut Ui, rect: Rect, rows: &[Row]) {
-        let mut child = ui.new_child(
+        let _ = rows;
+        // 右側のキーヒントの幅を先に測り、左の状態文には残りだけを渡す
+        // （長い状態文がヒントと重ならないようにする）。
+        let hints = [
+            ("Esc", "app.hint.hide"),
+            ("@", "app.hint.bot"),
+            ("Enter", "app.hint.open"),
+            ("↑↓", "app.hint.move"),
+        ];
+        let mut hints_width = 0.0;
+        for (keys, key) in hints {
+            let galley = ui.painter().layout_no_wrap(
+                format!("{keys} {}", i18n::t(key)),
+                FontId::proportional(11.0),
+                self.palette.muted,
+            );
+            hints_width += galley.size().x + 10.0;
+        }
+        let inner = rect.shrink2(Vec2::new(4.0, 4.0));
+        let right = Rect::from_min_max(
+            egui::pos2((inner.right() - hints_width).max(inner.left()), inner.top()),
+            inner.max,
+        );
+        let left = Rect::from_min_max(inner.min, egui::pos2(right.left(), inner.bottom()));
+
+        let mut status = ui.new_child(
             UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(4.0, 4.0)))
+                .max_rect(left)
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let dot = if self.busy || !self.cards.is_empty() {
@@ -838,13 +1209,13 @@ impl UiModel {
         } else {
             self.palette.good
         };
-        child.painter().circle_filled(
+        status.painter().circle_filled(
             egui::pos2(rect.left() + 8.0, rect.center().y),
             3.0,
             dot,
         );
-        child.add_space(12.0);
-        child.add(
+        status.add_space(12.0);
+        status.add(
             egui::Label::new(
                 RichText::new(self.footer_text())
                     .size(11.5)
@@ -852,21 +1223,19 @@ impl UiModel {
             )
             .truncate(),
         );
-        let _ = rows;
-        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (keys, key) in [
-                ("Esc", "app.hint.hide"),
-                ("@", "app.hint.bot"),
-                ("Enter", "app.hint.open"),
-                ("↑↓", "app.hint.move"),
-            ] {
-                ui.label(
-                    RichText::new(format!("{keys} {}", i18n::t(key)))
-                        .size(11.0)
-                        .color(self.palette.muted),
-                );
-            }
-        });
+
+        let mut hint_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(right)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        for (keys, key) in hints {
+            hint_ui.label(
+                RichText::new(format!("{keys} {}", i18n::t(key)))
+                    .size(11.0)
+                    .color(self.palette.muted),
+            );
+        }
     }
 
     /* ---------------- 詳細（push 遷移） ---------------- */
@@ -1384,164 +1753,6 @@ impl UiModel {
         }
     }
 
-    /* ---------------- 設定（最小） ---------------- */
-
-    fn ui_settings(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>, now: f64) {
-        let full = ui.available_rect_before_wrap();
-        let header = Rect::from_min_size(full.min, Vec2::new(full.width(), HEADER_H));
-        let footer = Rect::from_min_max(
-            egui::pos2(full.left(), full.bottom() - 44.0),
-            full.max,
-        );
-        let body = Rect::from_min_max(
-            egui::pos2(full.left(), header.bottom()),
-            egui::pos2(full.right(), footer.top()),
-        );
-
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(header.shrink2(Vec2::new(0.0, 6.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        if child
-            .button(RichText::new(format!("← {}", i18n::t("detail.back"))).size(12.5))
-            .clicked()
-        {
-            self.back_to_palette();
-        }
-        child.label(
-            RichText::new(i18n::t("settings.title"))
-                .size(13.0)
-                .color(self.palette.text),
-        );
-        ui.painter().line_segment(
-            [
-                egui::pos2(header.left(), header.bottom()),
-                egui::pos2(header.right(), header.bottom()),
-            ],
-            Stroke::new(1.0, self.palette.border),
-        );
-
-        let mut draft = self.draft.clone();
-        let mut changed = false;
-        let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink2(Vec2::new(4.0, 4.0))));
-        egui::ScrollArea::vertical()
-            .id_salt("settings-body")
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(i18n::t("settings.language"))
-                        .size(12.5)
-                        .color(self.palette.muted),
-                );
-                egui::ComboBox::from_id_salt("settings-language")
-                    .selected_text(language_label(&draft.language))
-                    .show_ui(ui, |ui| {
-                        for code in ["auto", "ja", "en", "zh"] {
-                            if ui
-                                .selectable_label(draft.language == code, language_label(code))
-                                .clicked()
-                                && draft.language != code
-                            {
-                                draft.language = code.to_string();
-                                changed = true;
-                            }
-                        }
-                    });
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(i18n::t("settings.theme"))
-                        .size(12.5)
-                        .color(self.palette.muted),
-                );
-                egui::ComboBox::from_id_salt("settings-theme")
-                    .selected_text(i18n::t(match draft.theme.as_str() {
-                        "dark" => "theme.dark",
-                        "light" => "theme.light",
-                        _ => "theme.system",
-                    }))
-                    .show_ui(ui, |ui| {
-                        for (code, key) in [
-                            ("system", "theme.system"),
-                            ("dark", "theme.dark"),
-                            ("light", "theme.light"),
-                        ] {
-                            if ui
-                                .selectable_label(draft.theme == code, i18n::t(key))
-                                .clicked()
-                                && draft.theme != code
-                            {
-                                draft.theme = code.to_string();
-                                changed = true;
-                            }
-                        }
-                    });
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(i18n::t("settings.default_bot"))
-                        .size(12.5)
-                        .color(self.palette.muted),
-                );
-                if bot_select(ui, "default-bot", &self.bots, &mut draft.default_bot) {
-                    changed = true;
-                }
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(i18n::t("settings.watch"))
-                        .size(12.5)
-                        .color(self.palette.muted),
-                );
-                if bot_select(ui, "watch-bot", &self.bots, &mut draft.watch_bot) {
-                    changed = true;
-                }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {}",
-                        i18n::t("settings.host.connected"),
-                        self.host.clone().unwrap_or_else(|| {
-                            i18n::t("settings.host.unpaired").to_string()
-                        })
-                    ))
-                    .size(12.0)
-                    .color(self.palette.muted),
-                );
-                ui.label(
-                    RichText::new(&self.config_path)
-                        .size(11.0)
-                        .color(self.palette.muted),
-                );
-                ui.add_space(6.0);
-            });
-
-        if changed {
-            self.draft = draft.clone();
-            actions.push(UiAction::SaveSettings(draft));
-            actions.push(UiAction::SelectBot(
-                self.draft.default_bot.clone().unwrap_or_default(),
-            ));
-            self.toast(i18n::t("settings.saved"), now);
-        }
-
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(footer.shrink2(Vec2::new(6.0, 8.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        if child
-            .button(RichText::new(i18n::t("detail.back")).size(13.0))
-            .clicked()
-        {
-            self.back_to_palette();
-        }
-    }
-
     /* ---------------- 外から操作する（制御チャネル・試験） ---------------- */
 
     /// Enter を押したのと同じ。
@@ -1582,7 +1793,9 @@ impl UiModel {
     }
 
     /// Tab を押したのと同じ（制御チャネルの `tab`）。
-    pub fn press_tab(&mut self, actions: &mut Vec<UiAction>) -> bool {
+    ///
+    /// Tab の確定は「今回だけの宛先」なので、ここでは何も保存しない。
+    pub fn press_tab(&mut self, _actions: &mut Vec<UiAction>) -> bool {
         let Some(completion) =
             model::complete_mention(&self.input, &self.bots, self.mention_cycle.as_ref())
         else {
@@ -1591,18 +1804,11 @@ impl UiModel {
         self.input = completion.value;
         self.mention_cycle = completion.cycle;
         self.selected = Some(0);
-        if let Some(bot) = completion.save_default_bot {
-            actions.push(UiAction::SaveDefaultBot(bot));
-        }
         true
     }
 
     pub fn back(&mut self) {
         self.back_to_palette();
-    }
-
-    pub fn open_settings(&mut self) {
-        self.screen = Screen::Settings;
     }
 
     /// 画面の状態（制御チャネルが読む）。行の識別子はここに出す。
@@ -1616,8 +1822,16 @@ impl UiModel {
         json!({
             "screen": screen,
             "detail": detail,
+            "show": self.show,
             "input": self.input,
             "target": self.target,
+            "default_bot": self.default_bot,
+            "pending_send": self.pending_send,
+            "pairing": self.pairing.as_str(),
+            "pairing_message": match &self.pairing {
+                PairingState::Failed(message) => Some(message.clone()),
+                _ => None,
+            },
             "busy": self.busy,
             "status": self.status,
             "watch_status": self.watch_status,
@@ -1625,6 +1839,27 @@ impl UiModel {
             "replies": self.replies.len(),
             "rows": describe_rows(&rows),
             "toast": self.toast.as_ref().map(|toast| toast.message.clone()),
+            "window": { "height": self.window_height },
+            "update": {
+                "phase": self.update.phase,
+                "version": self.update.version,
+                "message": self.update.message,
+                "downloaded": self.update.downloaded,
+                "total": self.update.total,
+                "can_self_update": self.update.can_self_update,
+                "ready": self.update.ready(),
+            },
+            "settings": {
+                "hotkey": self.draft.hotkey,
+                "watch_bot": self.draft.watch_bot,
+                "default_bot": self.draft.default_bot,
+                "theme": self.draft.theme,
+                "accent": self.draft.accent,
+                "language": self.draft.language,
+                "autostart": self.draft.autostart,
+                "update_check": self.draft.update_check,
+                "update_apply": self.draft.update_apply,
+            },
         })
     }
 
@@ -1678,6 +1913,9 @@ impl UiModel {
     /* ---------------- ウィンドウの高さ ---------------- */
 
     /// 中身に合わせた窓の高さ（Tauri 版の resize_window と同じ考え方）。
+    ///
+    /// クランプは [`clamp_height`] の 1 か所だけ。呼び側もここで決めた値を
+    /// そのまま窓へ返す（描画は `ui.max_rect()` = 窓の実サイズを使う）。
     fn desired_height(&self, _ctx: &egui::Context) -> f32 {
         match &self.screen {
             // 詳細と設定は本文がスクロールするので上限で固定。
@@ -1694,14 +1932,21 @@ impl UiModel {
                     })
                     .len();
                 let list = (rows.len() as f32 * ROW_H) + (groups as f32 * 26.0) + 16.0;
-                (HEADER_H + INPUT_H + list + FOOTER_H).clamp(MIN_HEIGHT, MAX_HEIGHT)
+                let banners = self.pairing_banner_height().unwrap_or(0.0)
+                    + if self.update.ready() {
+                        UPDATE_BANNER_H
+                    } else {
+                        0.0
+                    };
+                clamp_height(HEADER_H + INPUT_H + banners + list + FOOTER_H)
             }
         }
     }
 
     /// 高さだけを中身に合わせる。幅は「いまの窓の実サイズ」をそのまま使う
-    /// （窓サイズと描画領域を二重に管理しない。DPI は egui の論理座標に一本化）。
+    /// （窓サイズと描画領域を二重に管理しない。DPI 換算は egui の論理座標に一本化）。
     fn apply_height(&mut self, ctx: &egui::Context, height: f32) {
+        let height = clamp_height(height);
         if (self.window_height - height).abs() < 2.0 {
             return;
         }
@@ -1715,41 +1960,39 @@ impl UiModel {
 
 /* ---------------- 小さな部品 ---------------- */
 
-fn language_label(code: &str) -> String {
-    match code {
-        "ja" => "日本語".to_string(),
-        "en" => "English".to_string(),
-        "zh" => "简体中文".to_string(),
-        _ => "OS".to_string(),
+/// ペアリング中の失敗を画面に出す文言へ。
+///
+/// DS Bot が黙って切った（時間切れ）ときだけ `lang.rs` の案内を出す。
+/// 原因が違う失敗（URI 不正・QR なしなど）は元の文言のまま。
+pub fn pairing_message(text: &str) -> String {
+    if baton::messages::is_timeout(text) {
+        baton::messages::pairing_timeout_hint().to_string()
+    } else {
+        text.to_string()
     }
 }
 
-fn bot_select(ui: &mut Ui, salt: &str, bots: &[String], value: &mut Option<String>) -> bool {
-    let label = value.clone().unwrap_or_else(|| i18n::t("settings.none").to_string());
-    let mut changed = false;
-    egui::ComboBox::from_id_salt(salt)
-        .selected_text(label)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(value.is_none(), i18n::t("settings.none"))
-                .clicked()
-                && value.is_some()
-            {
-                *value = None;
-                changed = true;
-            }
-            for name in bots {
-                if ui
-                    .selectable_label(value.as_deref() == Some(name.as_str()), name)
-                    .clicked()
-                    && value.as_deref() != Some(name.as_str())
-                {
-                    *value = Some(name.clone());
-                    changed = true;
-                }
-            }
-        });
-    changed
+/// `word` のあとが空白か行末（`pair` / `update` の判定）。
+fn starts_with_word(text: &str, word: &str) -> bool {
+    text == word
+        || text
+            .strip_prefix(word)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+/// 回転するスピナー（ペアリング中）。
+fn draw_spinner(ui: &mut Ui, now: f64, color: Color32) {
+    let center = ui.cursor().min + Vec2::new(8.0, 8.0);
+    let radius = 7.0;
+    let start = (now * 4.0) as f32;
+    let mut points = Vec::with_capacity(18);
+    for step in 0..=16 {
+        let angle = start + step as f32 / 16.0 * std::f32::consts::TAU * 0.75;
+        points.push(center + Vec2::angled(angle) * radius);
+    }
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(1.8, color)));
+    ui.allocate_space(Vec2::new(16.0, 16.0));
 }
 
 fn badge_size(ui: &Ui, text: &str) -> Vec2 {
@@ -1794,14 +2037,6 @@ fn tone_color(tone: Tone, palette: &Palette) -> Color32 {
     }
 }
 
-/// テスト用: 送信先の表示名（未設定なら「Bot を選ぶ」）。
-pub fn target_label(target: Option<&str>) -> String {
-    match target {
-        Some(target) => target.to_string(),
-        None => i18n::t("app.target.none").to_string(),
-    }
-}
-
 /// 画面の行を外から引く（試験用の制御チャネルが使う）。
 pub fn describe_rows(rows: &[Row]) -> Vec<serde_json::Value> {
     rows.iter()
@@ -1821,4 +2056,288 @@ pub fn set_input(model: &mut UiModel, text: &str) {
     model.input = text.to_string();
     model.selected = Some(0);
     model.focus_input = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baton::config::Config;
+    use baton::worker::Event;
+
+    fn model() -> UiModel {
+        UiModel::new(
+            "0.7.0-beta",
+            Palette::dark(),
+            &Config::default(),
+            "/tmp/config.json".to_string(),
+        )
+    }
+
+    #[test]
+    fn every_widget_id_is_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in ids::ALL {
+            assert!(seen.insert(*id), "duplicate id: {id}");
+            assert!(!id.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_window_height_is_clamped_in_one_place() {
+        assert_eq!(clamp_height(100.0), MIN_HEIGHT);
+        assert_eq!(clamp_height(420.0), 420.0);
+        assert_eq!(clamp_height(900.0), MAX_HEIGHT);
+        assert_eq!(clamp_height(f32::NAN), MIN_HEIGHT);
+        assert_eq!(clamp_height(f32::INFINITY), MIN_HEIGHT);
+    }
+
+    #[test]
+    fn a_successful_send_returns_to_the_default_target() {
+        let mut model = model();
+        model.default_bot = Some("秘書".into());
+        model.target = Some("総指揮".into());
+        model.pending_send = true;
+        model.on_event(
+            Event::Reply {
+                bot: "総指揮".into(),
+                text: "了解".into(),
+            },
+            SystemTime::now(),
+            0.0,
+        );
+        assert_eq!(model.target.as_deref(), Some("秘書"));
+        assert!(!model.pending_send);
+    }
+
+    #[test]
+    fn no_default_means_the_target_goes_back_to_none() {
+        let mut model = model();
+        model.default_bot = None;
+        model.target = Some("秘書".into());
+        model.pending_send = true;
+        model.on_event(
+            Event::Reply {
+                bot: "秘書".into(),
+                text: "はい".into(),
+            },
+            SystemTime::now(),
+            0.0,
+        );
+        assert_eq!(model.target, None);
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_temporary_target() {
+        let mut model = model();
+        model.default_bot = Some("秘書".into());
+        model.target = Some("総指揮".into());
+        model.pending_send = true;
+        model.on_event(Event::Error("送れません".into()), SystemTime::now(), 0.0);
+        assert_eq!(model.target.as_deref(), Some("総指揮"));
+        assert!(!model.pending_send);
+    }
+
+    #[test]
+    fn a_completion_without_a_reply_does_not_change_the_target() {
+        let mut model = model();
+        model.default_bot = Some("秘書".into());
+        model.target = Some("総指揮".into());
+        model.pending_send = true;
+        model.on_event(Event::Done, SystemTime::now(), 0.0);
+        assert_eq!(model.target.as_deref(), Some("総指揮"));
+        assert!(!model.busy);
+    }
+
+    #[test]
+    fn tab_completion_never_saves_the_default() {
+        let mut model = model();
+        model.default_bot = None;
+        model.bots = vec!["秘書".into(), "総指揮".into()];
+        model.input = "@秘".into();
+        let mut actions = Vec::new();
+        assert!(model.press_tab(&mut actions));
+        assert_eq!(model.input, "@秘書 ");
+        assert!(actions.is_empty(), "Tab must not save anything");
+        assert_eq!(model.default_bot, None);
+    }
+
+    #[test]
+    fn picking_from_the_mention_list_is_temporary() {
+        let mut model = model();
+        model.default_bot = Some("秘書".into());
+        model.bots = vec!["秘書".into(), "総指揮".into()];
+        model.input = "@".into();
+        let mut actions = Vec::new();
+        model.select_row("bot:総指揮", &mut actions, 0.0);
+        assert_eq!(model.target.as_deref(), Some("総指揮"));
+        assert_eq!(model.default_bot.as_deref(), Some("秘書"));
+        assert!(actions
+            .iter()
+            .all(|action| !matches!(action, UiAction::SelectDefaultBot(_))));
+    }
+
+    #[test]
+    fn picking_from_the_bot_list_persists_the_default() {
+        let mut model = model();
+        model.bots = vec!["秘書".into()];
+        let mut actions = Vec::new();
+        model.select_row("bot:秘書", &mut actions, 0.0);
+        assert_eq!(model.target.as_deref(), Some("秘書"));
+        assert_eq!(model.default_bot.as_deref(), Some("秘書"));
+        assert!(actions.iter().any(
+            |action| matches!(action, UiAction::SelectDefaultBot(bot) if bot == "秘書")
+        ));
+    }
+
+    #[test]
+    fn pairing_starts_waiting_and_turns_into_a_failure() {
+        let mut model = model();
+        model.input = "pair".into();
+        let mut actions = Vec::new();
+        model.submit_input(&mut actions, 0.0);
+        assert!(model.pairing.is_waiting());
+        assert!(matches!(actions.first(), Some(UiAction::Send(_))));
+        model.on_event(
+            Event::Error("QR が古い可能性があります".into()),
+            SystemTime::now(),
+            0.0,
+        );
+        assert!(model.pairing.is_failed());
+        match &model.pairing {
+            PairingState::Failed(message) => {
+                assert!(message.contains("QR"), "{message}")
+            }
+            _ => unreachable!(),
+        }
+        // 失敗の案内は次の操作で片付く。
+        model.input = "status".into();
+        model.submit_input(&mut Vec::new(), 0.0);
+        assert!(model.pairing.is_idle());
+    }
+
+    #[test]
+    fn a_waiting_pairing_finishes_on_done() {
+        let mut model = model();
+        model.begin_pairing();
+        assert!(model.busy);
+        model.on_event(Event::Done, SystemTime::now(), 0.0);
+        assert!(model.pairing.is_idle());
+        assert!(!model.busy);
+    }
+
+    #[test]
+    fn the_update_command_opens_the_settings_and_checks() {
+        let mut model = model();
+        model.input = "update".into();
+        let mut actions = Vec::new();
+        model.submit_input(&mut actions, 0.0);
+        assert!(actions
+            .iter()
+            .any(|action| matches!(action, UiAction::OpenUpdate)));
+        // 画面は main が開く（設定を読み直すため）。ここでは操作だけを出す。
+        assert_eq!(model.screen, Screen::Palette);
+    }
+
+    #[test]
+    fn the_settings_draft_is_reloaded_when_the_screen_opens() {
+        let mut model = model();
+        let config = Config {
+            hotkey: Some("Ctrl+Space".into()),
+            default_bot: Some("秘書".into()),
+            watch_bot: Some("総指揮".into()),
+            theme: Some("light".into()),
+            accent: Some("rose".into()),
+            language: Some("en".into()),
+            autostart: Some(true),
+            update_check: Some(false),
+            update_apply: Some(false),
+            ..Config::default()
+        };
+        model.open_settings_with(&config);
+        assert_eq!(model.screen, Screen::Settings);
+        assert_eq!(model.draft.hotkey, "Ctrl+Space");
+        assert_eq!(model.draft.default_bot.as_deref(), Some("秘書"));
+        assert_eq!(model.draft.watch_bot.as_deref(), Some("総指揮"));
+        assert_eq!(model.draft.theme, "light");
+        assert_eq!(model.draft.accent, "rose");
+        assert_eq!(model.draft.language, "en");
+        assert!(model.draft.autostart);
+        assert!(!model.draft.update_check);
+        assert!(!model.draft.update_apply);
+    }
+
+    #[test]
+    fn the_update_banner_only_shows_a_ready_update() {
+        let mut model = model();
+        assert!(model.pairing_banner_height().is_none());
+        let mut view = UpdateView {
+            phase: "available".into(),
+            ..UpdateView::default()
+        };
+        model.sync_update(view.clone());
+        assert!(!model.update.ready());
+        view.phase = "ready".into();
+        view.version = Some("0.7.0".into());
+        model.sync_update(view);
+        assert!(model.update.ready());
+    }
+
+    #[test]
+    fn pairing_banners_have_a_stable_height() {
+        let mut model = model();
+        model.begin_pairing();
+        assert_eq!(model.pairing_banner_height(), Some(PAIR_WAITING_H));
+        model.fail_pairing("案内");
+        assert_eq!(model.pairing_banner_height(), Some(PAIR_FAILED_H));
+        model.set_pairing(PairingState::Idle);
+        assert_eq!(model.pairing_banner_height(), None);
+    }
+
+    #[test]
+    fn a_pairing_timeout_gets_the_guide_from_lang_rs() {
+        // 言語は他のテストと共有なので、翻訳に依存しない部分だけを見る
+        // （3 言語とも「Connect → Phone」を含み、原因の原文は消える）。
+        let message = pairing_message("接続に失敗しました: the Server did not answer in time");
+        assert!(message.contains("Connect"), "{message}");
+        assert!(!message.contains("did not answer in time"), "{message}");
+        // 原因が違う失敗はそのまま。
+        let other = pairing_message("QR を読めません");
+        assert_eq!(other, "QR を読めません");
+    }
+
+    #[test]
+    fn a_pairing_error_shows_the_guide_in_the_banner() {
+        let mut model = model();
+        model.begin_pairing();
+        model.on_event(
+            Event::Error("接続に失敗しました: the Server did not answer in time".into()),
+            SystemTime::now(),
+            0.0,
+        );
+        match &model.pairing {
+            PairingState::Failed(message) => assert!(message.contains("Connect"), "{message}"),
+            other => panic!("unexpected pairing state: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn commands_need_a_word_boundary() {
+        assert!(starts_with_word("pair", "pair"));
+        assert!(starts_with_word("pair dsbot://x", "pair"));
+        assert!(starts_with_word("update now", "update"));
+        assert!(!starts_with_word("pairing", "pair"));
+        assert!(!starts_with_word("updatex", "update"));
+        assert!(!starts_with_word("status", "pair"));
+    }
+
+    #[test]
+    fn the_snapshot_exposes_the_new_slices() {
+        let mut model = model();
+        model.begin_pairing();
+        let state = model.snapshot();
+        assert_eq!(state["pairing"], "waiting");
+        assert_eq!(state["screen"], "palette");
+        assert_eq!(state["default_bot"], serde_json::Value::Null);
+        assert_eq!(state["update"]["ready"], false);
+    }
 }

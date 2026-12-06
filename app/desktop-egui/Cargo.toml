@@ -36,6 +36,8 @@ notify-rust = "4.19"
 single-instance = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 fontdb = "0.24"
+# 窓のハンドルを取って DWM の角丸を切る（自前描画の角丸と二重にしない）。
+raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -49,9 +51,15 @@ dirs = "5"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+] }
 
 [profile.release]
 opt-level = "z"
 lto = true
 strip = true
-panic = "abort"
+# 描画中の panic は catch_unwind で受けてフォールバック画面を出すので、
+# abort にはしない（`error.rs`）。
+panic = "unwind"

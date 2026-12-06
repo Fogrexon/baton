@@ -4,6 +4,8 @@
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke};
 
+/// パネルの角丸。**窓の角丸はこれ 1 つだけ**（OS 側の丸めは
+/// Windows で明示的に切る。`platform::unify_window_corners`）。
 pub const RADIUS_PANEL: u8 = 14;
 pub const RADIUS_ROW: u8 = 8;
 pub const RADIUS_BADGE: u8 = 6;
@@ -70,17 +72,14 @@ impl Palette {
 
     /// アクセント色（設定 `accent` の名前）。知らない名前は青。
     pub fn with_accent(mut self, name: Option<&str>) -> Self {
-        let rgb = match name.unwrap_or("") {
-            "violet" => (0x8b, 0x5c, 0xf6),
-            "green" => (0x22, 0xc5, 0x5e),
-            "orange" => (0xf9, 0x73, 0x16),
-            "rose" => (0xf4, 0x3f, 0x5e),
-            "cyan" => (0x06, 0xb6, 0xd4),
-            "amber" => (0xf5, 0x9e, 0x0b),
-            _ => (0x4c, 0x8d, 0xff),
-        };
-        self.accent = Color32::from_rgb(rgb.0, rgb.1, rgb.2);
-        self.accent_bg = Color32::from_rgba_unmultiplied(rgb.0, rgb.1, rgb.2, 40);
+        let color = accent_color(name.unwrap_or(""));
+        self.accent = color;
+        self.accent_bg = Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            40,
+        );
         self
     }
 
@@ -91,6 +90,32 @@ impl Palette {
     pub fn sub_font(&self) -> FontId {
         FontId::proportional(TEXT_SUB)
     }
+}
+
+/// アクセント色の実体（設定画面の丸と本体で同じ関数を使う）。
+pub fn accent_color(name: &str) -> Color32 {
+    let rgb = match name {
+        "violet" => (0x8b, 0x5c, 0xf6),
+        "green" => (0x22, 0xc5, 0x5e),
+        "orange" => (0xf9, 0x73, 0x16),
+        "rose" => (0xf4, 0x3f, 0x5e),
+        "cyan" => (0x06, 0xb6, 0xd4),
+        "amber" => (0xf5, 0x9e, 0x0b),
+        _ => (0x4c, 0x8d, 0xff),
+    };
+    Color32::from_rgb(rgb.0, rgb.1, rgb.2)
+}
+
+/// 警告帯の背景（ペアリング失敗）。
+pub fn warning_bg(palette: &Palette) -> Color32 {
+    let color = palette.warn;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26)
+}
+
+/// 成功帯の背景（更新の準備完了）。
+pub fn success_bg(palette: &Palette) -> Color32 {
+    let color = palette.good;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26)
 }
 
 /// 設定の theme から使う配色を決める。`system` は egui が拾った OS 設定に従う。

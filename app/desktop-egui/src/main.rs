@@ -5,26 +5,40 @@
 //!
 //! 描画は **wgpu**（D3D12 / Metal / Vulkan / GL）。OpenGL 2.0+ が無い環境でも
 //! ソフトウェアアダプタ（Windows の WARP など）に落ちて動く。
+//!
+//! 窓の扱い（v0.6.2 のバグを繰り返さない）:
+//! - 高さの決定は `ui::clamp_height` の 1 か所だけ。描画は `ui.max_rect()`（= 窓の
+//!   実サイズ）をそのまま使い、窓へ返す値も同じものを使う。
+//! - DPI 換算は egui の論理座標に一本化する（ここでは換算しない）。
+//! - 角丸は `theme::RADIUS_PANEL` だけ。OS 側の丸めは `platform::unify_window_corners`
+//!   で切る。
+//! - 描画中の panic は `error::guard` で受け、フォールバック画面を出す。
 
 mod control;
+mod error;
 mod fonts;
 mod i18n;
 mod model;
 mod platform;
+mod settings;
 mod text;
 mod theme;
 mod ui;
 mod updater;
 
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use serde_json::json;
 
 use baton::launcher::Action;
 use baton::worker::{Event, Request, Worker};
-use ui::{UiAction, UiModel};
-use updater::{Phase, Updater};
+use settings::SettingsDraft;
+use ui::{PairingState, UiAction, UiModel, UpdateView};
+use updater::Updater;
+
+/// 自動の更新確認の間隔（Tauri 版と同じ 6 時間）。
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -49,7 +63,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Baton")
             .with_inner_size([800.0, 420.0])
-            .with_min_inner_size([640.0, 360.0])
+            .with_min_inner_size([640.0, ui::MIN_HEIGHT])
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top()
@@ -138,10 +152,35 @@ struct StatusRow {
     detail: String,
 }
 
+/// 自動更新の予定（起動時と 6 時間ごと）。
+struct AutoUpdate {
+    next: Option<Instant>,
+}
+
+impl AutoUpdate {
+    fn from_config(config: &baton::config::Config) -> Self {
+        let enabled = config.update_check != Some(false);
+        Self {
+            next: enabled.then(|| Instant::now() + AUTO_CHECK_INTERVAL),
+        }
+    }
+
+    fn due(&self) -> bool {
+        self.next.is_some_and(|at| Instant::now() >= at)
+    }
+
+    fn reschedule(&mut self) {
+        self.next = self.next.map(|_| Instant::now() + AUTO_CHECK_INTERVAL);
+    }
+}
+
 struct BatonApp {
     ui: UiModel,
     worker: Worker,
     updater: Updater,
+    auto: AutoUpdate,
+    /// 設定 `update_apply`（OFF なら自動取得しない）。
+    auto_apply: bool,
     statuses: Vec<StatusRow>,
     tray: Option<platform::Tray>,
     tray_error: Option<String>,
@@ -153,6 +192,12 @@ struct BatonApp {
     quit: bool,
     renderer: Option<String>,
     config_error: Option<String>,
+    /// 自前描画の角丸へ寄せたか（1 回だけ）。
+    corners_done: bool,
+    /// エラーバウンダリが受けた panic（出ていればフォールバック画面）。
+    boundary: Option<String>,
+    /// 試験用: 次の描画で 1 回だけ panic する（制御チャネル `crash`）。
+    crash_once: bool,
 }
 
 impl BatonApp {
@@ -167,11 +212,7 @@ impl BatonApp {
             .unwrap_or_else(|_| "-".to_string());
         let renderer = adapter_label(cc);
 
-        let system_dark = cc
-            .egui_ctx
-            .input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
-        let palette = theme::palette(config.theme.as_deref(), system_dark)
-            .with_accent(config.accent.as_deref());
+        let palette = palette_for(config.theme.as_deref(), config.accent.as_deref(), &cc.egui_ctx);
         if let Some(code) = config.language.as_deref() {
             baton::lang::set_override(baton::lang::Lang::parse(code));
         }
@@ -233,10 +274,16 @@ impl BatonApp {
         let worker = baton::worker::spawn();
         let _ = worker.tx.send(Request::Refresh);
 
+        let auto = AutoUpdate::from_config(&config);
+        let auto_apply = config.update_apply != Some(false);
+        let update_check = config.update_check != Some(false);
+
         let mut app = Self {
             ui,
             worker,
             updater: Updater::new(),
+            auto,
+            auto_apply,
             statuses,
             tray: None,
             tray_error: None,
@@ -248,9 +295,16 @@ impl BatonApp {
             quit: false,
             renderer,
             config_error,
+            corners_done: false,
+            boundary: None,
+            crash_once: false,
         };
         app.register_hotkey();
         Self::detect_autostart(&mut app);
+        // 起動時の自動確認（設定が OFF なら何もしない）。
+        if update_check {
+            app.updater.check_with(true);
+        }
         app
     }
 
@@ -258,11 +312,19 @@ impl BatonApp {
         let label = baton::config::load()
             .ok()
             .and_then(|config| config.hotkey)
-            .unwrap_or_else(|| "Alt+Space".to_string());
-        match platform::register_hotkey(&label) {
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| settings::DEFAULT_HOTKEY.to_string());
+        self.register_hotkey_with(&label);
+    }
+
+    fn register_hotkey_with(&mut self, label: &str) {
+        // 同じホットキーでも登録し直すため、先に前の管理を落とす。
+        self.hotkey = None;
+        match platform::register_hotkey(label) {
             Ok(hotkey) => {
                 self.set_status("status.hotkey", Some(true), hotkey.label.clone());
                 self.hotkey = Some(hotkey);
+                self.hotkey_error = None;
             }
             Err(error) => {
                 self.set_status("status.hotkey", Some(false), error.clone());
@@ -324,8 +386,8 @@ impl BatonApp {
         }
     }
 
-    /// 設定の保存（言語・テーマ・アクセント・既定の送信先・監視 Bot）。
-    fn save_settings(&mut self, ctx: &egui::Context, draft: ui::SettingsDraft) {
+    /// 設定の保存（ホットキー・通知・送信先・テーマ・アクセント・自動起動・言語・更新）。
+    fn save_settings(&mut self, ctx: &egui::Context, draft: SettingsDraft) {
         let mut config = match baton::config::load() {
             Ok(config) => config,
             Err(error) => {
@@ -333,24 +395,63 @@ impl BatonApp {
                 return;
             }
         };
-        config.language = Some(draft.language.clone());
-        config.theme = Some(draft.theme.clone());
-        config.accent = Some(draft.accent.clone());
-        config.default_bot = draft.default_bot.clone();
-        config.watch_bot = draft.watch_bot.clone();
+        draft.apply_to(&mut config);
         if let Err(error) = baton::config::save(&config) {
             self.ui.toast(format!("{error:#}"), ui_time(ctx));
             return;
         }
+
+        // 言語・配色は即時に反映する。
         baton::lang::set_override(baton::lang::Lang::parse(&draft.language));
         self.ui.set_language(&draft.language);
-        // 言語・テーマ・アクセントは即時に反映する。
-        let system_dark = ctx
-            .input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
-        let palette = theme::palette(Some(&draft.theme), system_dark)
-            .with_accent(Some(&draft.accent));
-        self.ui.palette = palette;
-        self.ui.target = draft.default_bot.clone();
+        self.updater.relocalize();
+        self.ui.palette = palette_for(Some(&draft.theme), Some(&draft.accent), ctx);
+
+        // 送信先: 既定を保存し、いま未設定ならそれを使う。
+        self.ui.default_bot = draft.default_bot.clone();
+        if self.ui.target.is_none() {
+            self.ui.target = draft.default_bot.clone();
+        }
+
+        // ホットキーは登録し直す（変わっていなくても同じ）。
+        self.register_hotkey_with(&draft.hotkey);
+        let mut warning = self
+            .hotkey_error
+            .as_ref()
+            .map(|error| format!("{}: {error}", i18n::t("settings.hotkey")));
+
+        // 自動起動。
+        match platform::autostart_set(draft.autostart) {
+            Ok(()) => {
+                self.autostart = Some(draft.autostart);
+                self.set_status("status.autostart", Some(true), status_bool(draft.autostart));
+            }
+            Err(error) => {
+                warning.get_or_insert(format!("{}: {error}", i18n::t("settings.autostart")));
+                self.set_status("status.autostart", Some(false), error);
+            }
+        }
+
+        // 自動更新の予定と自動取得の可否。
+        self.auto = AutoUpdate::from_config(&config);
+        self.auto_apply = draft.update_apply;
+
+        self.rebuild_texts();
+        self.ui.back();
+        // 保存はできている。OS 連携だけ失敗したときは理由を出す（黙って隠さない）。
+        let message = warning.unwrap_or_else(|| i18n::t("settings.saved").to_string());
+        self.ui.toast(message, ui_time(ctx));
+        ctx.request_repaint();
+    }
+
+    /// 言語だけを即時に保存・反映する（設定画面の言語欄）。
+    fn apply_language(&mut self, ctx: &egui::Context, code: &str) {
+        if let Ok(mut config) = baton::config::load() {
+            config.language = Some(code.to_string());
+            let _ = baton::config::save(&config);
+        }
+        baton::lang::set_override(baton::lang::Lang::parse(code));
+        self.ui.set_language(code);
         self.updater.relocalize();
         self.rebuild_texts();
         ctx.request_repaint();
@@ -384,6 +485,11 @@ impl BatonApp {
         for request in control::take_commands() {
             match request.cmd.as_str() {
                 "input" => ui::set_input(&mut self.ui, request.arg.as_deref().unwrap_or("")),
+                "target" => {
+                    // 試験用: 送信先を直接切り替える（空なら未設定）。
+                    let value = request.arg.as_deref().unwrap_or("").trim();
+                    self.ui.target = (!value.is_empty()).then(|| value.to_string());
+                }
                 "enter" => self.ui.press_enter(&mut actions, now),
                 "tab" => {
                     if !self.ui.press_tab(&mut actions) {
@@ -394,7 +500,9 @@ impl BatonApp {
                     .ui
                     .select_row(request.arg.as_deref().unwrap_or(""), &mut actions, now),
                 "back" => self.ui.back(),
-                "settings" => self.ui.open_settings(),
+                "settings" => actions.push(UiAction::OpenSettings),
+                "update" => actions.push(UiAction::OpenUpdate),
+                "scrollupdate" => self.ui.scroll_to_update = 4,
                 "check" => self.updater.check(),
                 "download" => self.updater.download(),
                 "cancel" => self.updater.cancel(),
@@ -419,13 +527,7 @@ impl BatonApp {
                 }
                 "language" => {
                     if let Some(code) = request.arg.clone() {
-                        if let Some(lang) = baton::lang::Lang::parse(&code) {
-                            baton::lang::set_override(Some(lang));
-                        }
-                        self.ui.set_language(&code);
-                        self.updater.relocalize();
-                        self.rebuild_texts();
-                        ctx.request_repaint();
+                        self.apply_language(ctx, &code);
                     }
                 }
                 "autostart" => {
@@ -440,6 +542,33 @@ impl BatonApp {
                         },
                     );
                 }
+                // 試験用: 画面の状態を直接入れる（BATON_E2E=1 のときだけ届く）。
+                "bots" => {
+                    let bots = request
+                        .arg
+                        .as_deref()
+                        .unwrap_or("")
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    self.ui.set_bots(bots);
+                }
+                "pairing" => match request.arg.as_deref().unwrap_or("") {
+                    "waiting" => {
+                        self.ui.begin_pairing();
+                    }
+                    "failed" => {
+                        self.ui.fail_pairing(baton::lang::t("pairing.timeout_hint"));
+                    }
+                    _ => self.ui.set_pairing(PairingState::Idle),
+                },
+                "crash" => {
+                    if control::enabled() {
+                        self.crash_once = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -448,6 +577,7 @@ impl BatonApp {
 
     /// 画面から出てきた操作を実行する。
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<UiAction>) {
+        let now = ui_time(ctx);
         for action in actions {
             match action {
                 UiAction::Send(input) => {
@@ -456,7 +586,11 @@ impl BatonApp {
                         continue;
                     }
                     if self.worker.tx.send(Request::Action(parsed)).is_err() {
-                        self.ui.toast("worker is gone", ui_time(ctx));
+                        self.ui.toast("worker is gone", now);
+                        self.ui.pending_send = false;
+                        if self.ui.pairing.is_waiting() {
+                            self.ui.set_pairing(PairingState::Idle);
+                        }
                     }
                 }
                 UiAction::AnswerQuestion {
@@ -485,31 +619,53 @@ impl BatonApp {
                         values,
                     });
                 }
-                UiAction::SaveDefaultBot(bot) => {
-                    // Tab 補完で確定した Bot を保存する（送信先の状態は変えない）。
-                    if let Ok(mut config) = baton::config::load() {
-                        if config.default_bot.as_deref() != Some(bot.as_str()) {
-                            config.default_bot = Some(bot);
-                            let _ = baton::config::save(&config);
-                        }
-                    }
-                }
-                UiAction::SelectBot(bot) => {
+                UiAction::SelectDefaultBot(bot) => {
                     if bot.is_empty() {
                         continue;
                     }
                     if let Ok(mut config) = baton::config::load() {
-                        // 最後に選んだ Bot を既定の送信先として保存する（他の設定は触らない）。
-                        config.default_bot = Some(bot);
+                        // 既定の送信先だけを保存する（他の設定は触らない）。
+                        config.default_bot = Some(bot.clone());
                         let _ = baton::config::save(&config);
                     }
+                    self.ui.default_bot = Some(bot);
                 }
-                UiAction::CheckUpdate => self.updater.check(),
+                UiAction::OpenSettings => {
+                    let config = baton::config::load().unwrap_or_default();
+                    self.ui.open_settings_with(&config);
+                }
+                UiAction::OpenUpdate => {
+                    let config = baton::config::load().unwrap_or_default();
+                    self.ui.open_settings_for_update(&config);
+                    // 「更新」欄を開いたら、そのまま確認を始める（Tauri 版と同じ）。
+                    self.updater.check();
+                }
                 UiAction::SaveSettings(draft) => self.save_settings(ctx, draft),
+                UiAction::SetLanguage(code) => self.apply_language(ctx, &code),
+                UiAction::CheckUpdate => self.updater.check(),
+                UiAction::DownloadUpdate => self.updater.download(),
+                UiAction::CancelUpdate => self.updater.cancel(),
+                UiAction::RestartUpdate => self.restart_to_update(ctx),
+                UiAction::OpenDownloadPage => updater::open_release_page(),
+                UiAction::RetryUpdate { download } => {
+                    if download {
+                        self.updater.download();
+                    } else {
+                        self.updater.check();
+                    }
+                }
                 UiAction::Quit => self.quit = true,
                 UiAction::Copy(text) => ctx.copy_text(text),
                 UiAction::Hide => self.set_visible(ctx, false),
             }
+        }
+    }
+
+    /// 「再起動して更新」。適用済みなら新しい実行ファイルを起動して終わる。
+    fn restart_to_update(&mut self, ctx: &egui::Context) {
+        match updater::relaunch() {
+            Ok(()) => self.quit = true,
+            Err(error) => self.ui.toast(error, ui_time(ctx)),
         }
     }
 
@@ -534,6 +690,27 @@ impl BatonApp {
         }
     }
 
+    /// 更新の状態を取り込み、自動の確認・取得を進める。
+    fn drive_updater(&mut self, ctx: &egui::Context) {
+        if self.auto.due() && !self.updater.busy() {
+            let enabled = baton::config::load()
+                .map(|config| config.update_check != Some(false))
+                .unwrap_or(true);
+            if enabled {
+                self.updater.check_with(true);
+            }
+            self.auto.reschedule();
+        }
+        if self.updater.poll() {
+            ctx.request_repaint();
+        }
+        if self.updater.should_auto_download(self.auto_apply) {
+            self.updater.download();
+        }
+        self.ui
+            .sync_update(UpdateView::from_updater(&self.updater));
+    }
+
     fn publish_state(&self) {
         if !control::enabled() {
             return;
@@ -554,13 +731,17 @@ impl BatonApp {
             "language": baton::lang::current().code(),
             "phase": self.updater.phase.as_str(),
             "renderer": self.renderer,
+            "boundary": self.boundary,
             "update": {
+                "phase": self.updater.phase.as_str(),
                 "version": self.updater.version,
                 "message": self.updater.message,
                 "downloaded": self.updater.downloaded,
                 "total": self.updater.total,
                 "can_self_update": self.updater.can_self_update,
                 "endpoint": self.updater.endpoint,
+                "last_checked": self.updater.last_checked,
+                "notes": self.updater.notes,
             },
             "config": {
                 "path": self.ui.config_path,
@@ -573,6 +754,75 @@ impl BatonApp {
             "ui": self.ui.snapshot(),
         }));
     }
+
+    /// エラーバウンダリのフォールバック画面。
+    fn ui_boundary(&mut self, ui: &mut egui::Ui) {
+        let palette = self.ui.palette;
+        let rect = ui.max_rect().shrink(6.0);
+        theme::fill_rounded(ui, rect, theme::RADIUS_PANEL, palette.bg);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(theme::RADIUS_PANEL),
+            egui::Stroke::new(1.0, palette.border),
+            egui::StrokeKind::Inside,
+        );
+        let inner = rect.shrink(26.0);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        child.add_space(14.0);
+        child.label(
+            egui::RichText::new(i18n::t("error.title"))
+                .size(17.0)
+                .strong()
+                .color(palette.danger),
+        );
+        child.add_space(6.0);
+        child.add(
+            egui::Label::new(
+                egui::RichText::new(i18n::t("error.body"))
+                    .size(13.0)
+                    .color(palette.text),
+            )
+            .wrap(),
+        );
+        if let Some(message) = self.boundary.clone() {
+            child.add_space(6.0);
+            child.add(
+                egui::Label::new(
+                    egui::RichText::new(i18n::tf("error.detail", &[("error", &message)]))
+                        .size(12.0)
+                        .color(palette.muted),
+                )
+                .wrap(),
+            );
+        }
+        child.add_space(12.0);
+        child.horizontal(|ui| {
+            if ui
+                .button(egui::RichText::new(i18n::t("error.reload")).size(13.5))
+                .clicked()
+            {
+                // 画面を作り直す（次のフレームから通常描画へ戻る）。
+                self.boundary = None;
+                self.ui.window_height = 0.0;
+            }
+            if ui
+                .button(egui::RichText::new(i18n::t("error.restart")).size(13.5))
+                .clicked()
+            {
+                let _ = updater::relaunch();
+                self.quit = true;
+            }
+        });
+    }
+}
+
+fn palette_for(
+    theme: Option<&str>,
+    accent: Option<&str>,
+    ctx: &egui::Context,
+) -> theme::Palette {
+    let system_dark = ctx.input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
+    theme::palette(theme, system_dark).with_accent(accent)
 }
 
 fn ui_time(ctx: &egui::Context) -> f64 {
@@ -607,9 +857,13 @@ impl eframe::App for BatonApp {
     }
 
     /// ウィンドウが隠れていても呼ばれる。OS 側の処理はここで回す。
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // ホットキー・トレイ・制御コマンドはフレームが来ないと拾えない。
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if !self.corners_done {
+            self.corners_done = true;
+            platform::unify_window_corners(frame);
+        }
         self.ensure_tray();
         if platform::hotkey_pressed() {
             self.toggle_window(ctx);
@@ -634,9 +888,7 @@ impl eframe::App for BatonApp {
             self.focused = focused;
         }
 
-        if self.updater.poll() {
-            ctx.request_repaint();
-        }
+        self.drive_updater(ctx);
         self.publish_state();
 
         if self.quit {
@@ -646,9 +898,28 @@ impl eframe::App for BatonApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.boundary.is_some() {
+            self.ui_boundary(ui);
+            ctx.request_repaint();
+            return;
+        }
         let now = ui_time(&ctx);
-        let actions = self.ui.show(ui, now);
-        self.apply(&ctx, actions);
+        // 試験用の panic 注入も **ガードの内側** で起こす（フォールバック画面の証跡）。
+        let crash = std::mem::take(&mut self.crash_once);
+        // 描画中の panic はここで受け止め、次のフレームでフォールバック画面を出す。
+        match error::guard(|| {
+            if crash {
+                panic!("BATON_E2E: injected panic");
+            }
+            self.ui.show(ui, now)
+        }) {
+            Ok(actions) => self.apply(&ctx, actions),
+            Err(message) => {
+                eprintln!("baton: the frame panicked: {message}");
+                self.boundary = Some(message);
+                ctx.request_repaint();
+            }
+        }
 
         if !self.ui.show {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

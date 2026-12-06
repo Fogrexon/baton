@@ -135,6 +135,9 @@ pub struct Row {
     pub avatar: String,
     pub badge: Option<String>,
     pub badge_tone: Tone,
+    /// 選んだときに既定の送信先（`default_bot`）へ保存するか。
+    /// `@` の候補から選ぶのは「今回だけ」なので false。
+    pub persist_target: bool,
 }
 
 impl Row {
@@ -176,6 +179,8 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
                 badge: (state.target == Some(name.as_str()))
                     .then(|| i18n::t("app.bot.selected").to_string()),
                 badge_tone: Tone::Good,
+                // `@` の候補は今回だけの宛先（保存しない）。
+                persist_target: false,
             });
         }
         return rows;
@@ -195,6 +200,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
             avatar: state.target.unwrap_or("B").to_string(),
             badge: Some("Enter".to_string()),
             badge_tone: Tone::Accent,
+            persist_target: false,
         });
     }
 
@@ -222,6 +228,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
                 avatar: question.bot.clone(),
                 badge: Some(i18n::t("app.card.question").to_string()),
                 badge_tone: Tone::Warn,
+                persist_target: false,
             });
         }
         for view in &state.cards.views {
@@ -242,6 +249,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
                 ),
                 badge: Some(i18n::t("app.card.card").to_string()),
                 badge_tone: Tone::Warn,
+                persist_target: false,
             });
         }
     }
@@ -256,6 +264,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
             avatar: reply.bot.clone(),
             badge: None,
             badge_tone: Tone::Muted,
+            persist_target: false,
         });
     }
 
@@ -270,6 +279,8 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
             badge: (state.target == Some(name.as_str()))
                 .then(|| i18n::t("app.bot.selected").to_string()),
             badge_tone: Tone::Good,
+            // 一覧の「送信先にする」= 既定の送信先として保存する。
+            persist_target: true,
         });
     }
 
@@ -293,6 +304,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
             avatar: "•".to_string(),
             badge: (id == "settings").then(|| "⌘ ,".to_string()),
             badge_tone: Tone::Muted,
+            persist_target: false,
         });
     }
 
@@ -990,5 +1002,24 @@ mod tests {
         assert_eq!(avatar_text("総指揮"), "総");
         assert_eq!(avatar_text("pilot"), "P");
         assert_eq!(avatar_text(""), "?");
+    }
+
+    #[test]
+    fn only_the_bot_list_persists_the_default_target() {
+        let cards = Cards::default();
+        let list = rows("", None, &cards, &[]);
+        let bot = list.iter().find(|row| row.kind == RowKind::Bot).unwrap();
+        assert!(bot.persist_target);
+        assert!(list
+            .iter()
+            .filter(|row| row.kind != RowKind::Bot)
+            .all(|row| !row.persist_target));
+
+        // `@` の候補から選ぶのは今回だけ（保存しない）。
+        let mentions = rows("@", None, &cards, &[]);
+        assert!(!mentions.is_empty());
+        assert!(mentions
+            .iter()
+            .all(|row| row.kind == RowKind::Bot && !row.persist_target));
     }
 }

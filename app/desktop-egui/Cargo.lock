@@ -511,7 +511,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "baton"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "arboard",
@@ -553,6 +553,7 @@ dependencies = [
  "image",
  "minisign-verify",
  "notify-rust",
+ "raw-window-handle",
  "semver",
  "serde",
  "serde_json",
@@ -560,6 +561,7 @@ dependencies = [
  "tar",
  "tray-icon",
  "ureq",
+ "windows-sys 0.59.0",
  "winreg 0.52.0",
 ]
 

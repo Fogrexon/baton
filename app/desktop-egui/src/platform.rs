@@ -221,6 +221,50 @@ pub fn autostart_set(enabled: bool) -> Result<(), String> {
     baton::autostart::apply(enabled).map_err(|error| error.to_string())
 }
 
+/* ---------------- 窓の角丸 ---------------- */
+
+/// 自前描画の角丸だけを使う（OS 側の丸めと重ねない）。
+///
+/// Windows 11 の DWM は装飾なしの窓も丸めるため、そのままにすると
+/// `theme::RADIUS_PANEL` の描画と二重になって「角が浮く」。Tauri 版と同じく
+/// `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND` を設定して、
+/// 角丸の定義を 1 か所（`theme::RADIUS_PANEL`）に寄せる。
+/// Windows 10 など属性が無い環境では失敗するだけで、他に影響しない。
+#[cfg(windows)]
+pub fn unify_window_corners(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+
+    let handle = match frame.window_handle() {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("baton: cannot read the window handle: {error}");
+            return;
+        }
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    let preference = DWMWCP_DONOTROUND;
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &preference as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&preference) as u32,
+        )
+    };
+    if result != 0 {
+        eprintln!("baton: cannot disable the DWM rounded corners: HRESULT {result}");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn unify_window_corners(_frame: &eframe::Frame) {}
+
 /* ---------------- 単一インスタンス ---------------- */
 
 static INSTANCE: OnceLock<single_instance::SingleInstance> = OnceLock::new();
