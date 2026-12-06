@@ -1,0 +1,52 @@
+name: egui-smoke
+
+# egui 版（v0.7.0）の画面の自動試験。Tauri 版の gui-smoke2 / e2e に相当する粒度を、
+# egui_kittest でアプリの `UiModel` を 1 フレームずつ描いて AccessKit 経由で操作して見る。
+#
+# まだ release.yml には入れていない（workflow_dispatch 専用）。3 回連続で緑になったら
+# v0.7.0 の公開時に release の needs へ入れる。
+#
+# 見るもの: コマンドパレット（入力・↑↓・Enter・Esc・@ 補完・Tab 補完）/ 一覧の遷移 /
+# 回答カード（単一・複数・自由記述）/ show_view のフォーム / 返信詳細の Markdown とコピー /
+# 設定（下書き→保存・未設定・言語の即時切替）/ 送信先の仕様 / 窓の高さ。
+#
+# 画像のスナップショットは取らない（フォントを同梱しない方針で、Linux ランナーには
+# CJK フォントが無く日本語が □ になるため。文字を含むピクセル比較はしない）。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: egui-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  egui-smoke:
+    name: egui smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # eframe + wgpu のビルドが重いので、3 回連続の確認が現実的な時間で回るようにする。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/desktop-egui
+
+      - name: run the screen tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # i18n はプロセス全体の状態（言語）を持つので 1 本ずつ回す。
+          cargo test --manifest-path app/desktop-egui/Cargo.toml -- --test-threads=1
