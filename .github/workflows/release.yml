@@ -9,6 +9,11 @@ on:
         description: "Release を作らずに publish の手前まで通す"
         type: boolean
         default: true
+      only:
+        description: "update-e2e だけ回す（更新試験の詰め用。他は全部 skip）"
+        type: choice
+        options: ["all", "update-e2e"]
+        default: "all"
 
 permissions:
   contents: write
@@ -20,6 +25,8 @@ concurrency:
 jobs:
   build-cross:
     name: build linux + windows (self-hosted)
+    # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
+    if: inputs.only != 'update-e2e'
     runs-on: [self-hosted, winci]
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +73,8 @@ jobs:
 
   build-macos:
     name: build macos aarch64 + x86_64
+    # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
+    if: inputs.only != 'update-e2e'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -233,6 +242,8 @@ jobs:
 
   build-desktop:
     name: desktop bundle (${{ matrix.os }})
+    # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
+    if: inputs.only != 'update-e2e'
     strategy:
       fail-fast: false
       matrix:
@@ -293,16 +304,16 @@ jobs:
             app/desktop/target/universal-apple-darwin/release/bundle
           if-no-files-found: error
 
-  # ── 自動更新の実機試験（0.5.1 → 0.5.99 自動 → 0.5.100 手動）──
-  # 旧版は build-desktop の成果物（同じ run の 0.5.1）を入れる。新版は本物の鍵で署名して
-  # localhost で配り、BATON_E2E=1 + BATON_UPDATE_ENDPOINT で配信元を差し替える。
-  # 見るもの: 改ざん検知 / 自動の banner → 再起動 → 版 / 手動の確認 → DL → 進捗 → 再起動 → 版。
-  # 参考ジョブ: 0.5.99 / 0.5.100 の実ビルドを配って自動・手動の更新を試す。
-  # いまは Windows の段 2 まで緑・段 3 以降がハーネス都合で未達なので、Release は止めない
-  # （continue-on-error）。通ったら publish の needs に戻し、必須にする。
+  # ── 自動更新の実機試験（今の版 → minor.99 自動 → minor.100 手動）──
+  # 旧版はこの job の中で同じランナーでビルドする（build-desktop に依存しない）。依存を外して
+  # あるので workflow_dispatch の only=update-e2e でこの job だけを短く回せる。
+  # 新版は本物の鍵で署名して localhost で配り、BATON_E2E=1 + BATON_UPDATE_ENDPOINT で配信元を
+  # 差し替える。見るもの: 改ざん検知 / 自動の banner → 再起動 → 版 / 手動の確認 → DL → 進捗 →
+  # 再起動 → 版。
+  # まだ参考ジョブ（continue-on-error）。3 回連続で緑になったら publish の needs に戻して必須に
+  # する（外すのは総指揮）。
   update-e2e:
     name: update e2e (${{ matrix.os }})
-    needs: [build-desktop]
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -311,11 +322,9 @@ jobs:
           - os: ubuntu-24.04
             bundles: appimage
             platform: linux-x86_64
-            artifact: desktop-ubuntu-latest
           - os: windows-latest
             bundles: nsis
             platform: windows-x86_64
-            artifact: desktop-windows-latest
     runs-on: ${{ matrix.os }}
     env:
       UPDATE_PORT: "8787"
@@ -364,10 +373,11 @@ jobs:
         shell: bash
         run: cargo install tauri-driver --locked
 
-      # Linux の AppImage はビルドした環境の glibc を要求する。build-desktop は ubuntu-latest
-      # (26.04 / glibc 2.43) で作るので 24.04 では起動しない。旧版も同じランナーで作る。
-      - name: build the old version (linux)
-        if: runner.os == 'Linux'
+      # 旧版はこの job の中で作る。Linux の AppImage はビルドした環境の glibc を要求するので、
+      # ubuntu-latest(26.04 / glibc 2.43) で作った成果物を 24.04 で動かすと起動しない。
+      # 同じランナーで作れば glibc も揃う。Windows も同じ理由で自分の setup.exe を入れる
+      # （build-desktop の成果物に依存すると、この job 単体で回せなくなる）。
+      - name: build the old version
         working-directory: app/desktop
         shell: bash
         env:
@@ -376,18 +386,16 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          tauri build --bundles appimage
-          mkdir -p "$GITHUB_WORKSPACE/old"
-          find target/release/bundle -type f -name '*.AppImage' ! -name 'linuxdeploy*' -exec cp -v {} "$GITHUB_WORKSPACE/old/" \;
-          ls -l "$GITHUB_WORKSPACE/old"
-
-      # 旧版（0.5.1）は Windows では同じ run の build-desktop の成果物を使う。
-      # Linux は上のローカルビルドを使う（成果物を混ぜると glibc の違う AppImage を掴む）。
-      - uses: actions/download-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: ${{ matrix.artifact }}
-          path: artifacts
+          tauri build --bundles ${{ matrix.bundles }}
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/old"
+            find target/release/bundle -type f -name '*.AppImage' ! -name 'linuxdeploy*' -exec cp -v {} "$GITHUB_WORKSPACE/old/" \;
+            ls -l "$GITHUB_WORKSPACE/old"
+          else
+            mkdir -p "$GITHUB_WORKSPACE/pkg"
+            find target/release/bundle/nsis -maxdepth 1 -type f -name '*.exe' ! -name '*uninstall*' -exec cp -v {} "$GITHUB_WORKSPACE/pkg/" \;
+            ls -l "$GITHUB_WORKSPACE/pkg"
+          fi
 
       # 試験用の版は「今の版の minor.99 / minor.100」。固定値にすると、版が上がったときに
       # 配信の方が古くなって「最新です」で何も起きない（0.6.0 で実際に起きた）。
@@ -464,10 +472,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force pkg | Out-Null
-          $setup = Get-ChildItem artifacts -Recurse -Filter "*setup.exe" | Select-Object -First 1
-          if ($null -eq $setup) { throw "0.5.1 の setup.exe が artifact に無い" }
-          Copy-Item $setup.FullName pkg/
           ./e2e/lib/gui/install-windows.ps1 -PkgDir pkg
 
       - name: install the old version (linux)
