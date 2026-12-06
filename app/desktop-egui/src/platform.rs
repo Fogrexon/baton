@@ -213,12 +213,106 @@ pub fn notify(summary: &str, body: &str) -> Result<(), String> {
 
 /* ---------------- 自動起動 ---------------- */
 
+/// 自動起動の登録状態。
+///
+/// macOS は LaunchAgent の plist を直接見る。`baton::autostart`（auto-launch）は
+/// AppleScript で System Events を叩く設定になっており、起動のたびに
+/// 「"Baton" wants access to control "System Events"」の許可ダイアログが出て
+/// メインスレッドが止まる。Tauri 版（`MacosLauncher::LaunchAgent`）と同じ
+/// LaunchAgent を使えば、そのダイアログは出ない。
+#[cfg(target_os = "macos")]
+pub fn autostart_enabled() -> Result<bool, String> {
+    Ok(launch_agent_path()?.exists())
+}
+
+#[cfg(target_os = "macos")]
+pub fn autostart_set(enabled: bool) -> Result<(), String> {
+    let path = launch_agent_path()?;
+    if enabled {
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(
+            &path,
+            launch_agent_plist(baton::autostart::app_name(), &exe.display().to_string()),
+        )
+        .map_err(|error| error.to_string())?;
+    } else if path.exists() {
+        std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn launch_agent_dir() -> Result<std::path::PathBuf, String> {
+    dirs::home_dir()
+        .map(|home| home.join("Library").join("LaunchAgents"))
+        .ok_or_else(|| "this system has no home directory".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn launch_agent_path() -> Result<std::path::PathBuf, String> {
+    Ok(launch_agent_path_in(
+        &launch_agent_dir()?,
+        baton::autostart::app_name(),
+    ))
+}
+
+/// `~/Library/LaunchAgents/<label>.plist`。macOS 以外でもテストできる。
+pub fn launch_agent_path_in(dir: &std::path::Path, label: &str) -> std::path::PathBuf {
+    dir.join(format!("{label}.plist"))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn autostart_enabled() -> Result<bool, String> {
     baton::autostart::is_enabled().map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn autostart_set(enabled: bool) -> Result<(), String> {
     baton::autostart::apply(enabled).map_err(|error| error.to_string())
+}
+
+/// 旧名（win-dev）の自動起動登録を消す。起動時に 1 回だけ呼ぶ。
+///
+/// macOS は AppleScript を使わず plist を直接消す（許可ダイアログを出さない）。
+/// いまの名前（Baton）の plist は消さない（0.6.x と共通の登録）。
+pub fn cleanup_autostart_legacy() {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(dir) = launch_agent_dir() else {
+            return;
+        };
+        let path = dir.join(format!("{}.plist", baton::autostart::legacy_app_name()));
+        if path.exists() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => eprintln!("baton: removed the legacy LaunchAgent {}", path.display()),
+                Err(error) => eprintln!("baton: cannot remove {}: {error}", path.display()),
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        baton::autostart::cleanup_legacy();
+    }
+}
+
+/// LaunchAgent の plist（auto-launch の LaunchAgent 出力と同じ形）。
+/// macOS 以外でもテストできるよう cfg を付けない。
+pub fn launch_agent_plist(label: &str, program: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+           <key>Label</key>\n  <string>{label}</string>\n\
+           <key>ProgramArguments</key>\n  <array><string>{program}</string></array>\n\
+           <key>RunAtLoad</key>\n  <true/>\n\
+         </dict>\n\
+         </plist>\n"
+    )
 }
 
 /* ---------------- 窓の角丸 ---------------- */
@@ -293,6 +387,25 @@ mod tests {
         assert!(parse_hotkey("Ctrl+Shift+Space").is_some());
         assert!(parse_hotkey("Ctrl+Shift+K").is_some());
         assert!(parse_hotkey("nonsense").is_none());
+    }
+
+    #[test]
+    fn the_launch_agent_plist_names_the_program() {
+        let xml = launch_agent_plist("Baton", "/Applications/Baton.app/Contents/MacOS/baton-desktop");
+        assert!(xml.contains("<string>Baton</string>"));
+        assert!(xml.contains("/Applications/Baton.app/Contents/MacOS/baton-desktop"));
+        assert!(xml.contains("<key>RunAtLoad</key>"));
+        assert!(xml.contains("<true/>"));
+        assert!(xml.starts_with("<?xml version=\"1.0\""));
+    }
+
+    #[test]
+    fn the_launch_agent_path_is_in_the_library_dir() {
+        let path = launch_agent_path_in(std::path::Path::new("/Users/x/Library/LaunchAgents"), "Baton");
+        assert_eq!(
+            path,
+            std::path::Path::new("/Users/x/Library/LaunchAgents/Baton.plist")
+        );
     }
 
     #[test]

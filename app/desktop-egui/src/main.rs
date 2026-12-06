@@ -48,7 +48,7 @@ fn main() -> eframe::Result<()> {
     if let Err(error) = baton::config::migrate_legacy() {
         eprintln!("baton: cannot migrate the old settings: {error}");
     }
-    baton::autostart::cleanup_legacy();
+    platform::cleanup_autostart_legacy();
 
     // 2 本目なら 1 本目に表示を頼んで終わる。
     if !platform::claim_single_instance() {
