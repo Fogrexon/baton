@@ -190,9 +190,17 @@ try {
   $env:BATON_E2E = "1"
   $env:BATON_CONFIG_DIR = $configDir
   # 窓を出した状態で起動する（隠したままだとフレームが回らないことがある）。
-  Start-Process -FilePath $exeAfter -ArgumentList "--show" | Out-Null
+  $appOut = Join-Path $Work "app-out.log"
+  $appErr = Join-Path $Work "app-err.log"
+  Start-Process -FilePath $exeAfter -ArgumentList "--show" -WorkingDirectory (Split-Path $exeAfter) `
+    -RedirectStandardOutput $appOut -RedirectStandardError $appErr | Out-Null
   $state = Wait-State 90
-  if ($null -eq $state) { Fail "egui 版の制御チャネルが上がらない（起動できていない）" }
+  if ($null -eq $state) {
+    Show "egui 版が応答しない。プロセス: $((Get-Process -Name baton-desktop -ErrorAction SilentlyContinue | Measure-Object).Count)"
+    if (Test-Path $appErr) { Get-Content $appErr -Tail 20 | ForEach-Object { Show "stderr: $_" } }
+    if (Test-Path $appOut) { Get-Content $appOut -Tail 20 | ForEach-Object { Show "stdout: $_" } }
+    Fail "egui 版の制御チャネルが上がらない（起動できていない）"
+  }
   Show "version: $($state.version) / phase: $($state.phase)"
   Show "config.paired=$($state.config.paired) identity=$($state.config.identity) path=$($state.config.path)"
   foreach ($row in $state.status) {
@@ -278,7 +286,10 @@ try {
   $stateAfter = $null
   Start-Process -FilePath (AppExe) -ArgumentList "--show" | Out-Null
   $stateAfter = Wait-State 90
-  if ($null -eq $stateAfter) { Fail "自動更新後のアプリが起動しない" }
+  if ($null -eq $stateAfter) {
+    if (Test-Path $appErr) { Get-Content $appErr -Tail 20 | ForEach-Object { Show "stderr: $_" } }
+    Fail "自動更新後のアプリが起動しない"
+  }
   Show "version after auto update: $($stateAfter.version)"
   $checks["tauri_auto_update_replaced"] = $replaced
   $checks["tauri_auto_update_version"] = $stateAfter.version
