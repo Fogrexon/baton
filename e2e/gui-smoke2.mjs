@@ -487,6 +487,67 @@ try {
     return { detail: `host received "${text}"` }
   })
 
+  // ── 3b. Tab で @Bot 名を補完（v0.6.2）───────────────────────
+  await step('3b. Tab で @Bot 名を補完する', async () => {
+    const guard = guardWebDriver()
+    if (guard !== undefined) return guard
+    const input = await waitTestId('cmd-input')
+    assert(input !== undefined, 'cmd-input が見つからない')
+    await driver.click(input)
+    await driver.clear(input)
+    await driver.type(input, '@総')
+    // 補完候補は 1 件（総指揮）に絞られている。
+    const candidates = await waitFor(
+      () =>
+        driver.js(
+          'return [...document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\')]' +
+            '.map((el) => el.getAttribute("data-id"))',
+        ),
+      { timeoutMs: 10_000, intervalMs: 300 },
+    )
+    show('mention-candidates', JSON.stringify(candidates))
+    assert(
+      Array.isArray(candidates) && candidates.length === 1 && candidates[0] === '総指揮',
+      `@総 の候補が 1 件（総指揮）にならない: ${JSON.stringify(candidates)}`,
+    )
+    await driver.keys(input, ['\uE004']) // Tab
+    await sleep(600)
+    const value = await driver.js(
+      'return document.querySelector(\'[data-testid="cmd-input"]\').value',
+    )
+    show('tab-value', value)
+    await screenshot('tab-complete')
+    assert(
+      typeof value === 'string' && value.trim() === '@総指揮',
+      `Tab 補完の結果が違う: ${JSON.stringify(value)}`,
+    )
+    // 補完で確定した送信先が default_bot に保存される（v0.6.1 の仕様）。
+    const saved = await waitFor(
+      () => {
+        try {
+          return JSON.parse(readFileSync(join(work, 'config.json'), 'utf8')).default_bot
+        } catch {
+          return undefined
+        }
+      },
+      { timeoutMs: 10_000, intervalMs: 300 },
+    )
+    assert(saved === '総指揮', `Tab 補完で default_bot が保存されない: ${JSON.stringify(saved)}`)
+    // 候補一覧は消え、送信行が出る（`@名 文` を打てる状態）。
+    const sendRow = await driver.waitForElement(
+      `${testid('cmd-row')}[data-kind="action"][data-id="send"]`,
+      { timeoutMs: 8_000 },
+    )
+    assert(sendRow !== undefined, 'Tab 補完後に送信行が出ない')
+    const bots = await driver.js(
+      'return document.querySelectorAll(\'[data-testid="cmd-row"][data-kind="bot"]\').length',
+    )
+    assert(Number(bots) === 0, `補完後も候補一覧が残っている: ${bots}`)
+    await driver.clear(input)
+    await sleep(400)
+    return { detail: `@総 → ${value} / default_bot=${saved}` }
+  })
+
   // ── 4. 回答カード ───────────────────────────────────────────
   await step('4. 回答待ちカードを開いて回答', async () => {
     const guard = guardWebDriver()

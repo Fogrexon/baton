@@ -4,6 +4,13 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { Toaster, toast } from "sonner"
 import { useTranslation } from "react-i18next"
+import {
+  completeMention,
+  mentionCandidates as filterMentionCandidates,
+  mentionPrefix,
+  mentionTarget,
+  type MentionCycle,
+} from "@/lib/mention"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
@@ -96,6 +103,8 @@ export default function App() {
   const panelRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const replySeq = React.useRef(0)
+  // Tab 補完の巡回状態（入力が変わったら捨てる）。
+  const mentionCycle = React.useRef<MentionCycle | null>(null)
 
   const pushReply = React.useCallback((bot: string, text: string) => {
     setReplies((before) => {
@@ -248,9 +257,12 @@ export default function App() {
     }
   }, [detail, cards, replies, lines, bots, input, settingsOpen, busy])
 
-  const mention = input.startsWith("@") ? input.slice(1) : null
+  // `@名` の補完中だけ mention 扱い。`@名 文` は送信先を本文に持つ普通の文。
+  const mention = mentionPrefix(input)
   const sending = input.trim() !== "" && mention === null
   const targetName = target ?? t("app.target.none")
+  // 送信行に出す宛先（Tab 補完で `@名` が入っている場合も含める）。
+  const effectiveTarget = target ?? mentionTarget(input)
 
   const startPairing = React.useCallback(() => {
     pairingRef.current = true
@@ -334,9 +346,7 @@ export default function App() {
 
   const cardCount = cards.questions.length + cards.views.length
   const mentionCandidates =
-    mention === null
-      ? []
-      : bots.filter((name) => name.toLowerCase().includes(mention.trim().toLowerCase()))
+    mention === null ? [] : filterMentionCandidates(bots, mention)
 
   return (
     <TooltipProvider delayDuration={200}>
@@ -415,7 +425,32 @@ export default function App() {
                   data-testid="cmd-input"
                   ref={inputRef}
                   value={input}
-                  onValueChange={setInput}
+                  onValueChange={(value) => {
+                    mentionCycle.current = null
+                    setInput(value)
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key !== "Tab" ||
+                      event.shiftKey ||
+                      event.altKey ||
+                      event.ctrlKey ||
+                      event.metaKey
+                    ) {
+                      return
+                    }
+                    const completion = completeMention(input, bots, mentionCycle.current)
+                    if (completion === null) return // 候補なし / @ なしは既定の Tab に任せる
+                    event.preventDefault()
+                    mentionCycle.current = completion.cycle
+                    setInput(completion.value)
+                    if (completion.saveDefaultBot !== undefined) {
+                      // 既存の `@Bot名` 確定と同じ経路で保存する。
+                      invoke("set_default_bot", { bot: completion.saveDefaultBot }).catch(
+                        () => undefined,
+                      )
+                    }
+                  }}
                   placeholder={
                     target === null
                       ? t("app.placeholder.none")
@@ -458,9 +493,9 @@ export default function App() {
                       onSelect={() => submitText(input)}
                       icon={<Send className="h-4 w-4 text-primary" />}
                       title={
-                        target === null
+                        effectiveTarget === null
                           ? t("app.send.title.none")
-                          : t("app.send.title", { target: targetName })
+                          : t("app.send.title", { target: effectiveTarget })
                       }
                       subtitle={input}
                       badge={<Badge>Enter</Badge>}

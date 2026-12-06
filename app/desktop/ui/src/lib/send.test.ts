@@ -25,6 +25,19 @@ describe("decideSend", () => {
     })
   })
 
+  it("allows a message that carries its target as @Bot", () => {
+    // Tab 補完で `@Bot名 ` まで確定した入力も、そのまま送れる。
+    expect(decideSend(null, "@総指揮 今日の予定")).toEqual({ ok: true })
+    expect(decideSend(null, "@秘书 你好")).toEqual({ ok: true })
+  })
+
+  it("still refuses a bare @ with no bot name", () => {
+    expect(decideSend(null, "@ こんにちは")).toEqual({
+      ok: false,
+      reason: "no-target",
+    })
+  })
+
   it("treats whitespace-only text as a plain message", () => {
     expect(decideSend(null, "   ")).toEqual({ ok: false, reason: "no-target" })
   })

@@ -1,5 +1,5 @@
 // 3 言語のキーが完全一致すること、プレースホルダがそろっていることを固定する。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { en } from "./en";
 import { ja } from "./ja";
@@ -54,7 +54,14 @@ describe("language resolution", () => {
     expect(resolveLanguage("ja")).toBe("ja");
     expect(resolveLanguage("zh")).toBe("zh");
     expect(resolveLanguage("en")).toBe("en");
-    // jsdom の navigator.language は en-US なので auto は en になる。
-    expect(resolveLanguage("auto")).toBe("en");
+    // auto は OS の言語。テスト環境（node / jsdom）で navigator の有無も値も違うので、
+    // 対応言語のどれかに解決することと、en-US なら en になることを固定する。
+    expect(SUPPORTED).toContain(resolveLanguage("auto"));
+    vi.stubGlobal("navigator", { language: "en-US", languages: ["en-US"] });
+    try {
+      expect(resolveLanguage("auto")).toBe("en");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
