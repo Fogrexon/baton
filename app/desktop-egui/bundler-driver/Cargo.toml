@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "baton-bundler-driver"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+publish = false
+
+[[bin]]
+name = "bundler-driver"
+path = "src/main.rs"
+
+[dependencies]
+tauri-bundler = "2"
+log = "0.4"

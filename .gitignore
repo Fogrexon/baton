@@ -20,3 +20,10 @@
 /e2e/e2e-result.json
 app/desktop/ui/tsconfig.tsbuildinfo
 .secrets/
+
+# baton 0.7.0 (egui) build outputs
+/app/desktop-egui/target/
+/app/desktop-egui/dist-bundle/
+/app/desktop-egui/dist-win/
+/app/desktop-egui/bundler-driver/target/
+/app/desktop-egui/bundler-driver/icons/
