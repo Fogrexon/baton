@@ -43,6 +43,7 @@ control() { node "$(dirname "$0")/control.mjs" "$@" 2>/dev/null || true; }
 
 kill_app() {
   pkill -f "Baton.app/Contents/MacOS/baton-desktop" 2>/dev/null || true
+  osascript -e 'tell application "Baton" to quit' >/dev/null 2>&1 || true
   sleep 1
 }
 
@@ -90,14 +91,18 @@ show "installed: $APP version=$(plist_version "$APP")"
 
 # ── 起動して自動更新（beta2 の tar.gz）を受け取る ────────
 run_app() {
-  BATON_E2E=1 \
-  BATON_CONFIG_DIR="$CONFIG_DIR" \
-  BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
-  "$APP/Contents/MacOS/baton-desktop" >> "$WORK/app.log" 2>&1 &
-  APP_PID=$!
+  # LaunchServices 経由で起動する（直接 exec だと runner のセッションで窓が作られないことがある）。
+  # env は launchctl で GUI アプリに渡す。
+  launchctl setenv BATON_E2E 1
+  launchctl setenv BATON_CONFIG_DIR "$CONFIG_DIR"
+  launchctl setenv BATON_UPDATE_ENDPOINT "http://127.0.0.1:$PORT/latest.json"
+  open -n "$APP" >> "$WORK/app.log" 2>&1 || \
+    "$APP/Contents/MacOS/baton-desktop" >> "$WORK/app.log" 2>&1 &
 }
 
 run_app
+sleep 8
+control show >/dev/null 2>&1 || true
 STATE="$(control state --wait 60)"
 show "state(before): ${STATE:0:200}"
 [ -n "$STATE" ] || fail "制御チャネルが上がらない（アプリが起動していない）"
@@ -125,6 +130,8 @@ show "bundle version: $BUNDLE_VERSION / perm: $PERM / quarantine: $QUAR / LSUIEl
 show "config after: $CONFIG_AFTER"
 
 run_app
+sleep 8
+control show >/dev/null 2>&1 || true
 STATE_AFTER="$(control state --wait 60)"
 show "state(after): ${STATE_AFTER:0:300}"
 VERSION_RUNNING="$(printf '%s' "$STATE_AFTER" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.state.version)}catch{console.log("<none>")}})')"
