@@ -69,7 +69,9 @@ function runCli(args, { configDir, env = {}, timeoutMs = 120_000 } = {}) {
   if (current !== null) current.commands.push(printable)
   return new Promise((resolvePromise) => {
     const child = spawn(binPath, args, {
-      env: { ...process.env, WIN_DEV_CONFIG_DIR: configDir, ...env },
+      // 段 8/9 は日本語の案内文を確かめる。runner の LANG が en でも日本語になるよう固定する
+      // （アプリの言語解決は 上書き → 設定 language → LC_ALL/LC_MESSAGES/LANG → 既定 ja）。
+      env: { ...process.env, LANG: 'ja_JP.UTF-8', LC_ALL: 'ja_JP.UTF-8', WIN_DEV_CONFIG_DIR: configDir, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stdout = ''
