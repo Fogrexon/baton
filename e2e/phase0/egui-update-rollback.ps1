@@ -226,6 +226,8 @@ try {
   Copy-Item $exe $backup -Force
   Copy-Item $exe $target -Force
   Copy-Item $exe $worker -Force
+  # ワーカーは成功時に退避を消すので、比べるハッシュは実行前に取っておく。
+  $backupHash = Sha $backup
 
   # 先頭 4KB を壊す（PE として成立しない = 起動できない）。
   $bytes = [System.IO.File]::ReadAllBytes($target)
@@ -263,11 +265,11 @@ try {
     worker_exit = $proc.ExitCode
     broken      = $broken
     restored    = $restored
-    restored_ok = ($restored -eq (Sha $backup))
+    restored_ok = ($restored -eq $backupHash)
     log_rolled_back = $rolled
   }
-  Show "B: worker exit=$($proc.ExitCode) restored=$($restored -eq (Sha $backup)) log=$rolled"
-  if ($restored -ne (Sha $backup)) { Fail "B: 退避から戻っていない" }
+  Show "B: worker exit=$($proc.ExitCode) restored=$($restored -eq $backupHash) log=$rolled"
+  if ($restored -ne $backupHash) { Fail "B: 退避から戻っていない" }
   if (-not $rolled) { Fail "B: ロールバックのログが無い" }
   Kill-App
   Show "B: PASS"
