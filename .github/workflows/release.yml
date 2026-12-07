@@ -326,6 +326,12 @@ jobs:
           lipo -create -output .bundle/bin/baton-desktop \
             app/desktop-egui/target/aarch64-apple-darwin/release/baton-desktop \
             app/desktop-egui/target/x86_64-apple-darwin/release/baton-desktop
+          # 実測: fat バイナリに x86_64 と arm64 の両方が入っていること（片方だけなら落とす）。
+          echo "lipo -info (pre-bundle):"
+          lipo -info .bundle/bin/baton-desktop
+          lipo -archs .bundle/bin/baton-desktop | tee .bundle/archs.txt
+          grep -q x86_64 .bundle/archs.txt && grep -q arm64 .bundle/archs.txt \
+            || { echo "::error::not a universal binary: $(cat .bundle/archs.txt)"; exit 1; }
           cp .bundle/bin/baton-desktop .bundle/out/baton-desktop
           file .bundle/out/baton-desktop
           ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
@@ -333,7 +339,17 @@ jobs:
               --types app,dmg --version "$VERSION" )
           app="$(find .bundle/out -maxdepth 4 -type d -name 'Baton.app' | head -n1)"
           [ -n "$app" ] || { echo "::error::Baton.app が無い"; exit 1; }
+          # 実測: バンドル後の実行ファイルも universal のままか（ここが公開物の中身）。
+          echo "lipo -info (bundled):"
+          lipo -info "$app/Contents/MacOS/baton-desktop"
+          lipo -archs "$app/Contents/MacOS/baton-desktop" | tee .bundle/app-archs.txt
+          grep -q x86_64 .bundle/app-archs.txt && grep -q arm64 .bundle/app-archs.txt \
+            || { echo "::error::Baton.app/Contents/MacOS/baton-desktop is not universal"; exit 1; }
           tar -czf bundle/macos/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          echo "tar の中身のアーキ（解いて再確認）:"
+          rm -rf .bundle/verify && mkdir -p .bundle/verify
+          tar -xzf bundle/macos/Baton.app.tar.gz -C .bundle/verify
+          lipo -info .bundle/verify/Baton.app/Contents/MacOS/baton-desktop
           dmg="$(find .bundle/out -maxdepth 3 -name '*.dmg' | head -n1)"
           [ -n "$dmg" ] || { echo "::error::dmg が無い"; exit 1; }
           cp "$dmg" bundle/dmg/
