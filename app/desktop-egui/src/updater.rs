@@ -803,7 +803,7 @@ fn wait_for_process(pid: u32, timeout: Duration) -> bool {
     };
     unsafe {
         let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if handle == 0 {
+        if handle.is_null() {
             // すでに終了している（ハンドルが取れない）。
             return true;
         }
@@ -822,7 +822,7 @@ fn terminate_process(pid: u32) {
     };
     unsafe {
         let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if handle != 0 {
+        if !handle.is_null() {
             let _ = TerminateProcess(handle, 1);
             CloseHandle(handle);
         }
