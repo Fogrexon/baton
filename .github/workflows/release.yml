@@ -240,6 +240,10 @@ jobs:
           path: e2e-result.json
           if-no-files-found: warn
 
+  # ── デスクトップ（egui 版・v0.7.0 から）──
+  # Tauri 版（app/desktop）は v0.6.3 で公開済み。ここでは app/desktop-egui を release ビルドし、
+  # bundler-driver（tauri-bundler の薄いドライバ）で NSIS / app+dmg / AppImage+deb を作る。
+  # 自動更新の署名は tauri CLI（ui の devDependency）で、phase0-update.yml と同じ手順。
   build-desktop:
     name: desktop bundle (${{ matrix.os }})
     # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
@@ -249,16 +253,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            bundles: appimage,deb
-            rust_targets: ""
           - os: windows-latest
-            bundles: nsis
-            rust_targets: ""
           - os: macos-latest
-            bundles: dmg,app
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            target_flag: --target universal-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      # 署名鍵は env から CLI が読む（引数に渡さない・ログに出さない）。
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -267,41 +268,127 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            libgtk-3-dev libsoup-3.0-dev build-essential pkg-config libssl-dev
+            libxkbcommon-dev libwayland-dev libx11-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libudev-dev \
+            build-essential pkg-config libssl-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/desktop-egui
 
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: npm
-          cache-dependency-path: app/desktop/ui/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets }}
-
-      - name: npm ci
+      # `tauri signer sign` を使う（ui の devDependency。追加のインストールはしない）。
+      - name: install the signing CLI
         working-directory: app/desktop/ui
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
-      - name: build bundles
-        working-directory: app/desktop
+      - name: read the desktop version
+        id: ver
         shell: bash
-        env:
-          # 自動更新の署名。createUpdaterArtifacts が有効なとき、この env が無いと落ちる。
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          tauri build --bundles ${{ matrix.bundles }} ${{ matrix.target_flag || '' }}
+          # デスクトップ版は app/desktop-egui、CLI は app/Cargo.toml（別の版でよい）。
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
+          [ -n "$v" ] || { echo "::error::cannot read version from app/desktop-egui/Cargo.toml"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "desktop version: $v"
+
+      - name: build the egui app
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.os }}" in
+            macos-latest)
+              cargo build --release --manifest-path app/desktop-egui/Cargo.toml --target aarch64-apple-darwin
+              cargo build --release --manifest-path app/desktop-egui/Cargo.toml --target x86_64-apple-darwin
+              ;;
+            *)
+              cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+              ;;
+          esac
+
+      - name: bundle + sign (macOS universal)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .bundle/bin .bundle/work/icons .bundle/out bundle/dmg bundle/macos
+          cp app/desktop/icons/* .bundle/work/icons/
+          lipo -create -output .bundle/bin/baton-desktop \
+            app/desktop-egui/target/aarch64-apple-darwin/release/baton-desktop \
+            app/desktop-egui/target/x86_64-apple-darwin/release/baton-desktop
+          cp .bundle/bin/baton-desktop .bundle/out/baton-desktop
+          file .bundle/out/baton-desktop
+          ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.bundle/out" --target universal-apple-darwin \
+              --types app,dmg --version "$VERSION" )
+          app="$(find .bundle/out -maxdepth 4 -type d -name 'Baton.app' | head -n1)"
+          [ -n "$app" ] || { echo "::error::Baton.app が無い"; exit 1; }
+          tar -czf bundle/macos/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          dmg="$(find .bundle/out -maxdepth 3 -name '*.dmg' | head -n1)"
+          [ -n "$dmg" ] || { echo "::error::dmg が無い"; exit 1; }
+          cp "$dmg" bundle/dmg/
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" bundle/macos/Baton.app.tar.gz
+          ls -l bundle/dmg bundle/macos
+
+      - name: bundle + sign (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .bundle/work/icons .bundle/out bundle/nsis
+          cp app/desktop/icons/* .bundle/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop.exe .bundle/out/baton-desktop.exe
+          ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.bundle/out" --target x86_64-pc-windows-msvc \
+              --types nsis --version "$VERSION" )
+          nsis="$(find .bundle/out -maxdepth 3 -name '*-setup.exe' | head -n1)"
+          [ -n "$nsis" ] || { echo "::error::NSIS が無い"; exit 1; }
+          cp "$nsis" bundle/nsis/
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "bundle/nsis/$(basename "$nsis")"
+          ls -l bundle/nsis
+
+      - name: bundle + sign (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .bundle/work/icons .bundle/out bundle/appimage bundle/deb
+          cp app/desktop/icons/* .bundle/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .bundle/out/baton-desktop
+          ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.bundle/out" --target x86_64-unknown-linux-gnu \
+              --types appimage,deb --version "$VERSION" )
+          appimage="$(find .bundle/out -maxdepth 3 -name '*.AppImage' | head -n1)"
+          [ -n "$appimage" ] || { echo "::error::AppImage が無い"; exit 1; }
+          cp "$appimage" bundle/appimage/
+          deb="$(find .bundle/out -maxdepth 3 -name '*.deb' | head -n1)"
+          [ -n "$deb" ] || { echo "::error::deb が無い"; exit 1; }
+          cp "$deb" bundle/deb/
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "bundle/appimage/$(basename "$appimage")"
+          ls -l bundle/appimage bundle/deb
 
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.os }}
-          path: |
-            app/desktop/target/release/bundle
-            app/desktop/target/universal-apple-darwin/release/bundle
+          # 最終成果物だけ（work/out などの中間物は .bundle 側に置いてある）。
+          path: bundle
           if-no-files-found: error
 
   # ── 自動更新の実機試験（今の版 → minor.99 自動 → minor.100 手動）──
@@ -314,6 +401,10 @@ jobs:
   # する（外すのは総指揮）。
   update-e2e:
     name: update e2e (${{ matrix.os }})
+    # Tauri 版（app/desktop）の更新試験。egui 版の更新試験ができるまでは publish のゲートにせず、
+    # 必要なときだけ workflow_dispatch の only=update-e2e で回す（v0.7.0 の更新経路は
+    # phase0-update.yml の 3OS 実測をゲートにする）。
+    if: inputs.only == 'update-e2e'
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -517,9 +608,44 @@ jobs:
   # 必須ジョブ。publish はこの成功を needs に含める（失敗したら Release を出さない）。
   # 中身は .github/workflows/gui-smoke2.yml（単独 workflow_dispatch でも回せる）。
   # 成果物は同じ run の build-cross / build-macos / build-desktop の artifact から受け取る。
+  # ── egui 版の画面試験（publish のゲート）──
+  # egui-smoke.yml（workflow_dispatch 専用・Win試験の担当）と同じ内容を、release の中でも回す。
+  # Win試験 が egui-smoke.yml に workflow_call を足したら、この job を
+  #   egui-smoke: { uses: ./.github/workflows/egui-smoke.yml }
+  # に置き換える（それまでは二重管理を避けるため最小限の cargo test だけを持つ）。
+  egui-smoke:
+    name: egui smoke (${{ matrix.os }})
+    if: inputs.only != 'update-e2e'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/desktop-egui
+
+      - name: run the screen tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # i18n はプロセス全体の状態（言語）を持つので 1 本ずつ回す。
+          cargo test --manifest-path app/desktop-egui/Cargo.toml -- --test-threads=1
+
+  # Tauri 版の WebDriver スモーク。デスクトップが egui に替わったので publish のゲートから
+  # 外し、実行もしない（Tauri のバンドル成果物はもう作らない）。Tauri 版は v0.6.3 で凍結。
   gui-smoke2:
-    name: gui-smoke2 (reusable)
-    needs: [build-cross, build-macos, build-desktop]
+    name: gui-smoke2 (reusable, disabled for Tauri only)
+    if: ${{ false }}
+    needs: [build-cross, build-macos]
     uses: ./.github/workflows/gui-smoke2.yml
     with:
       source: artifacts
@@ -529,10 +655,12 @@ jobs:
 
   release:
     name: publish GitHub Release
-    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, gui-smoke2, update-e2e]
+    # ゲート: CLI のビルド/実機/相互接続 e2e と、egui 版の画面試験。
+    # 更新経路は phase0-update.yml（3OS・workflow_dispatch）を別途ゲートにする。
+    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, egui-smoke]
     # タグ push は本番 publish。workflow_dispatch は dry_run=true のときだけここまで通す
     # （Release は作らない）。
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run && inputs.only != 'update-e2e')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -551,8 +679,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
-          [ -n "$ver" ] || { echo "::error::cannot read version from app/Cargo.toml"; exit 1; }
+          # 配布物の版はデスクトップ（egui）の版。CLI は別の版（app/Cargo.toml）でもよい。
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
+          [ -n "$ver" ] || { echo "::error::cannot read version from app/desktop-egui/Cargo.toml"; exit 1; }
           echo "release version: $ver"
 
           allowed=(
@@ -575,11 +704,12 @@ jobs:
           mapfile -t candidates < <(
             { find artifacts -type f -path '*/dist-linux-windows/*'
               find artifacts -type f -path '*/dist-macos/*'
-              find artifacts -type f -path '*/bundle/nsis/*'
-              find artifacts -type f -path '*/bundle/dmg/*'
-              find artifacts -type f -path '*/bundle/appimage/*'
-              find artifacts -type f -path '*/bundle/deb/*'
-              find artifacts -type f -path '*/bundle/macos/*'
+              # upload-artifact の保存ルートは artifact ごとに bundle/ が付いたり付かなかったりする
+              find artifacts -type f \( -path '*/bundle/nsis/*' -o -path '*/nsis/*' \)
+              find artifacts -type f \( -path '*/bundle/dmg/*' -o -path '*/dmg/*' \)
+              find artifacts -type f \( -path '*/bundle/appimage/*' -o -path '*/appimage/*' \)
+              find artifacts -type f \( -path '*/bundle/deb/*' -o -path '*/deb/*' \)
+              find artifacts -type f \( -path '*/bundle/macos/*' -o -path '*/macos/*' \)
             } | sort -u
           )
           kept=()
@@ -661,14 +791,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
           node e2e/lib/latest-json.mjs write dist "$ver"
 
       - name: verify latest.json signatures
         shell: bash
         run: |
           set -euo pipefail
-          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
+          ver="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
           node e2e/lib/latest-json.mjs verify dist "$ver"
 
       - name: checksums
