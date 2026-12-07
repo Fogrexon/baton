@@ -1,0 +1,328 @@
+name: update-e2e-legacy
+
+# 旧 Tauri 版の**実配布物**から、いまの egui 版への更新経路を自動で確かめる。
+#
+#   - macOS: v0.6.3 の Baton.app.tar.gz（Release から取得）を起動し、新しい egui の
+#            Baton.app.tar.gz を Tauri 版クライアントの更新経路で受領 → 差し替え →
+#            egui の新版として起動（perm 755 / quarantine なし / LSUIElement / config 一致）
+#   - Linux: v0.6.3 の AppImage を起動し、新しい egui AppImage を受領 → $APPIMAGE の
+#            差し替え → egui の新版として起動（config 一致）
+#   - Windows: v0.6.0 の setup.exe を入れて起動し、新しい egui NSIS へ自動更新 →
+#            登録版と起動版が egui の新版（config 一致）
+#
+# 新しい egui の成果物は同じ job の中でビルドする（app/desktop-egui → bundler-driver
+# → tools/tauri-signer の tauri signer sign）。Release から取るのは旧版だけ。
+#
+# 版は入力 new_version（未指定なら app/desktop-egui/Cargo.toml の版）。
+#
+# 単独: `gh workflow run update-e2e-legacy.yml`
+# release から: `uses: ./.github/workflows/update-e2e-legacy.yml` + `secrets: inherit`
+
+on:
+  workflow_dispatch:
+    inputs:
+      new_version:
+        description: "新しい egui の版（空なら app/desktop-egui/Cargo.toml）"
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      new_version:
+        description: "新しい egui の版（空なら app/desktop-egui/Cargo.toml）"
+        type: string
+        required: false
+        default: ""
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      new: ${{ steps.versions.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          new="${{ inputs.new_version }}"
+          [ -n "$new" ] || new="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
+          case "$new" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::not a 3-part version: $new"; exit 1 ;;
+          esac
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "new version: $new"
+
+  macos:
+    name: macos 0.6.3 (release) -> egui
+    needs: setup
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+      NEW: ${{ needs.setup.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build and bundle the new egui app
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '' "s/^version = \"[0-9][0-9.]*\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$NEW\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $NEW"; exit 1; }
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .legacy-e2e/work/icons .legacy-e2e/out
+          cp app/desktop-egui/icons/* .legacy-e2e/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .legacy-e2e/out/baton-desktop
+          ( cd .legacy-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.legacy-e2e/out" --target aarch64-apple-darwin --types app --version "$NEW" )
+          find .legacy-e2e/out -maxdepth 4 -name 'Baton.app' -type d
+
+      - name: make and sign the updater tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .legacy-e2e/feed
+          app="$(find "$GITHUB_WORKSPACE/.legacy-e2e/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          [ -n "$app" ] || { echo "::error::Baton.app is missing"; exit 1; }
+          tar -czf .legacy-e2e/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .legacy-e2e/feed/Baton.app.tar.gz
+          node -e '
+          const fs = require("fs");
+          const signature = fs.readFileSync(".legacy-e2e/feed/Baton.app.tar.gz.sig", "utf8").trim();
+          const platforms = {};
+          for (const key of ["darwin-aarch64", "darwin-x86_64"]) {
+            platforms[key] = { signature, url: "http://127.0.0.1:8793/Baton.app.tar.gz" };
+          }
+          fs.writeFileSync(".legacy-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "legacy e2e: 0.6.3 -> egui",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms,
+          }, null, 2) + "\n");
+          '
+          ls -l .legacy-e2e/feed
+
+      - name: download the v0.6.3 release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .legacy-e2e/old
+          gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" \
+            --pattern "Baton.app.tar.gz" --dir .legacy-e2e/old
+          ls -l .legacy-e2e/old
+
+      - name: run the verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash e2e/phase0/tauri-update-macos.sh --old-tar .legacy-e2e/old/Baton.app.tar.gz \
+            --feed .legacy-e2e/feed --work "$GITHUB_WORKSPACE/.legacy-e2e/work/run" \
+            --port 8793 --new-version "$NEW"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-legacy-macos
+          path: |
+            .legacy-e2e/work/run/*.txt
+            .legacy-e2e/work/run/*.log
+          if-no-files-found: warn
+
+  linux:
+    name: linux 0.6.3 (release) -> egui
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+      NEW: ${{ needs.setup.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: install build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libgl1-mesa-dev libegl1 libvulkan1 mesa-vulkan-drivers \
+            libxkbcommon-x11-0 libx11-xcb1 libgl1 libegl1 \
+            libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+            xvfb openbox x11-utils imagemagick ca-certificates
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
+
+      - name: build and bundle the new egui AppImage
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = \"[0-9][0-9.]*\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$NEW\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $NEW"; exit 1; }
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .legacy-e2e/work/icons .legacy-e2e/out
+          cp app/desktop-egui/icons/* .legacy-e2e/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .legacy-e2e/out/baton-desktop
+          ( cd .legacy-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.legacy-e2e/out" --target x86_64-unknown-linux-gnu --types appimage --version "$NEW" )
+          find .legacy-e2e/out -name '*.AppImage' ! -name '*linuxdeploy*'
+
+      - name: sign the new AppImage
+        run: |
+          set -euo pipefail
+          mkdir -p .legacy-e2e/feed
+          appimage="$(find .legacy-e2e/out -name '*.AppImage' ! -name '*linuxdeploy*' | head -n1)"
+          [ -n "$appimage" ] || { echo "::error::the new AppImage is missing"; exit 1; }
+          cp "$appimage" .legacy-e2e/feed/
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".legacy-e2e/feed/$(basename "$appimage")"
+          APPIMAGE_NAME="$(basename "$appimage")" node -e '
+          const fs = require("fs");
+          const name = process.env.APPIMAGE_NAME;
+          const signature = fs.readFileSync(`.legacy-e2e/feed/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".legacy-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "legacy e2e: 0.6.3 -> egui",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "linux-x86_64": { signature, url: `http://127.0.0.1:8794/${name}` } },
+          }, null, 2) + "\n");
+          '
+          ls -l .legacy-e2e/feed
+
+      - name: download the v0.6.3 release
+        run: |
+          set -euo pipefail
+          mkdir -p .legacy-e2e/old
+          gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" \
+            --pattern "Baton_0.6.3_amd64.AppImage" --dir .legacy-e2e/old
+          ls -l .legacy-e2e/old
+
+      - name: run the verification
+        run: |
+          set -euo pipefail
+          old="$(find .legacy-e2e/old -name '*.AppImage' | head -n1)"
+          new="$(find .legacy-e2e/feed -name '*.AppImage' | head -n1)"
+          bash e2e/phase0/tauri-update-linux.sh --old-app "$old" --new-app "$new" \
+            --feed .legacy-e2e/feed --work "$GITHUB_WORKSPACE/.legacy-e2e/work/run" \
+            --port 8794 --new-version "$NEW"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-legacy-linux
+          path: |
+            .legacy-e2e/work/run/*.txt
+            .legacy-e2e/work/run/*.log
+          if-no-files-found: warn
+
+  windows:
+    name: windows 0.6.0 (release) -> egui
+    needs: setup
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+      NEW: ${{ needs.setup.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build and bundle the new egui NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = \"[0-9][0-9.]*\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$NEW\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $NEW"; exit 1; }
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .legacy-e2e/work/icons .legacy-e2e/out
+          cp app/desktop-egui/icons/* .legacy-e2e/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop.exe .legacy-e2e/out/baton-desktop.exe
+          ( cd .legacy-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.legacy-e2e/out" --target x86_64-pc-windows-msvc --types nsis --version "$NEW" )
+          find .legacy-e2e/out -name '*setup.exe'
+
+      - name: sign the new NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .legacy-e2e/feed
+          nsis="$(find .legacy-e2e/out -name '*setup.exe' | head -n1)"
+          [ -n "$nsis" ] || { echo "::error::the new NSIS is missing"; exit 1; }
+          cp "$nsis" .legacy-e2e/feed/
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".legacy-e2e/feed/$(basename "$nsis")"
+          NSIS_NAME="$(basename "$nsis")" node -e '
+          const fs = require("fs");
+          const name = process.env.NSIS_NAME;
+          const signature = fs.readFileSync(`.legacy-e2e/feed/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".legacy-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "legacy e2e: 0.6.0 -> egui",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:8795/${name}` } },
+          }, null, 2) + "\n");
+          '
+          ls -l .legacy-e2e/feed
+
+      - name: download the v0.6.0 release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .legacy-e2e/old
+          gh release download v0.6.0 --repo "$GITHUB_REPOSITORY" \
+            --pattern "Baton_0.6.0_x64-setup.exe" --dir .legacy-e2e/old
+          ls -l .legacy-e2e/old
+
+      - name: run the verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $server = Start-Process node -ArgumentList "e2e/phase0/serve.mjs",".legacy-e2e/feed","8795" -PassThru
+          try {
+            Start-Sleep -Seconds 2
+            $old = (Get-ChildItem .legacy-e2e/old -Filter "*setup.exe" | Select-Object -First 1).FullName
+            $new = (Get-ChildItem .legacy-e2e/feed -Filter "*setup.exe" | Select-Object -First 1).FullName
+            & "$PWD/e2e/phase0/windows.ps1" -OldSetup $old -NewSetup $new `
+              -FeedDir ".legacy-e2e/feed" -Work ".legacy-e2e/work/run" -Port 8795 `
+              -OldVersion "0.6.0" -NewVersion "$env:NEW"
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-legacy-windows
+          path: |
+            .legacy-e2e/work/run/*.txt
+            .legacy-e2e/work/run/*.log
+            .legacy-e2e/work/run/*.png
+          if-no-files-found: warn

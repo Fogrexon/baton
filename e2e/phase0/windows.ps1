@@ -1,4 +1,4 @@
-# Phase 0 の Windows 実証（0.6.0 Tauri/NSIS → 0.7.1 egui/NSIS）。
+# Phase 0 の Windows 実証（旧 Tauri/NSIS → 新しい egui/NSIS）。
 #
 #   powershell -File e2e/phase0/windows.ps1 -OldSetup <0.6.0 setup.exe> -NewSetup <0.7.1 setup.exe>
 #       -FeedDir <latest.json と NSIS を置いた dir> -Work <作業 dir> -Port 8788
@@ -19,7 +19,9 @@ param(
   [Parameter(Mandatory = $true)][string]$NewSetup,
   [Parameter(Mandatory = $true)][string]$FeedDir,
   [Parameter(Mandatory = $true)][string]$Work,
-  [int]$Port = 8788
+  [int]$Port = 8788,
+  [string]$OldVersion = "0.6.0",
+  [string]$NewVersion = "0.7.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -165,7 +167,7 @@ try {
   Kill-App
   Install-App $OldSetup
   $exe = AppExe
-  if (-not $exe) { Fail "0.6.0 の exe が見つからない" }
+  if (-not $exe) { Fail "$OldVersion の exe が見つからない" }
   $exeBefore = Sha $exe
   $regBefore = UninstallRows
   foreach ($row in $regBefore) {
@@ -216,7 +218,7 @@ try {
   foreach ($row in $state.status) { $statusBy[$row.label] = $row }
 
   $checks["version"] = $state.version
-  $checks["version_ok"] = ($state.version -eq "0.7.1")
+  $checks["version_ok"] = ($state.version -eq $NewVersion)
   $checks["paired_kept"] = $state.config.paired
   $checks["identity_kept"] = $state.config.identity
 
@@ -287,7 +289,7 @@ try {
   Show "== B. Tauri client auto-update path =="
   Install-App $OldSetup
   $exe = AppExe
-  Show "reinstalled 0.6.0: $exe $(Sha $exe)"
+  Show "reinstalled $OldVersion: $exe $(Sha $exe)"
 
   # 自動確認・自動適用を有効に戻す（上書きインストールでは config は残る）
   $config = Get-Content $configPath -Raw | ConvertFrom-Json
@@ -308,7 +310,7 @@ try {
     $current = AppExe
     if ((Sha $current) -eq $exeAfterHash) { $replaced = $true; break }
   }
-  Show "installed exe replaced by 0.7.1: $replaced"
+  Show "installed exe replaced by $NewVersion: $replaced"
   Start-Sleep -Seconds 5
   Kill-App
 
@@ -321,12 +323,12 @@ try {
   if ($null -ne $stateAfter) {
     Show "version after auto update: $($stateAfter.version)"
     $checks["tauri_auto_update_version"] = $stateAfter.version
-    $checks["tauri_auto_update_ok"] = ($stateAfter.version -eq "0.7.1")
+    $checks["tauri_auto_update_ok"] = ($stateAfter.version -eq $NewVersion)
     $checks["paired_after_auto"] = $stateAfter.config.paired
   } else {
     Show "自動更新後の版は GUI では未確認（レジストリとハッシュで判定）"
     $checks["tauri_auto_update_version"] = "<unverified: gui>"
-    $checks["tauri_auto_update_ok"] = ($replaced -and $regAfterAuto.Count -gt 0 -and $regAfterAuto[0].DisplayVersion -eq "0.7.1")
+    $checks["tauri_auto_update_ok"] = ($replaced -and $regAfterAuto.Count -gt 0 -and $regAfterAuto[0].DisplayVersion -eq $NewVersion)
   }
   Control "quit" $null | Out-Null
   Start-Sleep -Seconds 1
