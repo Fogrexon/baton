@@ -53,6 +53,8 @@ function Control([string]$cmd, [string]$arg) {
   $json = ($payload | ConvertTo-Json -Compress) + "`n"
   $client = New-Object System.Net.Sockets.TcpClient
   try {
+    $client.ReceiveTimeout = 5000
+    $client.SendTimeout = 5000
     $client.Connect("127.0.0.1", 41791)
     $stream = $client.GetStream()
     $writer = New-Object System.IO.StreamWriter($stream)
@@ -82,6 +84,24 @@ function Wait-State([int]$seconds, [scriptblock]$predicate) {
     Start-Sleep -Milliseconds 700
   }
   return $null
+}
+
+# 入っている exe に版を聞く（製品の --update-probe。壊れた/書き込み途中なら空）。
+function Probe-Version([string]$path) {
+  $out = Join-Path $Work ("probe-" + [guid]::NewGuid().ToString("N") + ".txt")
+  $err = "$out.err"
+  try {
+    $p = Start-Process -FilePath $path -ArgumentList "--update-probe" `
+      -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
+    $null = Wait-Process -Id $p.Id -Timeout 15 -ErrorAction SilentlyContinue
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $out) { return ((Get-Content $out -Raw) -replace "\s+$", "").Trim() }
+    return ""
+  } catch {
+    return ""
+  } finally {
+    Remove-Item $out, $err -ErrorAction SilentlyContinue
+  }
 }
 function InstalledRows {
   $rows = @()
@@ -132,7 +152,10 @@ if (-not (Test-Path $configPath)) {
   } | ConvertTo-Json -Depth 6 | Set-Content -Path $configPath -Encoding utf8
 }
 $config = Get-Content $configPath -Raw | ConvertFrom-Json
-$config.update_check = $true
+# 旧版の起動時に自動確認/自動適用が走ると、制御チャネルを読む前に新版へ
+# 置き換わってしまう（flaky の原因）。ここでは自動確認を止め、旧版を観測してから
+# 制御チャネルで check → download を明示的に送る。
+$config.update_check = $false
 $config.update_apply = $true
 $config.language = "ja"
 $config | ConvertTo-Json -Depth 6 | Set-Content -Path $configPath -Encoding utf8
@@ -149,64 +172,89 @@ Show "endpoint: $env:BATON_UPDATE_ENDPOINT"
 $server = Start-Process -FilePath "node" -ArgumentList @((Join-Path $PSScriptRoot "serve.mjs"), $FeedDir, "$Port") `
   -PassThru -RedirectStandardOutput (Join-Path $Work "serve.log") -RedirectStandardError (Join-Path $Work "serve.err")
 try {
-  Start-Sleep -Seconds 2
-
-  # ── 0.7.1 を起動して自動更新させる ────────────────────
+  # 古い版を起動する（自動確認は切ってあるので、ここでは更新は走らない）。
   Start-Process -FilePath $exe -ArgumentList "--show" `
     -RedirectStandardOutput (Join-Path $Work "app.log") -RedirectStandardError (Join-Path $Work "app.err") | Out-Null
-  $before = Wait-State 60 { param($s) "$($s.version)" -eq $OldVersion }
+
+  # 1. 旧版を必ず観測する（ここが flaky の原因だった。失敗しても先へ進めない）。
+  $before = Wait-State 90 { param($s) "$($s.version)" -eq $OldVersion }
   if ($null -eq $before) {
-    # 自動適用が速すぎて、制御チャネルを読む前に終了していることがある。
-    # その場合は「もう新しい版が入っているか」で判断する。
     $alive = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue)
-    $nowReg = InstalledRows
-    $nowVersion = if ($nowReg.Count -gt 0) { $nowReg[0].DisplayVersion } else { "<none>" }
-    Show ("control did not answer: alive=" + $alive.Count + " registry=" + $nowVersion)
+    Show ("old version was NOT observed: alive=" + $alive.Count + " expected=" + $OldVersion)
     if ($alive.Count -gt 0) {
       Get-NetTCPConnection -LocalPort 41791 -ErrorAction SilentlyContinue | ForEach-Object { Show ("port: " + $_.State) }
-      Fail "0.7.1 が起動しない（制御チャネルが応答しない）"
     }
-    Show "the old app exited before the control check; continuing"
-  } else {
-    Show "started egui $($before.version)"
+    Fail "旧版 ${OldVersion} の制御チャネルを観測できない"
   }
+  $oldObserved = "$($before.version)"
+  Show "old version observed (control): $oldObserved"
 
-  # 更新の状態（取れれば残す）
-  $deadline = (Get-Date).AddSeconds(240)
-  $applied = $false
+  # 2. 明示的に確認 → 取得。固定 sleep ではなく状態で待つ。
+  $null = Control "check" $null
+  $available = $null
+  $deadline = (Get-Date).AddSeconds(90)
   while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 2
-    $alive = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue)
-    if ($alive.Count -eq 0) { $applied = $true; break }
+    $state = State
+    if ($null -ne $state -and $null -ne $state.update) {
+      if ($state.update.phase -eq "available") { $available = $state; break }
+      if ($state.update.phase -eq "error") {
+        Fail ("更新の確認に失敗した: " + $state.update.message)
+      }
+    }
+    Start-Sleep -Milliseconds 500
   }
-  Show "egui process exited for the installer: $applied"
+  if ($null -eq $available) { Fail "更新が available にならない" }
+  Show ("update available: " + $available.update.version)
 
-  # インストーラ（passive）の完了と版の書き換えを待つ
-  $newReg = @()
+  $null = Control "download" $null
+  # 3. 適用後の exe が本当に新版か（終了コードや登録版ではなく実物で）待つ。
+  $probeVersion = ""
   $deadline = (Get-Date).AddSeconds(240)
   while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 2
-    $newReg = InstalledRows
-    if (($newReg | Where-Object { $_.DisplayVersion -eq $NewVersion }).Count -gt 0) { break }
+    $state = State
+    if ($null -ne $state -and $null -ne $state.update -and $state.update.phase -eq "error") {
+      Fail ("更新の適用に失敗した: " + $state.update.message)
+    }
+    $exeNow = AppExe
+    if ($null -ne $exeNow) {
+      $probeVersion = Probe-Version $exeNow
+      if ($probeVersion -eq $NewVersion) { break }
+    }
+    Start-Sleep -Milliseconds 700
   }
+  if ($probeVersion -ne $NewVersion) { Fail "入っている exe が ${NewVersion} にならない（probe='${probeVersion}'）" }
+  Show "installed exe probe: $probeVersion"
+
+  # 4. 登録版（補助）と設定。
   $regAfter = InstalledRows
   Show ("installed after: " + (($regAfter | ForEach-Object { "$($_.DisplayName)/$($_.DisplayVersion)" }) -join ", "))
-  $versionAfter = if ($regAfter.Count -gt 0) { $regAfter[0].DisplayVersion } else { "<none>" }
+  $newRow = $regAfter | Where-Object { $_.DisplayVersion -eq $NewVersion } | Select-Object -First 1
+  $versionAfter = if ($null -ne $newRow) {
+    $NewVersion
+  } elseif ($regAfter.Count -gt 0) {
+    $regAfter[0].DisplayVersion
+  } else {
+    "<none>"
+  }
   if ($versionAfter -ne $NewVersion) { Fail "登録版が $NewVersion にならない（${versionAfter}）" }
 
   $configAfter = Sha $configPath
   Show "config after: $configAfter"
 
-  # ── 0.7.2 が起動して応答するか ───────────────────────
-  Kill-App
-  $exe = AppExe
-  Start-Process -FilePath $exe -ArgumentList "--show" `
-    -RedirectStandardOutput (Join-Path $Work "new-app.log") -RedirectStandardError (Join-Path $Work "new-app.err") | Out-Null
+  # 5. 新版が起動して新版と答えること（worker の再起動に任せ、来なければ自分で起動）。
   $after = Wait-State 60 { param($s) "$($s.version)" -eq $NewVersion }
+  if ($null -eq $after) {
+    Kill-App
+    $exe = AppExe
+    Start-Process -FilePath $exe -ArgumentList "--show" `
+      -RedirectStandardOutput (Join-Path $Work "new-app.log") -RedirectStandardError (Join-Path $Work "new-app.err") | Out-Null
+    $after = Wait-State 90 { param($s) "$($s.version)" -eq $NewVersion }
+  }
   if ($null -eq $after) { Fail "$NewVersion が起動しない（制御チャネルが応答しない）" }
-  Show "running version after update: $($after.version)"
+  $newObserved = "$($after.version)"
+  Show "new version observed (control): $newObserved"
   Control "quit" $null | Out-Null
-  Start-Sleep -Seconds 1
+  Start-Sleep -Milliseconds 500
   Kill-App
 
   $checks = [ordered]@{
@@ -214,13 +262,17 @@ try {
     config_after      = $configAfter
     config_unchanged  = ($configBefore -eq $configAfter)
     old_version       = $OldVersion
+    old_observed      = $oldObserved
+    old_observed_ok   = ($oldObserved -eq $OldVersion)
     new_version       = $NewVersion
+    new_observed      = $newObserved
+    new_observed_ok   = ($newObserved -eq $NewVersion)
+    installed_probe   = $probeVersion
+    probe_ok          = ($probeVersion -eq $NewVersion)
     registry_version  = $versionAfter
-    running_version   = "$($after.version)"
-    installer_applied = $applied
   }
   Show ("checks: " + ($checks | ConvertTo-Json -Compress))
-  $ok = $checks["config_unchanged"] -and ($checks["registry_version"] -eq $NewVersion) -and ($checks["running_version"] -eq $NewVersion)
+  $ok = $checks["config_unchanged"] -and $checks["old_observed_ok"] -and $checks["new_observed_ok"] -and $checks["probe_ok"] -and ($checks["registry_version"] -eq $NewVersion)
 
   # 失敗経路（書き込み不可 / 壊れた exe）も同じ job で確かめる。
   # 古い版の setup.exe が無い呼び出し（phase0 の 0.6.0 など）では、この中で SKIP する。
