@@ -103,6 +103,20 @@ Show ("installed before: " + (($regBefore | ForEach-Object { "$($_.DisplayName)/
 $configDir = Join-Path $env:APPDATA "baton"
 $configPath = Join-Path $configDir "config.json"
 New-Item -ItemType Directory -Force $configDir | Out-Null
+if (-not (Test-Path $configPath)) {
+  # この workflow 単体で回すときは、まだ一度も起動していないので設定が無い。
+  # ペアリング済みの設定を作って、更新で消えないことを見る。
+  [ordered]@{
+    version      = 1
+    identity     = [ordered]@{ device_id = "d-egui-win-update"; public_key = "egui-win-public-key"; private_key = "egui-win-private-key" }
+    host         = [ordered]@{ server = "wss://127.0.0.1:1/phase0/v1/link"; deviceId = "d-egui-win-host"; identityKey = "egui-win-host-key"; name = "mock-host" }
+    paired_at    = 1765000000000
+    theme        = "dark"
+    language     = "ja"
+    update_check = $true
+    update_apply = $true
+  } | ConvertTo-Json -Depth 6 | Set-Content -Path $configPath -Encoding utf8
+}
 $config = Get-Content $configPath -Raw | ConvertFrom-Json
 $config.update_check = $true
 $config.update_apply = $true
