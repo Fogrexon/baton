@@ -550,14 +550,19 @@ jobs:
       new_version: ${{ needs.update-versions.outputs.new }}
     secrets: inherit
 
-  # ── 旧 Tauri 版の実配布物からの更新経路（publish の必須ゲート）──
+  # ── 旧 Tauri 版の実配布物からの更新経路（手動ゲート）──
   # 中身は .github/workflows/update-e2e-legacy.yml（Win egui の担当。3OS）。
   # v0.6.3 の macOS / Linux と v0.6.0 の Windows（Release の実配布物）から、
-  # 今回の版の egui へ更新できることを実物で確かめる。この版で Tauri 版のソースは消えたが、
-  # 旧版は公開済みの Release を使うので Tauri をビルドしない。
-  # 版はタグ push 時に update-versions の出力（= app/desktop-egui/Cargo.toml）を渡す。
+  # 今回の版の egui へ更新できることを実物で確かめる。旧版は公開済みの Release を使うので
+  # Tauri はビルドしない。
+  #
+  # この経路は v0.7.0〜v0.7.3 で実測済みで、Tauri 版のソースを消したため新しい経路は増えない。
+  # 毎回の tag push では走らせない（workflow_dispatch のときだけ）。publish のゲートでもない。
+  # 移行経路を触ったときは `gh workflow run release.yml -f dry_run=true` か
+  # `gh workflow run update-e2e-legacy.yml` で明示的に回す。
   update-e2e-legacy:
     name: update e2e (legacy, reusable)
+    if: github.event_name == 'workflow_dispatch'
     needs: update-versions
     uses: ./.github/workflows/update-e2e-legacy.yml
     with:
@@ -566,9 +571,9 @@ jobs:
 
   release:
     name: publish GitHub Release
-    # ゲート: CLI のビルド/実機/相互接続 e2e、egui 版の画面試験、egui 版の更新経路（3OS）、
-    # 旧 Tauri 版の実配布物からの更新経路（3OS）。
-    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, egui-smoke, update-e2e-egui, update-e2e-legacy]
+    # ゲート: CLI のビルド/実機/相互接続 e2e、egui 版の画面試験、egui 版の更新経路（3OS）。
+    # 旧 Tauri 版からの移行経路（update-e2e-legacy）は手動ゲートに移した（タグ push では走らない）。
+    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, egui-smoke, update-e2e-egui]
     # タグ push は本番 publish。workflow_dispatch は dry_run=true のときだけここまで通す
     # （Release は作らない）。
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
