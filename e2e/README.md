@@ -58,8 +58,9 @@ runner の都合でその段が原理的に試せない場合（例: その環�
 
 ## GUI スモーク（gui-smoke2.mjs）
 
-実バイナリの GUI を OS の外側から操作する。**release.yml の必須ジョブ**で、
-`ビルド → gui-smoke2 → publish` の順に走る（1 OS でも落ちると Release は出ない）。
+Tauri 版（〜v0.6.3）の WebView を WebDriver で操作する。デスクトップが egui に替わったため
+release.yml からは外してあり（`if: false` で無効化 → 廃止）、単独 dispatch で過去の Release に
+対してだけ使える。egui 版の画面試験は `egui-smoke.yml`（3OS・AccessKit）が担う。
 
 | 区分 | 何をするか | 何で判定するか |
 |---|---|---|

@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .phase0/work/icons .phase0/out
-          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/icons/* .phase0/work/icons/
           cp app/desktop-egui/target/release/baton-desktop.exe .phase0/out/baton-desktop.exe
           cd .phase0/work
           cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
@@ -61,10 +61,10 @@ jobs:
           nsis="$(find .phase0/out -name '*setup.exe' | head -n1)"
           [ -n "$nsis" ] || { echo "::error::0.7.1 の NSIS が無い"; exit 1; }
           cp "$nsis" .phase0/feed/
-          # 署名は tauri CLI（ui の devDependency）で行う。鍵は一時ファイルに置いて消す。
-          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          # 署名は tauri CLI（tools/tauri-signer の devDependency）で行う。
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
           # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
             ".phase0/feed/$(basename "$nsis")"
           ls -l .phase0/feed
@@ -117,7 +117,7 @@ jobs:
           nsis="$(find .phase0/out-071 -name '*setup.exe' | head -n1)"
           [ -n "$nsis" ] || { echo "::error::0.7.2 の NSIS が無い"; exit 1; }
           cp "$nsis" .phase0/feed-egui/
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".phase0/feed-egui/$(basename "$nsis")"
           NSIS_NAME="$(basename "$nsis")" node -e '
           const fs = require("fs");
@@ -176,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .phase0/work/icons .phase0/out
-          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/icons/* .phase0/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           cd .phase0/work
           cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
@@ -201,9 +201,9 @@ jobs:
           app="$(find "$GITHUB_WORKSPACE/.phase0/out2" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::beta2 の Baton.app が無い"; exit 1; }
           tar -czf .phase0/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
-          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
           # 鍵は env（TAURI_SIGNING_PRIVATE_KEY）から CLI が読む。引数には渡さない。
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .phase0/feed/Baton.app.tar.gz
           node -e '
           const fs = require("fs");
@@ -235,7 +235,7 @@ jobs:
           app="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::0.7.1 の Baton.app が無い"; exit 1; }
           tar -czf .phase0/feed-tauri/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .phase0/feed-tauri/Baton.app.tar.gz
           node -e '
           const fs = require("fs");
@@ -307,7 +307,7 @@ jobs:
           set -euo pipefail
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .phase0/work/icons .phase0/out
-          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/icons/* .phase0/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu \
@@ -362,7 +362,7 @@ jobs:
           set -euo pipefail
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .phase0/work/icons .phase0/out .phase0/feed
-          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/icons/* .phase0/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu --types appimage --version 0.7.1 )
@@ -374,9 +374,9 @@ jobs:
       - name: sign the 0.7.1 AppImage
         run: |
           set -euo pipefail
-          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
           appimage="$(find .phase0/feed -name '*.AppImage' | head -n1)"
-          app/desktop/ui/node_modules/.bin/tauri signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$appimage"
+          tools/tauri-signer/node_modules/.bin/tauri signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$appimage"
           APPIMAGE_NAME="$(basename "$appimage")" node -e '
           const fs = require("fs");
           const name = process.env.APPIMAGE_NAME;

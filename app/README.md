@@ -9,7 +9,11 @@ Rust 側はライブラリ（`src/lib.rs`）に切り出し、CLI（`win-dev`）
 
 プロトコルと設計の詳細は [PROTOCOL.md](PROTOCOL.md)。
 
-## GUI（0.4.0 / Tauri）
+## GUI（0.7.0 から egui。以下は 0.4.0 / Tauri 版の記録）
+
+> GUI は v0.7.0 で **egui + eframe（Rust only）** に載せ替えた。現在の GUI は
+> [app/desktop-egui](../desktop-egui/) で、ビルドは `cargo build` だけ（Tauri / npm は不要）。
+> 以下の節は Tauri 版（〜v0.6.3）の記録。
 
 ```
 win-dev-desktop    # GUI（常駐。グローバルホットキーで窓を出し入れ）
@@ -18,7 +22,7 @@ win-dev-desktop    # GUI（常駐。グローバルホットキーで窓を出�
 - フロント: `desktop/ui`（Vite + React + TypeScript + Tailwind + shadcn 風プリミティブ）
 - ホットキー・トレイ・通知・自動起動・クリップボード・多重起動防止・ウィンドウ状態は
   Tauri 公式 plugin を使う
-- ビルド: `cd desktop/ui && npm ci && cd .. && npx tauri build`（`tauri.conf.json`）
+- ビルド（Tauri 版・〜v0.6.3）: `cd desktop/ui && npm ci && cd .. && npx tauri build`（`tauri.conf.json`）
 
 - 既定のホットキーは **Alt+Space**。`~/.config/win-dev/config.json` の `hotkey` で変更できる
   （例 `"hotkey": "Ctrl+Shift+K"`。修飾キー + 1 キー）。

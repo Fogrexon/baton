@@ -1,6 +1,6 @@
 //! baton — CLI バイナリ。
 //!
-//! GUI は同じライブラリを使う別バイナリ `baton-desktop`（app/desktop）。
+//! GUI は同じライブラリを使う別バイナリ `baton-desktop`（app/desktop-egui）。
 //! サブコマンド付きの挙動は 0.3.1 と同じ。
 
 #[tokio::main]

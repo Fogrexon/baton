@@ -2,9 +2,14 @@
 /target/
 /app/target/
 /app/dist/
+
+# Tauri 版のビルド出力（次 PR で app/desktop を消すときに一緒に外す）
 /app/desktop/target/
 /app/desktop/ui/node_modules/
 /app/desktop/ui/dist/
+
+# 署名だけに使う Tauri CLI（Tauri アプリはビルドしない）
+/tools/tauri-signer/node_modules/
 
 # internal ops files (not part of the public repo)
 

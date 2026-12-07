@@ -110,7 +110,7 @@ jobs:
           grep -q "^version = \"$OLD\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $OLD"; exit 1; }
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .update-e2e/work/icons .update-e2e/out-old
-          cp app/desktop/icons/* .update-e2e/work/icons/
+          cp app/desktop-egui/icons/* .update-e2e/work/icons/
           cp app/desktop-egui/target/release/baton-desktop.exe .update-e2e/out-old/baton-desktop.exe
           ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.update-e2e/out-old" --target x86_64-pc-windows-msvc --types nsis --version "$OLD" )
@@ -130,8 +130,8 @@ jobs:
           nsis="$(find .update-e2e/out-new -name '*setup.exe' | head -n1)"
           [ -n "$nsis" ] || { echo "::error::the new NSIS is missing"; exit 1; }
           cp "$nsis" .update-e2e/feed/
-          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".update-e2e/feed/$(basename "$nsis")"
           NSIS_NAME="$(basename "$nsis")" node -e '
           const fs = require("fs");
@@ -199,7 +199,7 @@ jobs:
           grep -q "^version = \"$OLD\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $OLD"; exit 1; }
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .update-e2e/work/icons .update-e2e/out-old
-          cp app/desktop/icons/* .update-e2e/work/icons/
+          cp app/desktop-egui/icons/* .update-e2e/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .update-e2e/out-old/baton-desktop
           ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.update-e2e/out-old" --target aarch64-apple-darwin --types app --version "$OLD" )
@@ -219,8 +219,8 @@ jobs:
           app="$(find "$GITHUB_WORKSPACE/.update-e2e/out-new" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::the new Baton.app is missing"; exit 1; }
           tar -czf .update-e2e/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
-          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .update-e2e/feed/Baton.app.tar.gz
           node -e '
           const fs = require("fs");
@@ -292,7 +292,7 @@ jobs:
           grep -q "^version = \"$OLD\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $OLD"; exit 1; }
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .update-e2e/work/icons .update-e2e/out-old
-          cp app/desktop/icons/* .update-e2e/work/icons/
+          cp app/desktop-egui/icons/* .update-e2e/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .update-e2e/out-old/baton-desktop
           ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.update-e2e/out-old" --target x86_64-unknown-linux-gnu --types appimage --version "$OLD" )
@@ -311,8 +311,8 @@ jobs:
           appimage="$(find .update-e2e/out-new -name '*.AppImage' ! -name '*linuxdeploy*' | head -n1)"
           [ -n "$appimage" ] || { echo "::error::the new AppImage is missing"; exit 1; }
           cp "$appimage" .update-e2e/feed/
-          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".update-e2e/feed/$(basename "$appimage")"
           APPIMAGE_NAME="$(basename "$appimage")" node -e '
           const fs = require("fs");

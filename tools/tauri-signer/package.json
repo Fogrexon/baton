@@ -1,0 +1,9 @@
+{
+  "name": "baton-tauri-signer",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Tauri CLI for minisign signing only (no Tauri app build)",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

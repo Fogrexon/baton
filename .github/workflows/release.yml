@@ -9,11 +9,6 @@ on:
         description: "Release を作らずに publish の手前まで通す"
         type: boolean
         default: true
-      only:
-        description: "update-e2e だけ回す（更新試験の詰め用。他は全部 skip）"
-        type: choice
-        options: ["all", "update-e2e"]
-        default: "all"
 
 permissions:
   contents: write
@@ -25,8 +20,6 @@ concurrency:
 jobs:
   build-cross:
     name: build linux + windows (self-hosted)
-    # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
-    if: inputs.only != 'update-e2e'
     runs-on: [self-hosted, winci]
     steps:
       - uses: actions/checkout@v4
@@ -73,8 +66,6 @@ jobs:
 
   build-macos:
     name: build macos aarch64 + x86_64
-    # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
-    if: inputs.only != 'update-e2e'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -243,11 +234,9 @@ jobs:
   # ── デスクトップ（egui 版・v0.7.0 から）──
   # Tauri 版（app/desktop）は v0.6.3 で公開済み。ここでは app/desktop-egui を release ビルドし、
   # bundler-driver（tauri-bundler の薄いドライバ）で NSIS / app+dmg / AppImage+deb を作る。
-  # 自動更新の署名は tauri CLI（ui の devDependency）で、phase0-update.yml と同じ手順。
+  # 自動更新の署名は tauri CLI（tools/tauri-signer の devDependency）で、phase0-update.yml と同じ手順。
   build-desktop:
     name: desktop bundle (${{ matrix.os }})
-    # update-e2e の詰め用（workflow_dispatch の only=update-e2e）では重い job を回さない。
-    if: inputs.only != 'update-e2e'
     strategy:
       fail-fast: false
       matrix:
@@ -297,9 +286,9 @@ jobs:
         with:
           node-version: "20"
 
-      # `tauri signer sign` を使う（ui の devDependency。追加のインストールはしない）。
+      # `tauri signer sign` だけを使う（tools/tauri-signer の devDependency。Tauri アプリはビルドしない）。
       - name: install the signing CLI
-        working-directory: app/desktop/ui
+        working-directory: tools/tauri-signer
         run: npm ci --no-audit --no-fund
 
       - name: read the desktop version
@@ -335,7 +324,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .bundle/bin .bundle/work/icons .bundle/out bundle/dmg bundle/macos
-          cp app/desktop/icons/* .bundle/work/icons/
+          cp app/desktop-egui/icons/* .bundle/work/icons/
           lipo -create -output .bundle/bin/baton-desktop \
             app/desktop-egui/target/aarch64-apple-darwin/release/baton-desktop \
             app/desktop-egui/target/x86_64-apple-darwin/release/baton-desktop
@@ -366,7 +355,7 @@ jobs:
           dmg="$(find .bundle/out -maxdepth 3 -name '*.dmg' | head -n1)"
           [ -n "$dmg" ] || { echo "::error::dmg が無い"; exit 1; }
           cp "$dmg" bundle/dmg/
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" bundle/macos/Baton.app.tar.gz
           ls -l bundle/dmg bundle/macos
 
@@ -378,7 +367,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .bundle/work/icons .bundle/out bundle/nsis
-          cp app/desktop/icons/* .bundle/work/icons/
+          cp app/desktop-egui/icons/* .bundle/work/icons/
           cp app/desktop-egui/target/release/baton-desktop.exe .bundle/out/baton-desktop.exe
           ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.bundle/out" --target x86_64-pc-windows-msvc \
@@ -386,7 +375,7 @@ jobs:
           nsis="$(find .bundle/out -maxdepth 3 -name '*-setup.exe' | head -n1)"
           [ -n "$nsis" ] || { echo "::error::NSIS が無い"; exit 1; }
           cp "$nsis" bundle/nsis/
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "bundle/nsis/$(basename "$nsis")"
           ls -l bundle/nsis
 
@@ -398,7 +387,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .bundle/work/icons .bundle/out bundle/appimage bundle/deb
-          cp app/desktop/icons/* .bundle/work/icons/
+          cp app/desktop-egui/icons/* .bundle/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .bundle/out/baton-desktop
           ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.bundle/out" --target x86_64-unknown-linux-gnu \
@@ -409,7 +398,7 @@ jobs:
           deb="$(find .bundle/out -maxdepth 3 -name '*.deb' | head -n1)"
           [ -n "$deb" ] || { echo "::error::deb が無い"; exit 1; }
           cp "$deb" bundle/deb/
-          app/desktop/ui/node_modules/.bin/tauri signer sign \
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "bundle/appimage/$(basename "$appimage")"
           ls -l bundle/appimage bundle/deb
 
@@ -451,225 +440,11 @@ jobs:
           path: bundle
           if-no-files-found: error
 
-  # ── 自動更新の実機試験（今の版 → minor.99 自動 → minor.100 手動）──
-  # 旧版はこの job の中で同じランナーでビルドする（build-desktop に依存しない）。依存を外して
-  # あるので workflow_dispatch の only=update-e2e でこの job だけを短く回せる。
-  # 新版は本物の鍵で署名して localhost で配り、BATON_E2E=1 + BATON_UPDATE_ENDPOINT で配信元を
-  # 差し替える。見るもの: 改ざん検知 / 自動の banner → 再起動 → 版 / 手動の確認 → DL → 進捗 →
-  # 再起動 → 版。
-  # まだ参考ジョブ（continue-on-error）。3 回連続で緑になったら publish の needs に戻して必須に
-  # する（外すのは総指揮）。
-  update-e2e:
-    name: update e2e (${{ matrix.os }})
-    # Tauri 版（app/desktop）の更新試験。egui 版の更新試験ができるまでは publish のゲートにせず、
-    # 必要なときだけ workflow_dispatch の only=update-e2e で回す（v0.7.0 の更新経路は
-    # phase0-update.yml の 3OS 実測をゲートにする）。
-    if: inputs.only == 'update-e2e'
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            bundles: appimage
-            platform: linux-x86_64
-          - os: windows-latest
-            bundles: nsis
-            platform: windows-x86_64
-    runs-on: ${{ matrix.os }}
-    env:
-      UPDATE_PORT: "8787"
-      UPDATE_DIR: updates
-      GUI_SHOTS: update-shots
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: e2e/package-lock.json
-
-      - name: install e2e dependencies
-        working-directory: e2e
-        shell: bash
-        run: npm ci --no-audit --no-fund
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: app/desktop/ui/package-lock.json
-
-      - name: install linux dependencies
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            libgtk-3-dev libsoup-3.0-dev build-essential pkg-config libssl-dev \
-            webkit2gtk-driver xvfb openbox xdotool
-          sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: npm ci (ui)
-        working-directory: app/desktop/ui
-        shell: bash
-        run: npm ci
-
-      - name: install tauri-driver (linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: cargo install tauri-driver --locked
-
-      # 旧版はこの job の中で作る。Linux の AppImage はビルドした環境の glibc を要求するので、
-      # ubuntu-latest(26.04 / glibc 2.43) で作った成果物を 24.04 で動かすと起動しない。
-      # 同じランナーで作れば glibc も揃う。Windows も同じ理由で自分の setup.exe を入れる
-      # （build-desktop の成果物に依存すると、この job 単体で回せなくなる）。
-      - name: build the old version
-        working-directory: app/desktop
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          tauri build --bundles ${{ matrix.bundles }}
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            mkdir -p "$GITHUB_WORKSPACE/old"
-            find target/release/bundle -type f -name '*.AppImage' ! -name 'linuxdeploy*' -exec cp -v {} "$GITHUB_WORKSPACE/old/" \;
-            ls -l "$GITHUB_WORKSPACE/old"
-          else
-            mkdir -p "$GITHUB_WORKSPACE/pkg"
-            find target/release/bundle/nsis -maxdepth 1 -type f -name '*.exe' ! -name '*uninstall*' -exec cp -v {} "$GITHUB_WORKSPACE/pkg/" \;
-            ls -l "$GITHUB_WORKSPACE/pkg"
-          fi
-
-      # 試験用の版は「今の版の minor.99 / minor.100」。固定値にすると、版が上がったときに
-      # 配信の方が古くなって「最新です」で何も起きない（0.6.0 で実際に起きた）。
-      - name: pick the test versions
-        shell: bash
-        run: |
-          set -euo pipefail
-          base="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)"
-          [ -n "$base" ] || { echo "::error::cannot read version"; exit 1; }
-          minor="${base%.*}"
-          echo "UPDATE_VERSION_AUTO=${minor}.99" >> "$GITHUB_ENV"
-          echo "UPDATE_VERSION_MANUAL=${minor}.100" >> "$GITHUB_ENV"
-          echo "base=${base} auto=${minor}.99 manual=${minor}.100"
-
-      - name: build the automatic update target
-        working-directory: app/desktop
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          sed -i "s/^version = \"[0-9][0-9.]*\"$/version = \"${UPDATE_VERSION_AUTO}\"/" ../Cargo.toml Cargo.toml
-          node -e '
-          const fs = require("fs");
-          const path = "tauri.conf.json";
-          const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-          conf.version = process.env.UPDATE_VERSION_AUTO;
-          fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
-          console.log("version:", conf.version);
-          '
-          tauri build --bundles ${{ matrix.bundles }}
-          mkdir -p "$GITHUB_WORKSPACE/updates"
-          find target/release/bundle -type f \( -name "*${UPDATE_VERSION_AUTO}*.AppImage*" -o -name "*${UPDATE_VERSION_AUTO}*setup.exe*" \) -exec cp -v {} "$GITHUB_WORKSPACE/updates/" \;
-          ls -l "$GITHUB_WORKSPACE/updates"
-
-      # 手動の流れ用にもう 1 段上の版を作る（差分ビルドなので数十秒〜2 分）。
-      - name: build the manual update target
-        working-directory: app/desktop
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          export PATH="$PWD/ui/node_modules/.bin:$PATH"
-          sed -i "s/^version = \"[0-9][0-9.]*\"$/version = \"${UPDATE_VERSION_MANUAL}\"/" ../Cargo.toml Cargo.toml
-          node -e '
-          const fs = require("fs");
-          const path = "tauri.conf.json";
-          const conf = JSON.parse(fs.readFileSync(path, "utf8"));
-          conf.version = process.env.UPDATE_VERSION_MANUAL;
-          fs.writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
-          console.log("version:", conf.version);
-          '
-          tauri build --bundles ${{ matrix.bundles }}
-          find target/release/bundle -type f \( -name "*${UPDATE_VERSION_MANUAL}*.AppImage*" -o -name "*${UPDATE_VERSION_MANUAL}*setup.exe*" \) -exec cp -v {} "$GITHUB_WORKSPACE/updates/" \;
-          ls -l "$GITHUB_WORKSPACE/updates"
-
-      - name: prepare the local update feeds
-        shell: bash
-        run: |
-          set -euo pipefail
-          for ver in "$UPDATE_VERSION_AUTO" "$UPDATE_VERSION_MANUAL"; do
-            bundle="$(find updates -maxdepth 1 -type f \( -name "*${ver}*.AppImage" -o -name "*${ver}*setup.exe" \) | head -n1)"
-            [ -n "$bundle" ] || { echo "::error::$ver の更新ファイルが無い"; ls -l updates; exit 1; }
-            node e2e/lib/update-fixture.mjs updates "$ver" ${{ matrix.platform }} "$bundle" "$bundle.sig"
-          done
-          ls -l updates
-
-      - name: install the old version (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          ./e2e/lib/gui/install-windows.ps1 -PkgDir pkg
-
-      - name: install the old version (linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          chmod +x old/*.AppImage
-          ls -l old
-
-      - name: run update e2e (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $env:WIN_DEV_BIN = (Get-Content exe-path.txt).Trim()
-          $env:TAURI_NATIVE_DRIVER = (Get-Content driver-path.txt).Trim()
-          Write-Host "old app: $env:WIN_DEV_BIN"
-          node e2e/update-e2e.mjs
-          exit $LASTEXITCODE
-
-      - name: run update e2e (linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export APPIMAGE_PATH="$(ls "$PWD"/old/*.AppImage | head -n1)"
-          export WIN_DEV_BIN="$APPIMAGE_PATH"
-          export TAURI_NATIVE_DRIVER="$(command -v WebKitWebDriver)"
-          echo "old app: $APPIMAGE_PATH"
-          xvfb-run -a -s "-screen 0 1280x800x24" node e2e/update-e2e.mjs
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: update-e2e-${{ matrix.os }}
-          path: |
-            update-shots
-            update-result.json
-          if-no-files-found: warn
-
   # ── egui 版の画面試験（publish のゲート）──
   # 中身は .github/workflows/egui-smoke.yml（workflow_dispatch でも単独で回せる）。
   # 3OS の画面試験は呼ばれる側（matrix・runs-on・steps）が持ち、ここでは呼ぶだけ。
   egui-smoke:
     name: egui smoke (reusable)
-    if: inputs.only != 'update-e2e'
     uses: ./.github/workflows/egui-smoke.yml
     permissions:
       contents: read
@@ -680,7 +455,6 @@ jobs:
   # 同じ版が既に公開済み（dry run で Cargo.toml の版 = 最新タグ）のときは、さらに前のタグを使う。
   update-versions:
     name: update e2e versions
-    if: inputs.only != 'update-e2e'
     runs-on: ubuntu-latest
     outputs:
       old: ${{ steps.v.outputs.old }}
@@ -716,7 +490,6 @@ jobs:
   # 前回公開版 → 今回の版 の自己更新を、NSIS / app.tar.gz / AppImage の 3 経路で確かめる。
   update-e2e-egui:
     name: update e2e (egui, reusable)
-    if: inputs.only != 'update-e2e'
     needs: update-versions
     uses: ./.github/workflows/update-e2e-egui.yml
     with:
@@ -724,26 +497,13 @@ jobs:
       new_version: ${{ needs.update-versions.outputs.new }}
     secrets: inherit
 
-  # Tauri 版の WebDriver スモーク。デスクトップが egui に替わったので publish のゲートから
-  # 外し、実行もしない（Tauri のバンドル成果物はもう作らない）。Tauri 版は v0.6.3 で凍結。
-  gui-smoke2:
-    name: gui-smoke2 (reusable, disabled for Tauri only)
-    if: ${{ false }}
-    needs: [build-cross, build-macos]
-    uses: ./.github/workflows/gui-smoke2.yml
-    with:
-      source: artifacts
-    permissions:
-      contents: read
-      actions: read
-
   release:
     name: publish GitHub Release
     # ゲート: CLI のビルド/実機/相互接続 e2e、egui 版の画面試験、egui 版の更新経路（3OS）。
     needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, egui-smoke, update-e2e-egui]
     # タグ push は本番 publish。workflow_dispatch は dry_run=true のときだけここまで通す
     # （Release は作らない）。
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run && inputs.only != 'update-e2e')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

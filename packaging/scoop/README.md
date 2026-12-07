@@ -63,9 +63,10 @@ scoop update baton        # checkver/autoupdate が効く
 
 ## NSIS の挙動（v0.5.0 で実測）
 
-- `installMode: currentUser`（`app/desktop/tauri.conf.json`）で **管理者権限不要**
+- `installMode: currentUser` の per-user インストールで **管理者権限不要**（v0.5.0 の NSIS で実測。
+  0.7.x の NSIS は bundler-driver が生成し、同じ per-user）
 - サイレント導入: `setup.exe /S`
-- 旧版の自動削除（`app/desktop/windows/hooks.nsh` の preinstall）:
+- 旧版の自動削除（v0.5.0 の Tauri 版 NSIS の preinstall）:
   旧 `%LOCALAPPDATA%\win-dev\uninstall.exe /S` を実行してから `%LOCALAPPDATA%\win-dev` を削除
 - インストール先: `%LOCALAPPDATA%\Baton\`
   - `baton-desktop.exe`（GUI 本体）
