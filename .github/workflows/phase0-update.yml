@@ -103,6 +103,41 @@ jobs:
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
 
+      # ── C. egui 0.7.0 → egui 0.7.1（egui 自身の更新経路）──
+      - name: build and sign egui 0.7.1 (NSIS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i 's/^version = "0.7.0"$/version = "0.7.1"/' app/desktop-egui/Cargo.toml
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .phase0/out-071 .phase0/feed-egui
+          cp app/desktop-egui/target/release/baton-desktop.exe .phase0/out-071/baton-desktop.exe
+          ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.phase0/out-071" --target x86_64-pc-windows-msvc --types nsis --version 0.7.1 )
+          nsis="$(find .phase0/out-071 -name '*setup.exe' | head -n1)"
+          [ -n "$nsis" ] || { echo "::error::0.7.1 の NSIS が無い"; exit 1; }
+          cp "$nsis" .phase0/feed-egui/
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".phase0/feed-egui/$(basename "$nsis")"
+          NSIS_NAME="$(basename "$nsis")" node -e '
+          const fs = require("fs");
+          const name = process.env.NSIS_NAME;
+          const signature = fs.readFileSync(`.phase0/feed-egui/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".phase0/feed-egui/latest.json", JSON.stringify({
+            version: "0.7.1",
+            notes: "egui の自己更新（0.7.0 → 0.7.1）",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:8789/${name}` } },
+          }, null, 2) + "\n");
+          '
+          ls -l .phase0/feed-egui
+
+      - name: run the egui self-update verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "$PWD/e2e/phase0/egui-update-windows.ps1" -FeedDir ".phase0/feed-egui" -Work ".phase0/work/egui-windows" -Port 8789
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -111,6 +146,9 @@ jobs:
             .phase0/work/*.txt
             .phase0/work/*.log
             .phase0/work/*.png
+            .phase0/work/egui-windows/*.txt
+            .phase0/work/egui-windows/*.log
+            .phase0/work/egui-windows/*.err
           if-no-files-found: warn
 
   macos:
@@ -119,6 +157,7 @@ jobs:
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -187,6 +226,48 @@ jobs:
           bash e2e/phase0/macos.sh --bundle "$beta" --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work" \
             --version-now 0.7.0 --version-next 0.7.1 --port 8788
 
+      # ── B. Tauri 0.6.3（実配布物）→ egui 0.7.0（Tauri 版クライアントの更新経路）──
+      - name: build and sign the 0.7.0 updater tar.gz
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/feed-tauri
+          app="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          [ -n "$app" ] || { echo "::error::0.7.0 の Baton.app が無い"; exit 1; }
+          tar -czf .phase0/feed-tauri/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .phase0/feed-tauri/Baton.app.tar.gz
+          node -e '
+          const fs = require("fs");
+          const signature = fs.readFileSync(".phase0/feed-tauri/Baton.app.tar.gz.sig", "utf8").trim();
+          const platforms = {};
+          for (const key of ["darwin-aarch64", "darwin-x86_64"]) {
+            platforms[key] = { signature, url: "http://127.0.0.1:8790/Baton.app.tar.gz" };
+          }
+          fs.writeFileSync(".phase0/feed-tauri/latest.json", JSON.stringify({
+            version: "0.7.0",
+            notes: "Tauri 0.6.3 から egui 0.7.0 への更新実証",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms,
+          }, null, 2) + "\n");
+          '
+          ls -l .phase0/feed-tauri
+
+      - name: download the 0.6.3 release (macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/old-063
+          gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" --pattern "Baton.app.tar.gz" --dir .phase0/old-063
+          ls -l .phase0/old-063
+
+      - name: run the Tauri 0.6.3 → egui 0.7.0 verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash e2e/phase0/tauri-update-macos.sh --old-tar .phase0/old-063/Baton.app.tar.gz \
+            --feed .phase0/feed-tauri --work "$GITHUB_WORKSPACE/.phase0/work/tauri-macos" --port 8790
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -195,6 +276,8 @@ jobs:
             .phase0/work/*.txt
             .phase0/work/*.log
             .phase0/work/*.png
+            .phase0/work/tauri-macos/*.txt
+            .phase0/work/tauri-macos/*.log
           if-no-files-found: warn
 
   linux:
@@ -242,4 +325,89 @@ jobs:
             .phase0/work/linux-gui/*.txt
             .phase0/work/linux-gui/*.log
             .phase0/work/linux-gui/*.png
+          if-no-files-found: warn
+
+  # ── Tauri 0.6.3（実配布 AppImage）→ egui 0.7.0（Tauri 版クライアントの更新経路）──
+  # ubuntu-24.04 ではなく ubuntu-latest で回す: v0.6.3 の AppImage は配布時の
+  # ubuntu-latest の glibc を要求するため、24.04 では起動しないことがある。
+  tauri-linux:
+    name: tauri linux 0.6.3 → egui 0.7.0
+    runs-on: ubuntu-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: install build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libgl1-mesa-dev libegl1 libvulkan1 mesa-vulkan-drivers \
+            libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+            xvfb openbox x11-utils imagemagick ca-certificates
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
+
+      - name: build and bundle the egui app (0.7.0 AppImage)
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .phase0/work/icons .phase0/out .phase0/feed
+          cp app/desktop/icons/* .phase0/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
+          ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu --types appimage --version 0.7.0 )
+          appimage="$(find .phase0/out -name '*.AppImage' ! -name '*linuxdeploy*' | head -n1)"
+          [ -n "$appimage" ] || { echo "::error::0.7.0 の AppImage が無い"; exit 1; }
+          cp "$appimage" .phase0/feed/
+          ls -l .phase0/feed
+
+      - name: sign the 0.7.0 AppImage
+        run: |
+          set -euo pipefail
+          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          appimage="$(find .phase0/feed -name '*.AppImage' | head -n1)"
+          app/desktop/ui/node_modules/.bin/tauri signer sign -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$appimage"
+          APPIMAGE_NAME="$(basename "$appimage")" node -e '
+          const fs = require("fs");
+          const name = process.env.APPIMAGE_NAME;
+          const signature = fs.readFileSync(`.phase0/feed/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".phase0/feed/latest.json", JSON.stringify({
+            version: "0.7.0",
+            notes: "Tauri 0.6.3 から egui 0.7.0 への更新実証",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "linux-x86_64": { signature, url: `http://127.0.0.1:8791/${name}` } },
+          }, null, 2) + "\n");
+          '
+          ls -l .phase0/feed
+
+      - name: download the 0.6.3 release (Linux)
+        run: |
+          set -euo pipefail
+          mkdir -p .phase0/old-063
+          gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" --pattern "Baton_0.6.3_amd64.AppImage" --dir .phase0/old-063
+          ls -l .phase0/old-063
+
+      - name: run the Tauri 0.6.3 → egui 0.7.0 verification
+        run: |
+          set -euo pipefail
+          old="$(find .phase0/old-063 -name '*.AppImage' | head -n1)"
+          new="$(find .phase0/feed -name '*.AppImage' | head -n1)"
+          bash e2e/phase0/tauri-update-linux.sh --old-app "$old" --new-app "$new" \
+            --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work/tauri-linux" --port 8791
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase0-tauri-linux
+          path: |
+            .phase0/work/tauri-linux/*.txt
+            .phase0/work/tauri-linux/*.log
           if-no-files-found: warn
