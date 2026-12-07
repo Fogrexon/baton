@@ -118,6 +118,7 @@ jobs:
             platforms,
           }, null, 2) + "\n");
           '
+          shasum -a 256 .legacy-e2e/feed/Baton.app.tar.gz
           ls -l .legacy-e2e/feed
 
       - name: download the v0.6.3 release
@@ -127,6 +128,7 @@ jobs:
           mkdir -p .legacy-e2e/old
           gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" \
             --pattern "Baton.app.tar.gz" --dir .legacy-e2e/old
+          shasum -a 256 .legacy-e2e/old/Baton.app.tar.gz
           ls -l .legacy-e2e/old
 
       - name: run the verification
@@ -209,6 +211,7 @@ jobs:
             platforms: { "linux-x86_64": { signature, url: `http://127.0.0.1:8794/${name}` } },
           }, null, 2) + "\n");
           '
+          sha256sum .legacy-e2e/feed/*.AppImage
           ls -l .legacy-e2e/feed
 
       - name: download the v0.6.3 release
@@ -217,6 +220,7 @@ jobs:
           mkdir -p .legacy-e2e/old
           gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" \
             --pattern "Baton_0.6.3_amd64.AppImage" --dir .legacy-e2e/old
+          sha256sum .legacy-e2e/old/*.AppImage
           ls -l .legacy-e2e/old
 
       - name: run the verification
@@ -290,6 +294,7 @@ jobs:
             platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:8795/${name}` } },
           }, null, 2) + "\n");
           '
+          sha256sum .legacy-e2e/feed/*setup.exe
           ls -l .legacy-e2e/feed
 
       - name: download the v0.6.0 release
@@ -299,6 +304,7 @@ jobs:
           mkdir -p .legacy-e2e/old
           gh release download v0.6.0 --repo "$GITHUB_REPOSITORY" \
             --pattern "Baton_0.6.0_x64-setup.exe" --dir .legacy-e2e/old
+          sha256sum .legacy-e2e/old/*setup.exe
           ls -l .legacy-e2e/old
 
       - name: run the verification
