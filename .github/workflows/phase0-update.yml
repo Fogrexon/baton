@@ -1,12 +1,12 @@
 name: phase0-update
 
 # Phase 0（Rust only 化）の Windows / macOS 実証。
-#   - Windows: 0.6.0（Tauri/NSIS）の上に 0.7.0（egui/NSIS）を上書きし、
+#   - Windows: 0.6.0（Tauri/NSIS）の上に 0.7.1（egui/NSIS）を上書きし、
 #     アンインストール情報・設定と鍵・OS 連携を確かめる。さらに 0.6.0 の
-#     既存の自動更新経路（latest.json + 署名 → NSIS /UPDATE）で 0.7.0 を受け取れるか。
-#   - macOS: 0.7.0 と 0.7.1 の .app を作り、.app.tar.gz の差し替え
+#     既存の自動更新経路（latest.json + 署名 → NSIS /UPDATE）で 0.7.1 を受け取れるか。
+#   - macOS: 0.7.1 と 0.7.2 の .app を作り、.app.tar.gz の差し替え
 #     （同一ボリューム内 rename・0755・差し替え後の起動）と quarantine / LSUIElement を見る。
-#   - Linux: 0.7.0 の AppImage / deb が生成できるか（サイズだけ）。
+#   - Linux: 0.7.1 の AppImage / deb が生成できるか（サイズだけ）。
 #
 # 秘密（署名鍵）は env から一時ファイルに書いて使い、使ったら消す。ログには出さない。
 # タグも Release も作らない。
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   windows:
-    name: phase0 windows (0.6.0 → 0.7.0)
+    name: phase0 windows (0.6.0 → 0.7.1)
     runs-on: windows-latest
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
 
-      - name: bundle 0.7.0 (NSIS)
+      - name: bundle 0.7.1 (NSIS)
         shell: bash
         run: |
           set -euo pipefail
@@ -48,7 +48,7 @@ jobs:
           cd .phase0/work
           cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
             --out "$GITHUB_WORKSPACE/.phase0/out" \
-            --target x86_64-pc-windows-msvc --types nsis --version 0.7.0
+            --target x86_64-pc-windows-msvc --types nsis --version 0.7.1
           find "$GITHUB_WORKSPACE/.phase0/out" -type f -maxdepth 3 -printf '%s %p\n' | sort -n
 
       - name: fetch 0.6.0 and sign the new NSIS
@@ -59,7 +59,7 @@ jobs:
           gh release download v0.6.0 --repo "${{ github.repository }}" --pattern "*setup.exe" --dir .phase0/pkg
           ls -l .phase0/pkg
           nsis="$(find .phase0/out -name '*setup.exe' | head -n1)"
-          [ -n "$nsis" ] || { echo "::error::0.7.0 の NSIS が無い"; exit 1; }
+          [ -n "$nsis" ] || { echo "::error::0.7.1 の NSIS が無い"; exit 1; }
           cp "$nsis" .phase0/feed/
           # 署名は tauri CLI（ui の devDependency）で行う。鍵は一時ファイルに置いて消す。
           ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
@@ -74,7 +74,7 @@ jobs:
           const exe = fs.readdirSync(dir).find((f) => f.endsWith("setup.exe"));
           const sig = fs.readFileSync(`${dir}/${exe}.sig`, "utf8").trim();
           const manifest = {
-            version: "0.7.0",
+            version: "0.7.1",
             notes: "Phase 0 の更新実証（Windows）",
             pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
             platforms: { "windows-x86_64": { signature: sig, url: `http://127.0.0.1:8788/${exe}` } },
@@ -103,19 +103,19 @@ jobs:
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
 
-      # ── C. egui 0.7.0 → egui 0.7.1（egui 自身の更新経路）──
-      - name: build and sign egui 0.7.1 (NSIS)
+      # ── C. egui 0.7.1 → egui 0.7.2（egui 自身の更新経路）──
+      - name: build and sign egui 0.7.2 (NSIS)
         shell: bash
         run: |
           set -euo pipefail
-          sed -i 's/^version = "0.7.0"$/version = "0.7.1"/' app/desktop-egui/Cargo.toml
+          sed -i 's/^version = "0.7.1"$/version = "0.7.2"/' app/desktop-egui/Cargo.toml
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .phase0/out-071 .phase0/feed-egui
           cp app/desktop-egui/target/release/baton-desktop.exe .phase0/out-071/baton-desktop.exe
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
-              --out "$GITHUB_WORKSPACE/.phase0/out-071" --target x86_64-pc-windows-msvc --types nsis --version 0.7.1 )
+              --out "$GITHUB_WORKSPACE/.phase0/out-071" --target x86_64-pc-windows-msvc --types nsis --version 0.7.2 )
           nsis="$(find .phase0/out-071 -name '*setup.exe' | head -n1)"
-          [ -n "$nsis" ] || { echo "::error::0.7.1 の NSIS が無い"; exit 1; }
+          [ -n "$nsis" ] || { echo "::error::0.7.2 の NSIS が無い"; exit 1; }
           cp "$nsis" .phase0/feed-egui/
           app/desktop/ui/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".phase0/feed-egui/$(basename "$nsis")"
@@ -124,8 +124,8 @@ jobs:
           const name = process.env.NSIS_NAME;
           const signature = fs.readFileSync(`.phase0/feed-egui/${name}.sig`, "utf8").trim();
           fs.writeFileSync(".phase0/feed-egui/latest.json", JSON.stringify({
-            version: "0.7.1",
-            notes: "egui の自己更新（0.7.0 → 0.7.1）",
+            version: "0.7.2",
+            notes: "egui の自己更新（0.7.1 → 0.7.2）",
             pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
             platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:8789/${name}` } },
           }, null, 2) + "\n");
@@ -171,7 +171,7 @@ jobs:
           set -euo pipefail
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
 
-      - name: bundle 0.7.0 (app + dmg + tar.gz)
+      - name: bundle 0.7.1 (app + dmg + tar.gz)
         shell: bash
         run: |
           set -euo pipefail
@@ -181,23 +181,23 @@ jobs:
           cd .phase0/work
           cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
             --out "$GITHUB_WORKSPACE/.phase0/out" \
-            --target aarch64-apple-darwin --types app,dmg --version 0.7.0
+            --target aarch64-apple-darwin --types app,dmg --version 0.7.1
           find "$GITHUB_WORKSPACE/.phase0/out" -maxdepth 4 -type f -exec ls -l {} \;
           app="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::Baton.app が無い"; exit 1; }
           tar -czf "$GITHUB_WORKSPACE/.phase0/Baton.app.tar.gz" -C "$(dirname "$app")" Baton.app
           ls -l "$GITHUB_WORKSPACE/.phase0/Baton.app.tar.gz"
 
-      - name: build 0.7.1 and sign the tar.gz
+      - name: build 0.7.2 and sign the tar.gz
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .phase0/feed .phase0/out2
-          sed -i '' 's/^version = "0.7.0"$/version = "0.7.1"/' app/desktop-egui/Cargo.toml
+          sed -i '' 's/^version = "0.7.1"$/version = "0.7.2"/' app/desktop-egui/Cargo.toml
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           cp app/desktop-egui/target/release/baton-desktop .phase0/out2/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
-              --out "$GITHUB_WORKSPACE/.phase0/out2" --target aarch64-apple-darwin --types app --version 0.7.1 )
+              --out "$GITHUB_WORKSPACE/.phase0/out2" --target aarch64-apple-darwin --types app --version 0.7.2 )
           app="$(find "$GITHUB_WORKSPACE/.phase0/out2" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::beta2 の Baton.app が無い"; exit 1; }
           tar -czf .phase0/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
@@ -209,7 +209,7 @@ jobs:
           const fs = require("fs");
           const signature = fs.readFileSync(".phase0/feed/Baton.app.tar.gz.sig", "utf8").trim();
           const manifest = {
-            version: "0.7.1",
+            version: "0.7.2",
             notes: "Phase 0 の更新実証（macOS の swap）",
             pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
             platforms: { "darwin-aarch64": { signature, url: "http://127.0.0.1:8788/Baton.app.tar.gz" } },
@@ -224,16 +224,16 @@ jobs:
           set -euo pipefail
           beta="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           bash e2e/phase0/macos.sh --bundle "$beta" --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work" \
-            --version-now 0.7.0 --version-next 0.7.1 --port 8788
+            --version-now 0.7.1 --version-next 0.7.2 --port 8788
 
-      # ── B. Tauri 0.6.3（実配布物）→ egui 0.7.0（Tauri 版クライアントの更新経路）──
-      - name: build and sign the 0.7.0 updater tar.gz
+      # ── B. Tauri 0.6.3（実配布物）→ egui 0.7.1（Tauri 版クライアントの更新経路）──
+      - name: build and sign the 0.7.1 updater tar.gz
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .phase0/feed-tauri
           app="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
-          [ -n "$app" ] || { echo "::error::0.7.0 の Baton.app が無い"; exit 1; }
+          [ -n "$app" ] || { echo "::error::0.7.1 の Baton.app が無い"; exit 1; }
           tar -czf .phase0/feed-tauri/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
           app/desktop/ui/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .phase0/feed-tauri/Baton.app.tar.gz
@@ -245,8 +245,8 @@ jobs:
             platforms[key] = { signature, url: "http://127.0.0.1:8790/Baton.app.tar.gz" };
           }
           fs.writeFileSync(".phase0/feed-tauri/latest.json", JSON.stringify({
-            version: "0.7.0",
-            notes: "Tauri 0.6.3 から egui 0.7.0 への更新実証",
+            version: "0.7.1",
+            notes: "Tauri 0.6.3 から egui 0.7.1 への更新実証",
             pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
             platforms,
           }, null, 2) + "\n");
@@ -261,12 +261,13 @@ jobs:
           gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" --pattern "Baton.app.tar.gz" --dir .phase0/old-063
           ls -l .phase0/old-063
 
-      - name: run the Tauri 0.6.3 → egui 0.7.0 verification
+      - name: run the Tauri 0.6.3 → egui 0.7.1 verification
         shell: bash
         run: |
           set -euo pipefail
           bash e2e/phase0/tauri-update-macos.sh --old-tar .phase0/old-063/Baton.app.tar.gz \
-            --feed .phase0/feed-tauri --work "$GITHUB_WORKSPACE/.phase0/work/tauri-macos" --port 8790
+            --feed .phase0/feed-tauri --work "$GITHUB_WORKSPACE/.phase0/work/tauri-macos" --port 8790 \
+            --new-version 0.7.1
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -310,13 +311,13 @@ jobs:
           cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu \
-              --types appimage,deb --version 0.7.0 )
+              --types appimage,deb --version 0.7.1 )
           find .phase0/out -type f -printf '%s %p\n' | sort -n
       - name: run the Linux verification (Xvfb, no bundled Mesa)
         run: |
           set -euo pipefail
           bash e2e/phase0/linux-gui.sh --bin .phase0/out/baton-desktop \
-            --work "$GITHUB_WORKSPACE/.phase0/work/linux-gui" --version 0.7.0
+            --work "$GITHUB_WORKSPACE/.phase0/work/linux-gui" --version 0.7.1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -327,11 +328,11 @@ jobs:
             .phase0/work/linux-gui/*.png
           if-no-files-found: warn
 
-  # ── Tauri 0.6.3（実配布 AppImage）→ egui 0.7.0（Tauri 版クライアントの更新経路）──
+  # ── Tauri 0.6.3（実配布 AppImage）→ egui 0.7.1（Tauri 版クライアントの更新経路）──
   # ubuntu-24.04 ではなく ubuntu-latest で回す: v0.6.3 の AppImage は配布時の
   # ubuntu-latest の glibc を要求するため、24.04 では起動しないことがある。
   tauri-linux:
-    name: tauri linux 0.6.3 → egui 0.7.0
+    name: tauri linux 0.6.3 → egui 0.7.1
     runs-on: ubuntu-latest
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -356,7 +357,7 @@ jobs:
             xvfb openbox x11-utils imagemagick ca-certificates
           sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
 
-      - name: build and bundle the egui app (0.7.0 AppImage)
+      - name: build and bundle the egui app (0.7.1 AppImage)
         run: |
           set -euo pipefail
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
@@ -364,13 +365,13 @@ jobs:
           cp app/desktop/icons/* .phase0/work/icons/
           cp app/desktop-egui/target/release/baton-desktop .phase0/out/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
-              --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu --types appimage --version 0.7.0 )
+              --out "$GITHUB_WORKSPACE/.phase0/out" --target x86_64-unknown-linux-gnu --types appimage --version 0.7.1 )
           appimage="$(find .phase0/out -name '*.AppImage' ! -name '*linuxdeploy*' | head -n1)"
-          [ -n "$appimage" ] || { echo "::error::0.7.0 の AppImage が無い"; exit 1; }
+          [ -n "$appimage" ] || { echo "::error::0.7.1 の AppImage が無い"; exit 1; }
           cp "$appimage" .phase0/feed/
           ls -l .phase0/feed
 
-      - name: sign the 0.7.0 AppImage
+      - name: sign the 0.7.1 AppImage
         run: |
           set -euo pipefail
           ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
@@ -381,8 +382,8 @@ jobs:
           const name = process.env.APPIMAGE_NAME;
           const signature = fs.readFileSync(`.phase0/feed/${name}.sig`, "utf8").trim();
           fs.writeFileSync(".phase0/feed/latest.json", JSON.stringify({
-            version: "0.7.0",
-            notes: "Tauri 0.6.3 から egui 0.7.0 への更新実証",
+            version: "0.7.1",
+            notes: "Tauri 0.6.3 から egui 0.7.1 への更新実証",
             pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
             platforms: { "linux-x86_64": { signature, url: `http://127.0.0.1:8791/${name}` } },
           }, null, 2) + "\n");
@@ -396,13 +397,14 @@ jobs:
           gh release download v0.6.3 --repo "$GITHUB_REPOSITORY" --pattern "Baton_0.6.3_amd64.AppImage" --dir .phase0/old-063
           ls -l .phase0/old-063
 
-      - name: run the Tauri 0.6.3 → egui 0.7.0 verification
+      - name: run the Tauri 0.6.3 → egui 0.7.1 verification
         run: |
           set -euo pipefail
           old="$(find .phase0/old-063 -name '*.AppImage' | head -n1)"
           new="$(find .phase0/feed -name '*.AppImage' | head -n1)"
           bash e2e/phase0/tauri-update-linux.sh --old-app "$old" --new-app "$new" \
-            --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work/tauri-linux" --port 8791
+            --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work/tauri-linux" --port 8791 \
+            --new-version 0.7.1
 
       - uses: actions/upload-artifact@v4
         if: always()

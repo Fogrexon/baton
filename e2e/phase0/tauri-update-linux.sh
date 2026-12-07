@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Linux: Tauri 0.6.3 の実配布 AppImage → egui 0.7.0 の AppImage を **Tauri 版クライアントの
+# Linux: Tauri 0.6.3 の実配布 AppImage → egui 0.7.1 の AppImage を **Tauri 版クライアントの
 # 更新経路**（$APPIMAGE の差し替え）で受け取れるか。
 #
-#   bash e2e/phase0/tauri-update-linux.sh --old-app <0.6.3.AppImage> --new-app <0.7.0.AppImage> \
+#   bash e2e/phase0/tauri-update-linux.sh --old-app <0.6.3.AppImage> --new-app <0.7.1.AppImage> \
 #       --feed <latest.json を置く dir（新しい AppImage もここへコピーする）> \
 #       --work <作業 dir> --port 8791
 #
 # 見るもの:
 #   - 0.6.3 の AppImage が latest.json（linux-x86_64）を読み、署名を検証できるか
-#   - $APPIMAGE が 0.7.0 の AppImage で置き換わるか（sha256 一致）
-#   - 置き換わった AppImage が egui 0.7.0 として起動して応答するか（制御チャネル）
+#   - $APPIMAGE が 0.7.1 の AppImage で置き換わるか（sha256 一致）
+#   - 置き換わった AppImage が egui 0.7.1 として起動して応答するか（制御チャネル）
 #   - 設定と鍵（config.json）の sha256 が前後で一致するか
 set -euo pipefail
 
-OLD=""; NEW=""; FEED=""; WORK=""; PORT=8791; DISPLAY_NUM=":99"
+OLD=""; NEW=""; FEED=""; WORK=""; PORT=8791; DISPLAY_NUM=":99"; NEW_VERSION="0.7.1"
 while [ $# -gt 0 ]; do
   case "$1" in
     --old-app) OLD="$2"; shift 2 ;;
@@ -22,6 +22,7 @@ while [ $# -gt 0 ]; do
     --work) WORK="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --display) DISPLAY_NUM="$2"; shift 2 ;;
+    --new-version) NEW_VERSION="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -129,7 +130,7 @@ while [ $SECONDS -lt $deadline ]; do
     break
   fi
 done
-[ "$swapped" = "1" ] || { tail -60 "$WORK/app.log" | tee -a "$RESULT" >&2; fail "Tauri 0.6.3 の AppImage が 0.7.0 に置き換わらない"; }
+[ "$swapped" = "1" ] || { tail -60 "$WORK/app.log" | tee -a "$RESULT" >&2; fail "Tauri 0.6.3 の AppImage が ${NEW_VERSION} に置き換わらない"; }
 show "appimage replaced: 1"
 
 pkill -f "baton-tauri-update" 2>/dev/null || true
@@ -139,7 +140,7 @@ APP_PID=""
 CONFIG_AFTER="$(sha "$CONFIG")"
 show "config after: $CONFIG_AFTER"
 
-# ── 置き換わった AppImage が egui 0.7.0 として起動するか ─
+# ── 置き換わった AppImage が egui 0.7.1 として起動するか ─
 RUNNING="<none>"
 for attempt in 1 2 3; do
   BATON_E2E=1 \
@@ -152,21 +153,21 @@ for attempt in 1 2 3; do
   for poll in $(seq 1 30); do
     node "$HERE/control.mjs" state --wait 2 > "$WORK/state.json" 2>> "$WORK/control.err" || true
     RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
-    [ "$RUNNING" = "0.7.0" ] && break
+    [ "$RUNNING" = "$NEW_VERSION" ] && break
     sleep 1
   done
   show "state(after) attempt $attempt: $RUNNING"
-  if [ "$RUNNING" = "0.7.0" ]; then break; fi
+  if [ "$RUNNING" = "$NEW_VERSION" ]; then break; fi
   kill "$APP_PID" 2>/dev/null || true
   APP_PID=""
   pkill -f "baton-tauri-update" 2>/dev/null || true
   sleep 2
 done
-if [ "$RUNNING" != "0.7.0" ]; then
+if [ "$RUNNING" != "$NEW_VERSION" ]; then
   tail -40 "$WORK/new-app.log" 2>/dev/null | tee -a "$RESULT" >&2 || true
   tail -10 "$WORK/new-app.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
   tail -10 "$WORK/control.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
-  fail "置き換えた AppImage が 0.7.0 として応答しない（${RUNNING}）"
+  fail "置き換えた AppImage が ${NEW_VERSION} として応答しない（${RUNNING}）"
 fi
 
 node "$HERE/control.mjs" quit >/dev/null 2>&1 || true

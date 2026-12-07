@@ -1,6 +1,6 @@
-# Phase 0 の Windows 実証（0.6.0 Tauri/NSIS → 0.7.0 egui/NSIS）。
+# Phase 0 の Windows 実証（0.6.0 Tauri/NSIS → 0.7.1 egui/NSIS）。
 #
-#   powershell -File e2e/phase0/windows.ps1 -OldSetup <0.6.0 setup.exe> -NewSetup <0.7.0 setup.exe>
+#   powershell -File e2e/phase0/windows.ps1 -OldSetup <0.6.0 setup.exe> -NewSetup <0.7.1 setup.exe>
 #       -FeedDir <latest.json と NSIS を置いた dir> -Work <作業 dir> -Port 8788
 #
 # 見るもの:
@@ -9,7 +9,7 @@
 #      そのあと egui 版を起動して、トレイ・ホットキー・単一インスタンス・自動起動・版。
 #      **Mesa（llvmpipe）は置かない。** wgpu が D3D12 → ソフトウェア（WARP）に落ちて
 #      起動できることが Phase 1 の確認項目。選んだアダプタ（backend / type / name）を残す。
-#   B. 既存クライアント（0.6.0 Tauri）の自動更新経路で 0.7.0 を受け取れるか
+#   B. 既存クライアント（0.6.0 Tauri）の自動更新経路で 0.7.1 を受け取れるか
 #      （latest.json + 本物の鍵の署名 → NSIS /UPDATE）。
 #
 # 秘密は使わない（署名は workflow 側で作る）。結果は $Work\windows-result.txt に書く。
@@ -216,7 +216,7 @@ try {
   foreach ($row in $state.status) { $statusBy[$row.label] = $row }
 
   $checks["version"] = $state.version
-  $checks["version_ok"] = ($state.version -eq "0.7.0")
+  $checks["version_ok"] = ($state.version -eq "0.7.1")
   $checks["paired_kept"] = $state.config.paired
   $checks["identity_kept"] = $state.config.identity
 
@@ -308,7 +308,7 @@ try {
     $current = AppExe
     if ((Sha $current) -eq $exeAfterHash) { $replaced = $true; break }
   }
-  Show "installed exe replaced by 0.7.0: $replaced"
+  Show "installed exe replaced by 0.7.1: $replaced"
   Start-Sleep -Seconds 5
   Kill-App
 
@@ -321,12 +321,12 @@ try {
   if ($null -ne $stateAfter) {
     Show "version after auto update: $($stateAfter.version)"
     $checks["tauri_auto_update_version"] = $stateAfter.version
-    $checks["tauri_auto_update_ok"] = ($stateAfter.version -eq "0.7.0")
+    $checks["tauri_auto_update_ok"] = ($stateAfter.version -eq "0.7.1")
     $checks["paired_after_auto"] = $stateAfter.config.paired
   } else {
     Show "自動更新後の版は GUI では未確認（レジストリとハッシュで判定）"
     $checks["tauri_auto_update_version"] = "<unverified: gui>"
-    $checks["tauri_auto_update_ok"] = ($replaced -and $regAfterAuto.Count -gt 0 -and $regAfterAuto[0].DisplayVersion -eq "0.7.0")
+    $checks["tauri_auto_update_ok"] = ($replaced -and $regAfterAuto.Count -gt 0 -and $regAfterAuto[0].DisplayVersion -eq "0.7.1")
   }
   Control "quit" $null | Out-Null
   Start-Sleep -Seconds 1

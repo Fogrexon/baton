@@ -1,21 +1,21 @@
-# Windows: egui 0.7.0 → egui 0.7.1 を **egui 版クライアント自身の更新経路**（NSIS /P）で
+# Windows: egui 0.7.1 → egui 0.7.2 を **egui 版クライアント自身の更新経路**（NSIS /P）で
 # 受け取れるか。
 #
 #   powershell -File e2e/phase0/egui-update-windows.ps1 -FeedDir <latest.json と NSIS> \
 #       -Work <作業 dir> -Port 8789
 #
-# 前提: 0.7.0 の NSIS が既にインストールされている（phase0-update の Windows job の続き）。
+# 前提: 0.7.1 の NSIS が既にインストールされている（phase0-update の Windows job の続き）。
 # 見るもの:
-#   - 0.7.0 が latest.json（windows-x86_64）を読み、署名を検証して NSIS を起動できるか
-#   - インストーラ（passive）の後に登録版と exe が 0.7.1 になるか
-#   - 0.7.1 が起動して egui 0.7.1 として応答するか（制御チャネル）
+#   - 0.7.1 が latest.json（windows-x86_64）を読み、署名を検証して NSIS を起動できるか
+#   - インストーラ（passive）の後に登録版と exe が 0.7.2 になるか
+#   - 0.7.2 が起動して egui 0.7.2 として応答するか（制御チャネル）
 #   - 設定と鍵（config.json）の sha256 が前後で一致するか
 param(
   [Parameter(Mandatory = $true)][string]$FeedDir,
   [Parameter(Mandatory = $true)][string]$Work,
   [int]$Port = 8789,
-  [string]$OldVersion = "0.7.0",
-  [string]$NewVersion = "0.7.1"
+  [string]$OldVersion = "0.7.1",
+  [string]$NewVersion = "0.7.2"
 )
 
 $ErrorActionPreference = "Stop"
@@ -95,7 +95,7 @@ New-Item -ItemType Directory -Force $Work | Out-Null
 Kill-App
 
 $exe = AppExe
-if ($null -eq $exe) { Fail "baton-desktop.exe が無い（0.7.0 が入っていない）" }
+if ($null -eq $exe) { Fail "baton-desktop.exe が無い（0.7.1 が入っていない）" }
 $regBefore = InstalledRows
 Show ("installed before: " + (($regBefore | ForEach-Object { "$($_.DisplayName)/$($_.DisplayVersion)" }) -join ", "))
 
@@ -123,11 +123,11 @@ $server = Start-Process -FilePath "node" -ArgumentList @((Join-Path $PSScriptRoo
 try {
   Start-Sleep -Seconds 2
 
-  # ── 0.7.0 を起動して自動更新させる ────────────────────
+  # ── 0.7.1 を起動して自動更新させる ────────────────────
   Start-Process -FilePath $exe -ArgumentList "--show" `
     -RedirectStandardOutput (Join-Path $Work "app.log") -RedirectStandardError (Join-Path $Work "app.err") | Out-Null
   $before = Wait-State 60 { param($s) "$($s.version)" -eq $OldVersion }
-  if ($null -eq $before) { Fail "0.7.0 が起動しない（制御チャネルが応答しない）" }
+  if ($null -eq $before) { Fail "0.7.1 が起動しない（制御チャネルが応答しない）" }
   Show "started egui $($before.version)"
 
   # 更新の状態（取れれば残す）
@@ -156,7 +156,7 @@ try {
   $configAfter = Sha $configPath
   Show "config after: $configAfter"
 
-  # ── 0.7.1 が起動して応答するか ───────────────────────
+  # ── 0.7.2 が起動して応答するか ───────────────────────
   Kill-App
   $exe = AppExe
   Start-Process -FilePath $exe -ArgumentList "--show" `

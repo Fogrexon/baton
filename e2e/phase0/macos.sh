@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Phase 0 の macOS 実証（egui 版の .app 差し替え）。
 #
-#   bash e2e/phase0/macos.sh --bundle <0.7.0 の Baton.app> --feed <latest.json と beta2 の tar.gz>
-#       --work <作業 dir> --version-now 0.7.0 --version-next 0.7.1 --port 8788
+#   bash e2e/phase0/macos.sh --bundle <0.7.1 の Baton.app> --feed <latest.json と beta2 の tar.gz>
+#       --work <作業 dir> --version-now 0.7.1 --version-next 0.7.2 --port 8788
 #
 # 見るもの:
 #   - Baton.app.tar.gz（beta2）を受け取って、~/Applications の .app を差し替えられるか
@@ -11,7 +11,7 @@
 #   - 権限（0755）、quarantine、LSUIElement（Dock 非表示）
 set -euo pipefail
 
-BUNDLE=""; FEED=""; WORK=""; VERSION_NOW="0.7.0"; VERSION_NEXT="0.7.1"; PORT=8788
+BUNDLE=""; FEED=""; WORK=""; VERSION_NOW="0.7.1"; VERSION_NEXT="0.7.2"; PORT=8788
 while [ $# -gt 0 ]; do
   case "$1" in
     --bundle) BUNDLE="$2"; shift 2 ;;
@@ -80,7 +80,7 @@ trap 'kill $SERVER_PID 2>/dev/null || true; kill_app' EXIT
 sleep 1
 show "feed: http://127.0.0.1:$PORT/latest.json"
 
-# ── 0.7.0 を ~/Applications に入れる ──────────────
+# ── 0.7.1 を ~/Applications に入れる ──────────────
 kill_app
 mkdir -p "$APP_DIR"
 rm -rf "$APP"

@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
-# macOS: Tauri 0.6.3 の実配布物 → egui 0.7.0 の app.tar.gz を **Tauri 版クライアントの
+# macOS: Tauri 0.6.3 の実配布物 → egui 0.7.1 の app.tar.gz を **Tauri 版クライアントの
 # 更新経路** で受け取れるか。
 #
 #   bash e2e/phase0/tauri-update-macos.sh --old-tar <Baton.app.tar.gz (0.6.3)> \
-#       --feed <latest.json と 0.7.0 の Baton.app.tar.gz を置いた dir> \
+#       --feed <latest.json と 0.7.1 の Baton.app.tar.gz を置いた dir> \
 #       --work <作業 dir> --port 8790
 #
 # 見るもの:
 #   - 0.6.3 の .app が latest.json（darwin-aarch64）を読み、署名を検証して差し替えられるか
-#   - 差し替え後の Info.plist が 0.7.0 になるか
-#   - 差し替え後の .app が起動して egui 0.7.0 として応答するか（制御チャネル）
+#   - 差し替え後の Info.plist が 0.7.1 になるか
+#   - 差し替え後の .app が起動して egui 0.7.1 として応答するか（制御チャネル）
 #   - 設定と鍵（config.json）の sha256 が前後で一致するか
 set -euo pipefail
 
-OLD=""; FEED=""; WORK=""; PORT=8790
+OLD=""; FEED=""; WORK=""; PORT=8790; NEW_VERSION="0.7.1"
 while [ $# -gt 0 ]; do
   case "$1" in
     --old-tar) OLD="$2"; shift 2 ;;
     --feed) FEED="$2"; shift 2 ;;
     --work) WORK="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
+    --new-version) NEW_VERSION="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -102,13 +103,13 @@ deadline=$((SECONDS + 300))
 swapped=0
 while [ $SECONDS -lt $deadline ]; do
   sleep 2
-  if [ "$(plist_version "$APP")" = "0.7.0" ]; then
+  if [ "$(plist_version "$APP")" = "$NEW_VERSION" ]; then
     swapped=1
     break
   fi
 done
-[ "$swapped" = "1" ] || { tail -50 "$WORK/app.log" | tee -a "$RESULT" >&2; fail "Tauri 0.6.3 が 0.7.0 に差し替わらない"; }
-show "swapped to 0.7.0: 1"
+[ "$swapped" = "1" ] || { tail -50 "$WORK/app.log" | tee -a "$RESULT" >&2; fail "Tauri 0.6.3 が ${NEW_VERSION} に差し替わらない"; }
+show "swapped to $NEW_VERSION: 1"
 
 # 差し替え直後は Tauri が新しい .app を再起動していることがある。残っていると
 # 単一インスタンスのロックを取り合って、こちらの起動が黙って終了する。確実に止める。
@@ -122,12 +123,12 @@ PERM="$(stat -f '%Lp' "$APP/Contents/MacOS/baton-desktop")"
 QUAR="$(xattr -p com.apple.quarantine "$APP" 2>/dev/null || echo "<none>")"
 LSUI="$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$APP/Contents/Info.plist" 2>/dev/null || echo "<none>")"
 show "bundle version: $BUNDLE_VERSION / perm: $PERM / quarantine: $QUAR / LSUIElement: $LSUI"
-[ "$BUNDLE_VERSION" = "0.7.0" ] || fail "差し替え後の Info.plist が 0.7.0 ではない"
+[ "$BUNDLE_VERSION" = "$NEW_VERSION" ] || fail "差し替え後の Info.plist が ${NEW_VERSION} ではない"
 
 CONFIG_AFTER="$(sha "$CONFIG")"
 show "config after: $CONFIG_AFTER"
 
-# ── 差し替え後の .app が egui 0.7.0 として起動するか ─────
+# ── 差し替え後の .app が egui 0.7.1 として起動するか ─────
 RUNNING="<none>"
 for attempt in 1 2 3; do
   ps axww -o pid,command | grep -i "baton-desktop" | grep -v grep >> "$WORK/ps-attempts.txt" 2>&1 || true
@@ -141,21 +142,21 @@ for attempt in 1 2 3; do
   for poll in $(seq 1 30); do
     node "$HERE/control.mjs" state --wait 2 > "$WORK/state.json" 2>> "$WORK/control.err" || true
     RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
-    [ "$RUNNING" = "0.7.0" ] && break
+    [ "$RUNNING" = "$NEW_VERSION" ] && break
     sleep 1
   done
   show "state(after) attempt $attempt: $RUNNING"
-  [ "$RUNNING" = "0.7.0" ] && break
+  [ "$RUNNING" = "$NEW_VERSION" ] && break
   kill "$APP_PID" 2>/dev/null || true
   APP_PID=""
   pkill -9 -f "baton-desktop" 2>/dev/null || true
   sleep 2
 done
-if [ "$RUNNING" != "0.7.0" ]; then
+if [ "$RUNNING" != "$NEW_VERSION" ]; then
   tail -30 "$WORK/new-app.log" 2>/dev/null | tee -a "$RESULT" >&2 || true
   tail -10 "$WORK/new-app.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
   tail -10 "$WORK/control.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
-  fail "差し替え後のアプリが 0.7.0 として応答しない（${RUNNING}）"
+  fail "差し替え後のアプリが ${NEW_VERSION} として応答しない（${RUNNING}）"
 fi
 
 node "$HERE/control.mjs" quit >/dev/null 2>&1 || true

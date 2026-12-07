@@ -2,7 +2,7 @@
 # Phase 0 の Linux 実証: egui 版（wgpu）が起動して画面が出ることを Xvfb 上で確かめる。
 #
 #   bash e2e/phase0/linux-gui.sh --bin .phase0/out/baton-desktop --work .phase0/work/linux-gui \
-#       --version 0.7.0
+#       --version 0.7.1
 #
 # 見るもの:
 #   - 起動して制御チャネルが上がる（= フレームが回っている）
@@ -13,7 +13,7 @@
 # 元から入っている OS 標準のグラフィックススタックだけで動かす。
 set -euo pipefail
 
-BIN=""; WORK=""; VERSION="0.7.0"
+BIN=""; WORK=""; VERSION="0.7.1"
 while [ $# -gt 0 ]; do
   case "$1" in
     --bin) BIN="$2"; shift 2 ;;
@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$BIN" ] && [ -n "$WORK" ] || { echo "usage: linux-gui.sh --bin <exe> --work <dir> [--version 0.7.0]" >&2; exit 2; }
+[ -n "$BIN" ] && [ -n "$WORK" ] || { echo "usage: linux-gui.sh --bin <exe> --work <dir> [--version 0.7.1]" >&2; exit 2; }
 [ -x "$BIN" ] || { echo "not executable: $BIN" >&2; exit 2; }
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
