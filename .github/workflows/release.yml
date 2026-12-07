@@ -674,6 +674,56 @@ jobs:
     permissions:
       contents: read
 
+  # ── 更新経路の版（前回公開版 → 今回の版）──
+  # タグ push では Cargo.toml が「今回の版」になっているため、既定のままだと
+  # 「今回 → さらに次」を試験してしまう。前回公開したタグの版をここで求めて渡す。
+  # 同じ版が既に公開済み（dry run で Cargo.toml の版 = 最新タグ）のときは、さらに前のタグを使う。
+  update-versions:
+    name: update e2e versions
+    if: inputs.only != 'update-e2e'
+    runs-on: ubuntu-latest
+    outputs:
+      old: ${{ steps.v.outputs.old }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          new="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
+          [ -n "$new" ] || { echo "::error::cannot read the desktop version"; exit 1; }
+          old=""
+          while read -r tag; do
+            v="${tag#v}"
+            [ -n "$v" ] || continue
+            # 今回の版と同じタグ（dry run で公開済みの版）は飛ばす。
+            if [ "$v" != "$new" ]; then old="$v"; break; fi
+          done < <(git tag --list 'v*' --sort=-v:refname)
+          if [ -z "$old" ]; then
+            echo "::warning::no previous release tag; letting the update e2e use its defaults"
+          fi
+          echo "old=$old new=$new"
+          echo "old=$old" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+  # ── egui 版の更新経路（publish の必須ゲート）──
+  # 中身は .github/workflows/update-e2e-egui.yml（Win egui の担当。3OS・約 15 分）。
+  # 前回公開版 → 今回の版 の自己更新を、NSIS / app.tar.gz / AppImage の 3 経路で確かめる。
+  update-e2e-egui:
+    name: update e2e (egui, reusable)
+    if: inputs.only != 'update-e2e'
+    needs: update-versions
+    uses: ./.github/workflows/update-e2e-egui.yml
+    with:
+      old_version: ${{ needs.update-versions.outputs.old }}
+      new_version: ${{ needs.update-versions.outputs.new }}
+    secrets: inherit
+
   # Tauri 版の WebDriver スモーク。デスクトップが egui に替わったので publish のゲートから
   # 外し、実行もしない（Tauri のバンドル成果物はもう作らない）。Tauri 版は v0.6.3 で凍結。
   gui-smoke2:
@@ -689,9 +739,8 @@ jobs:
 
   release:
     name: publish GitHub Release
-    # ゲート: CLI のビルド/実機/相互接続 e2e と、egui 版の画面試験。
-    # 更新経路は phase0-update.yml（3OS・workflow_dispatch）を別途ゲートにする。
-    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, egui-smoke]
+    # ゲート: CLI のビルド/実機/相互接続 e2e、egui 版の画面試験、egui 版の更新経路（3OS）。
+    needs: [build-cross, build-macos, build-desktop, verify-windows, e2e, egui-smoke, update-e2e-egui]
     # タグ push は本番 publish。workflow_dispatch は dry_run=true のときだけここまで通す
     # （Release は作らない）。
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run && inputs.only != 'update-e2e')
