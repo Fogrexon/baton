@@ -1,0 +1,337 @@
+name: update-e2e-egui
+
+# egui 版（Rust only）の **自己更新 E2E**。
+#
+# 既存の `update-e2e.mjs`（Tauri + WebDriver 前提）の置き換えではなく、egui 版の
+# 更新経路（NSIS / app.tar.gz / AppImage）を制御チャネル（BATON_E2E）で確かめる。
+#
+#   - Windows: egui の自己更新（NSIS /P → 登録版が新しくなり、起動して新版になる）
+#   - macOS:   egui の自己更新（Baton.app.tar.gz の差し替え → 起動して新版になる）
+#   - Linux:   egui の自己更新（$APPIMAGE の差し替え → 起動して新版になる）
+#
+# どの経路も config.json（設定とペアリング鍵）の sha256 が前後で一致することを見る。
+# 版は入力で受ける（未指定なら `app/desktop-egui/Cargo.toml` の版と、その patch+1）。
+# 署名は本番鍵（TAURI_SIGNING_PRIVATE_KEY）を使い、ログには出さない。
+#
+# 単独: `gh workflow run update-e2e-egui.yml`
+# release から: `uses: ./.github/workflows/update-e2e-egui.yml` + `secrets: inherit`
+#              （`with: old_version/new_version` は任意）
+
+on:
+  workflow_dispatch:
+    inputs:
+      old_version:
+        description: "更新前の版（空なら app/desktop-egui/Cargo.toml）"
+        type: string
+        default: ""
+      new_version:
+        description: "更新後の版（空なら old の patch+1）"
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      old_version:
+        description: "更新前の版（空なら app/desktop-egui/Cargo.toml）"
+        type: string
+        required: false
+        default: ""
+      new_version:
+        description: "更新後の版（空なら old の patch+1）"
+        type: string
+        required: false
+        default: ""
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-e2e-egui-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: versions
+    runs-on: ubuntu-24.04
+    outputs:
+      old: ${{ steps.versions.outputs.old }}
+      new: ${{ steps.versions.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          old="${{ inputs.old_version }}"
+          [ -n "$old" ] || old="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
+          new="${{ inputs.new_version }}"
+          if [ -z "$new" ]; then
+            # 0.7.1 → 0.7.2（semver は 3 要素まで。0.7.1.1 は cargo が受け付けない）。
+            major="${old%%.*}"; rest="${old#*.}"; minor="${rest%%.*}"; patch="${rest#*.}"
+            new="${major}.${minor}.$((patch + 1))"
+          fi
+          for v in "$old" "$new"; do
+            case "$v" in
+              [0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "::error::not a 3-part version: $v"; exit 1 ;;
+            esac
+          done
+          [ "$old" != "$new" ] || { echo "::error::old == new ($old)"; exit 1; }
+          echo "old=$old" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "versions: $old -> $new"
+
+  windows:
+    name: windows egui self-update
+    needs: setup
+    runs-on: windows-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      OLD: ${{ needs.setup.outputs.old }}
+      NEW: ${{ needs.setup.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build the old NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .update-e2e/work/icons .update-e2e/out-old
+          cp app/desktop/icons/* .update-e2e/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop.exe .update-e2e/out-old/baton-desktop.exe
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-old" --target x86_64-pc-windows-msvc --types nsis --version "$OLD" )
+          ls -l .update-e2e/out-old
+
+      - name: build and sign the new NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = \"$OLD\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$NEW\"\$" app/desktop-egui/Cargo.toml || { echo "::error::version bump failed"; exit 1; }
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .update-e2e/out-new .update-e2e/feed
+          cp app/desktop-egui/target/release/baton-desktop.exe .update-e2e/out-new/baton-desktop.exe
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-new" --target x86_64-pc-windows-msvc --types nsis --version "$NEW" )
+          nsis="$(find .update-e2e/out-new -name '*setup.exe' | head -n1)"
+          [ -n "$nsis" ] || { echo "::error::the new NSIS is missing"; exit 1; }
+          cp "$nsis" .update-e2e/feed/
+          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".update-e2e/feed/$(basename "$nsis")"
+          NSIS_NAME="$(basename "$nsis")" node -e '
+          const fs = require("fs");
+          const name = process.env.NSIS_NAME;
+          const signature = fs.readFileSync(`.update-e2e/feed/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".update-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "egui self-update e2e",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:8792/${name}` } },
+          }, null, 2) + "\n");
+          '
+          ls -l .update-e2e/feed
+
+      - name: install the old version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Get-ChildItem .update-e2e/out-old -Filter "*setup.exe" | Select-Object -First 1).FullName
+          $process = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          Write-Host "installer exit: $($process.ExitCode)"
+          Start-Sleep -Seconds 2
+
+      - name: run the self-update verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "$PWD/e2e/phase0/egui-update-windows.ps1" -FeedDir ".update-e2e/feed" `
+            -Work ".update-e2e/work/windows" -Port 8792 `
+            -OldVersion "$env:OLD" -NewVersion "$env:NEW"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-egui-windows
+          path: |
+            .update-e2e/work/windows/*.txt
+            .update-e2e/work/windows/*.log
+            .update-e2e/work/windows/*.err
+          if-no-files-found: warn
+
+  macos:
+    name: macos egui self-update
+    needs: setup
+    runs-on: macos-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      OLD: ${{ needs.setup.outputs.old }}
+      NEW: ${{ needs.setup.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build the old app
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .update-e2e/work/icons .update-e2e/out-old
+          cp app/desktop/icons/* .update-e2e/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .update-e2e/out-old/baton-desktop
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-old" --target aarch64-apple-darwin --types app --version "$OLD" )
+          ls -l .update-e2e/out-old
+
+      - name: build and sign the new app
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '' "s/^version = \"$OLD\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$NEW\"\$" app/desktop-egui/Cargo.toml || { echo "::error::version bump failed"; exit 1; }
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .update-e2e/out-new .update-e2e/feed
+          cp app/desktop-egui/target/release/baton-desktop .update-e2e/out-new/baton-desktop
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-new" --target aarch64-apple-darwin --types app --version "$NEW" )
+          app="$(find "$GITHUB_WORKSPACE/.update-e2e/out-new" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          [ -n "$app" ] || { echo "::error::the new Baton.app is missing"; exit 1; }
+          tar -czf .update-e2e/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .update-e2e/feed/Baton.app.tar.gz
+          node -e '
+          const fs = require("fs");
+          const signature = fs.readFileSync(".update-e2e/feed/Baton.app.tar.gz.sig", "utf8").trim();
+          const platforms = {};
+          for (const key of ["darwin-aarch64", "darwin-x86_64"]) {
+            platforms[key] = { signature, url: "http://127.0.0.1:8792/Baton.app.tar.gz" };
+          }
+          fs.writeFileSync(".update-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "egui self-update e2e",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms,
+          }, null, 2) + "\n");
+          '
+          ls -l .update-e2e/feed
+
+      - name: run the self-update verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          old="$(find "$GITHUB_WORKSPACE/.update-e2e/out-old" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
+          bash e2e/phase0/macos.sh --bundle "$old" --feed .update-e2e/feed \
+            --work "$GITHUB_WORKSPACE/.update-e2e/work/macos" \
+            --version-now "$OLD" --version-next "$NEW" --port 8792
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-egui-macos
+          path: |
+            .update-e2e/work/macos/*.txt
+            .update-e2e/work/macos/*.log
+            .update-e2e/work/macos/*.png
+          if-no-files-found: warn
+
+  linux:
+    name: linux egui self-update
+    needs: setup
+    runs-on: ubuntu-24.04
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      OLD: ${{ needs.setup.outputs.old }}
+      NEW: ${{ needs.setup.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: install build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libgl1-mesa-dev libegl1 libvulkan1 mesa-vulkan-drivers \
+            libxkbcommon-x11-0 libx11-xcb1 libgl1 libegl1 \
+            xvfb openbox x11-utils imagemagick ca-certificates
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
+
+      - name: build the old AppImage
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .update-e2e/work/icons .update-e2e/out-old
+          cp app/desktop/icons/* .update-e2e/work/icons/
+          cp app/desktop-egui/target/release/baton-desktop .update-e2e/out-old/baton-desktop
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-old" --target x86_64-unknown-linux-gnu --types appimage --version "$OLD" )
+          ls -l .update-e2e/out-old
+
+      - name: build and sign the new AppImage
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = \"$OLD\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$NEW\"\$" app/desktop-egui/Cargo.toml || { echo "::error::version bump failed"; exit 1; }
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          mkdir -p .update-e2e/out-new .update-e2e/feed
+          cp app/desktop-egui/target/release/baton-desktop .update-e2e/out-new/baton-desktop
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-new" --target x86_64-unknown-linux-gnu --types appimage --version "$NEW" )
+          appimage="$(find .update-e2e/out-new -name '*.AppImage' ! -name '*linuxdeploy*' | head -n1)"
+          [ -n "$appimage" ] || { echo "::error::the new AppImage is missing"; exit 1; }
+          cp "$appimage" .update-e2e/feed/
+          ( cd app/desktop/ui && npm ci --no-audit --no-fund >/dev/null )
+          app/desktop/ui/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".update-e2e/feed/$(basename "$appimage")"
+          APPIMAGE_NAME="$(basename "$appimage")" node -e '
+          const fs = require("fs");
+          const name = process.env.APPIMAGE_NAME;
+          const signature = fs.readFileSync(`.update-e2e/feed/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".update-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "egui self-update e2e",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "linux-x86_64": { signature, url: `http://127.0.0.1:8792/${name}` } },
+          }, null, 2) + "\n");
+          '
+          ls -l .update-e2e/feed
+
+      - name: run the self-update verification
+        run: |
+          set -euo pipefail
+          old="$(find .update-e2e/out-old -name '*.AppImage' ! -name '*linuxdeploy*' | head -n1)"
+          new="$(find .update-e2e/feed -name '*.AppImage' | head -n1)"
+          bash e2e/phase0/egui-update-linux.sh --old-app "$old" --new-app "$new" \
+            --feed .update-e2e/feed --work "$GITHUB_WORKSPACE/.update-e2e/work/linux" --port 8792 \
+            --old-version "$OLD" --new-version "$NEW"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-e2e-egui-linux
+          path: |
+            .update-e2e/work/linux/*.txt
+            .update-e2e/work/linux/*.log
+            .update-e2e/work/linux/*.err
+          if-no-files-found: warn
