@@ -45,15 +45,29 @@ function AppExe {
   foreach ($path in $candidates) { if (Test-Path $path) { return $path } }
   return $null
 }
+# 制御チャネルへ 1 コマンド送る（windows.ps1 と同じ native 実装）。
+# node の有無に依存せず、Windows で確実に動く。
 function Control([string]$cmd, [string]$arg) {
-  $node = (Get-Command node -ErrorAction SilentlyContinue)
-  if ($null -eq $node) { return $null }
-  $script = Join-Path $PSScriptRoot "control.mjs"
-  $all = @($script, $cmd, "--wait", "30")
-  if ($null -ne $arg) { $all = @($script, $cmd, $arg, "--wait", "30") }
-  $raw = & node @all 2>$null
-  if ($null -eq $raw) { return $null }
-  try { return ($raw | ConvertFrom-Json) } catch { return $null }
+  $payload = @{ cmd = $cmd }
+  if ($arg) { $payload.arg = $arg }
+  $json = ($payload | ConvertTo-Json -Compress) + "`n"
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $client.Connect("127.0.0.1", 41791)
+    $stream = $client.GetStream()
+    $writer = New-Object System.IO.StreamWriter($stream)
+    $writer.NewLine = "`n"
+    $writer.Write($json)
+    $writer.Flush()
+    $reader = New-Object System.IO.StreamReader($stream)
+    $line = $reader.ReadLine()
+    if ([string]::IsNullOrWhiteSpace($line)) { return $null }
+    return $line | ConvertFrom-Json
+  } catch {
+    return $null
+  } finally {
+    $client.Close()
+  }
 }
 function State {
   $reply = Control "state" $null
@@ -65,7 +79,7 @@ function Wait-State([int]$seconds, [scriptblock]$predicate) {
   while ((Get-Date) -lt $deadline) {
     $state = State
     if ($null -ne $state -and (& $predicate $state)) { return $state }
-    Start-Sleep -Seconds 1
+    Start-Sleep -Milliseconds 700
   }
   return $null
 }
@@ -141,8 +155,21 @@ try {
   Start-Process -FilePath $exe -ArgumentList "--show" `
     -RedirectStandardOutput (Join-Path $Work "app.log") -RedirectStandardError (Join-Path $Work "app.err") | Out-Null
   $before = Wait-State 60 { param($s) "$($s.version)" -eq $OldVersion }
-  if ($null -eq $before) { Fail "0.7.1 が起動しない（制御チャネルが応答しない）" }
-  Show "started egui $($before.version)"
+  if ($null -eq $before) {
+    # 自動適用が速すぎて、制御チャネルを読む前に終了していることがある。
+    # その場合は「もう新しい版が入っているか」で判断する。
+    $alive = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue)
+    $nowReg = InstalledRows
+    $nowVersion = if ($nowReg.Count -gt 0) { $nowReg[0].DisplayVersion } else { "<none>" }
+    Show ("control did not answer: alive=" + $alive.Count + " registry=" + $nowVersion)
+    if ($alive.Count -gt 0) {
+      Get-NetTCPConnection -LocalPort 41791 -ErrorAction SilentlyContinue | ForEach-Object { Show ("port: " + $_.State) }
+      Fail "0.7.1 が起動しない（制御チャネルが応答しない）"
+    }
+    Show "the old app exited before the control check; continuing"
+  } else {
+    Show "started egui $($before.version)"
+  }
 
   # 更新の状態（取れれば残す）
   $deadline = (Get-Date).AddSeconds(240)
