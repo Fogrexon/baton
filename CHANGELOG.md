@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.1
+
+- **Linux GUI が要求する glibc を 2.39 以下に下げた**（ビルドを Ubuntu 24.04 に固定）。
+  0.7.0 の Linux GUI（`.deb` / AppImage）は Ubuntu 26.04 の環境で作られており **GLIBC_2.43** を要求したため、
+  Ubuntu 24.04（2.39）や Debian 13（2.41）で起動しなかった。**v0.7.0 の Linux GUI は起動しないため、
+  Linux 利用者は v0.7.1 に上げること**
+- release CI に、Ubuntu 24.04 上で GUI を実際に起動して画面が出ることを確かめる段（Xvfb + openbox、
+  phase0 と同じハーネス）と、配布物（AppImage / deb の中身）が要求する GLIBC の上限検査（2.39 以下）を追加
+- Linux の実行時依存に `libxkbcommon-x11-0` を明記（無いと X11 で起動時に `libxkbcommon-x11.so` の panic）
+- CLI の版を 0.7.1 に揃えた
+
 ## 0.7.0
 
 - **Rust only 化（egui + eframe）**: 画面を WebView（React / TypeScript / Tailwind / Tauri v2）から
