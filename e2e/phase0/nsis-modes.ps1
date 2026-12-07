@@ -26,6 +26,8 @@ $lines = New-Object System.Collections.Generic.List[string]
 function Show([string]$text) {
   Write-Host "    │ $text"
   $lines.Add($text) | Out-Null
+  # 途中で落ちても痕跡が残るように、その場でファイルにも書く。
+  Add-Content -Path (Join-Path $Work "run.log") -Value $text -Encoding utf8 -ErrorAction SilentlyContinue
 }
 
 function Save {
@@ -176,8 +178,9 @@ function Launch-Check([string]$exe) {
   return [ordered]@{
     started      = $alive
     exit_code    = $code
-    file_version = (Get-Item $exe).VersionInfo.FileVersion
-    sha256       = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+    file_version    = (Get-Item $exe).VersionInfo.FileVersion
+    product_version = (Get-Item $exe).VersionInfo.ProductVersion
+    sha256          = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
   }
 }
 
@@ -275,11 +278,14 @@ try {
     $rollback["before"] = $before
     Show "rollback: installed $exe"
 
-    # 4-a. 新 exe を壊す = 旧 exe を書き込み禁止で掴んだまま再インストールする。
+    # 4-a. 旧 exe を掴んだまま（書き込み禁止で開いて）再インストールする = 差し替えの失敗。
     $handle = $null
     try {
+      Show "rollback 4-a: locking $exe"
       $handle = [System.IO.File]::Open($exe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+      Show "rollback 4-a: locked, running the installer"
       $locked = Run-Installer "/S"
+      Show "rollback 4-a: installer exit=$($locked.exit_code) seconds=$($locked.seconds)"
       Start-Sleep -Seconds 2
       $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
       $rollback["locked_exe"] = [ordered]@{
@@ -290,16 +296,22 @@ try {
         launch       = (Launch-Check $exe)
       }
       Show "rollback (exe locked): exit=$($locked.exit_code) unchanged=$($before -eq $after) launch=$($rollback['locked_exe'].launch.started)"
+    } catch {
+      $rollback["locked_exe"] = [ordered]@{ error = $_.Exception.Message }
+      Show "rollback 4-a ERROR: $($_.Exception.Message)"
     } finally {
       if ($null -ne $handle) { $handle.Dispose() }
+      Save
     }
 
     # 4-b. インストール先を書き込み不可にする。
     $dir = Split-Path $exe -Parent
     $user = $env:USERNAME
-    $null = icacls $dir /deny "${user}:(OI)(CI)(W,D)" 2>&1
     try {
+      Show "rollback 4-b: denying write on $dir for $user"
+      $null = icacls $dir /deny "${user}:(OI)(CI)(W,D)" 2>&1
       $denied = Run-Installer "/S"
+      Show "rollback 4-b: installer exit=$($denied.exit_code) seconds=$($denied.seconds)"
       Start-Sleep -Seconds 2
       $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
       $rollback["readonly_dir"] = [ordered]@{
@@ -310,8 +322,12 @@ try {
         launch      = (Launch-Check $exe)
       }
       Show "rollback (dir denied): exit=$($denied.exit_code) unchanged=$($before -eq $after) launch=$($rollback['readonly_dir'].launch.started)"
+    } catch {
+      $rollback["readonly_dir"] = [ordered]@{ error = $_.Exception.Message }
+      Show "rollback 4-b ERROR: $($_.Exception.Message)"
     } finally {
       $null = icacls $dir /remove:d "${user}" 2>&1
+      Save
     }
   }
   $results["rollback"] = $rollback
