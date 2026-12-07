@@ -715,18 +715,19 @@ jobs:
           kept=()
           for file in "${candidates[@]}"; do
             parent="$(dirname "$file")"
+            # artifact の保存ルートは bundle/ が付く場合と付かない場合がある（どちらも受ける）。
             case "$parent" in
               */dist-linux-windows|*/dist-macos)
                 kept+=("$file") ;;
-              */bundle/nsis)
+              */bundle/nsis|*/nsis)
                 case "$file" in *-setup.exe|*-setup.exe.sig) kept+=("$file") ;; esac ;;
-              */bundle/dmg)
+              */bundle/dmg|*/dmg)
                 case "$file" in *.dmg) kept+=("$file") ;; esac ;;
-              */bundle/appimage)
+              */bundle/appimage|*/appimage)
                 case "$file" in *.AppImage|*.AppImage.sig) kept+=("$file") ;; esac ;;
-              */bundle/deb)
+              */bundle/deb|*/deb)
                 case "$file" in *.deb) kept+=("$file") ;; esac ;;
-              */bundle/macos)
+              */bundle/macos|*/macos)
                 # ここだけ名前に * が無いので、フルパスに当てる（basename 相当）
                 case "$file" in */Baton.app.tar.gz|*/Baton.app.tar.gz.sig) kept+=("$file") ;; esac ;;
             esac
