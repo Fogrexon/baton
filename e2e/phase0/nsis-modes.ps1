@@ -118,11 +118,21 @@ function Snapshot([string]$label) {
 }
 
 # インストーラを起動して、窓が出たか・終了コード・所要秒数を返す。
-function Run-Installer([string]$arguments, [int]$timeoutSec = 180) {
+#
+# 窓を見たいとき（/S と /P の差）だけポーリングする。ロールバックの段では -Wait で
+# 終了コードだけを取る（ポーリング中に子プロセスが落ちる環境があるため）。
+function Run-Installer([string]$arguments, [bool]$watchWindow = $false) {
   $started = Get-Date
+  if (-not $watchWindow) {
+    $p = Start-Process -FilePath $Installer -ArgumentList $arguments -PassThru -Wait
+    $seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
+    $code = $null
+    try { $code = $p.ExitCode } catch {}
+    return [ordered]@{ arguments = $arguments; exit_code = $code; seconds = $seconds; saw_window = $null }
+  }
   $p = Start-Process -FilePath $Installer -ArgumentList $arguments -PassThru
   $sawWindow = $false
-  $deadline = $started.AddSeconds($timeoutSec)
+  $deadline = $started.AddSeconds(180)
   while (-not $p.HasExited) {
     Start-Sleep -Milliseconds 200
     try { $p.Refresh() } catch { break }
@@ -168,7 +178,16 @@ function Launch-Check([string]$exe) {
   if (-not (Test-Path $exe)) { return [ordered]@{ started = $false; reason = "exe が無い" } }
   Kill-App
   $env:BATON_E2E = "1"
-  $p = Start-Process -FilePath $exe -ArgumentList "--show" -PassThru
+  try {
+    $p = Start-Process -FilePath $exe -ArgumentList "--show" -PassThru
+  } catch {
+    return [ordered]@{
+      started      = $false
+      error        = $_.Exception.Message
+      file_version = (Get-Item $exe).VersionInfo.FileVersion
+      sha256       = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+    }
+  }
   Start-Sleep -Seconds 4
   $alive = $false
   try { $alive = -not $p.HasExited } catch {}
@@ -211,7 +230,7 @@ try {
   Show "baseline: uninstall=$($baseline.uninstall.Count) dirs=$($baseline.dirs.Count) shortcuts=$($baseline.shortcuts.Count)"
 
   # ── 1. 既定の install mode（/S）──────────────────────
-  $silent = Run-Installer "/S"
+  $silent = Run-Installer "/S" $true
   Start-Sleep -Seconds 2
   $silent["snapshot"] = Snapshot "after-silent"
   $results["silent"] = $silent
@@ -236,7 +255,7 @@ try {
   # ── 2. /P（passive）との差 ────────────────────────────
   Uninstall-Any
   Kill-App
-  $passive = Run-Installer "/P"
+  $passive = Run-Installer "/P" $true
   Start-Sleep -Seconds 2
   $passive["snapshot"] = Snapshot "after-passive"
   $results["passive"] = $passive
@@ -248,7 +267,7 @@ try {
   # ── 3. /ALLUSERS（machine-wide）──────────────────────
   Uninstall-Any
   Kill-App
-  $allusers = Run-Installer "/S /ALLUSERS"
+  $allusers = Run-Installer "/S /ALLUSERS" $true
   Start-Sleep -Seconds 2
   $allusers["snapshot"] = Snapshot "after-allusers"
   $results["allusers"] = $allusers
@@ -278,29 +297,33 @@ try {
     $rollback["before"] = $before
     Show "rollback: installed $exe"
 
-    # 4-a. 旧 exe を掴んだまま（書き込み禁止で開いて）再インストールする = 差し替えの失敗。
-    $handle = $null
+    # 4-a. アプリを起動したまま上書きインストールする（実際の更新と同じ状況）。
     try {
-      Show "rollback 4-a: locking $exe"
-      $handle = [System.IO.File]::Open($exe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-      Show "rollback 4-a: locked, running the installer"
-      $locked = Run-Installer "/S"
-      Show "rollback 4-a: installer exit=$($locked.exit_code) seconds=$($locked.seconds)"
+      Kill-App
+      $app = Start-Process -FilePath $exe -ArgumentList "--show" -PassThru
+      Start-Sleep -Seconds 3
+      $running = -not $app.HasExited
+      Show "rollback 4-a: app running=$running"
+      $whileRunning = Run-Installer "/S"
       Start-Sleep -Seconds 2
+      $stillRunning = $false
+      try { $stillRunning = -not $app.HasExited } catch {}
       $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-      $rollback["locked_exe"] = [ordered]@{
-        installer    = $locked
-        hash_before  = $before
-        hash_after   = $after
-        unchanged    = ($before -eq $after)
-        launch       = (Launch-Check $exe)
+      $rollback["app_running_install"] = [ordered]@{
+        installer         = $whileRunning
+        app_was_running   = $running
+        app_still_running = $stillRunning
+        hash_before       = $before
+        hash_after        = $after
+        replaced          = ($before -ne $after)
+        launch            = (Launch-Check $exe)
       }
-      Show "rollback (exe locked): exit=$($locked.exit_code) unchanged=$($before -eq $after) launch=$($rollback['locked_exe'].launch.started)"
+      Show "rollback 4-a: exit=$($whileRunning.exit_code) app_alive=$stillRunning replaced=$($before -ne $after) launch=$($rollback['app_running_install'].launch.started)"
     } catch {
-      $rollback["locked_exe"] = [ordered]@{ error = $_.Exception.Message }
+      $rollback["app_running_install"] = [ordered]@{ error = $_.Exception.Message }
       Show "rollback 4-a ERROR: $($_.Exception.Message)"
     } finally {
-      if ($null -ne $handle) { $handle.Dispose() }
+      Kill-App
       Save
     }
 
@@ -308,6 +331,7 @@ try {
     $dir = Split-Path $exe -Parent
     $user = $env:USERNAME
     try {
+      Kill-App
       Show "rollback 4-b: denying write on $dir for $user"
       $null = icacls $dir /deny "${user}:(OI)(CI)(W,D)" 2>&1
       $denied = Run-Installer "/S"
@@ -327,6 +351,34 @@ try {
       Show "rollback 4-b ERROR: $($_.Exception.Message)"
     } finally {
       $null = icacls $dir /remove:d "${user}" 2>&1
+      Save
+    }
+
+    # 4-c. 新しい exe を壊す（NSIS は旧版を残さないので、起動できなくなるはず）。
+    try {
+      Kill-App
+      $reinstalled = Run-Installer "/S"
+      Start-Sleep -Seconds 2
+      $good = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+      $bytes = [System.IO.File]::ReadAllBytes($exe)
+      for ($i = 0; $i -lt [Math]::Min(4096, $bytes.Length); $i++) { $bytes[$i] = 0x90 }
+      try { [System.IO.File]::WriteAllBytes($exe, $bytes) } catch { Show "rollback 4-c: 壊せない: $($_.Exception.Message)" }
+      $broken = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+      $backups = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match '\.(bak|old|orig)$' -or ($_.Name -match 'baton-desktop.*\.exe$' -and $_.Name -ne 'baton-desktop.exe')
+      } | ForEach-Object { $_.Name })
+      $rollback["broken_exe"] = [ordered]@{
+        installer_rerun = $reinstalled
+        hash_good       = $good
+        hash_broken     = $broken
+        backups         = $backups
+        launch          = (Launch-Check $exe)
+      }
+      Show "rollback 4-c: broken launch=$($rollback['broken_exe'].launch.started) backups=$($backups.Count)"
+    } catch {
+      $rollback["broken_exe"] = [ordered]@{ error = $_.Exception.Message }
+      Show "rollback 4-c ERROR: $($_.Exception.Message)"
+    } finally {
       Save
     }
   }
