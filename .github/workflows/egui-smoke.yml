@@ -3,8 +3,13 @@ name: egui-smoke
 # egui 版（v0.7.0）の画面の自動試験。Tauri 版の gui-smoke2 / e2e に相当する粒度を、
 # egui_kittest でアプリの `UiModel` を 1 フレームずつ描いて AccessKit 経由で操作して見る。
 #
-# まだ release.yml には入れていない（workflow_dispatch 専用）。3 回連続で緑になったら
-# v0.7.0 の公開時に release の needs へ入れる。
+# 単独（workflow_dispatch）でも、release.yml から `uses:` で呼んでも回せる。
+# release.yml 側は
+#   egui-smoke:
+#     if: inputs.only != 'update-e2e'
+#     uses: ./.github/workflows/egui-smoke.yml
+#     permissions: { contents: read }
+# の形で呼ぶ（matrix / runs-on / steps はここに持たせる。呼ぶ側に書かない）。
 #
 # 見るもの: コマンドパレット（入力・↑↓・Enter・Esc・@ 補完・Tab 補完）/ 一覧の遷移 /
 # 回答カード（単一・複数・自由記述）/ show_view のフォーム / 返信詳細の Markdown とコピー /
@@ -15,6 +20,8 @@ name: egui-smoke
 
 on:
   workflow_dispatch:
+  # release.yml（publish のゲート）から呼ぶ。入力は無い。
+  workflow_call:
 
 permissions:
   contents: read
