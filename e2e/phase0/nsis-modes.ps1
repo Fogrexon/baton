@@ -297,7 +297,7 @@ try {
     # 4-b. インストール先を書き込み不可にする。
     $dir = Split-Path $exe -Parent
     $user = $env:USERNAME
-    $null = icacls $dir /deny "$user:(OI)(CI)(W,D)" 2>&1
+    $null = icacls $dir /deny "${user}:(OI)(CI)(W,D)" 2>&1
     try {
       $denied = Run-Installer "/S"
       Start-Sleep -Seconds 2
@@ -311,7 +311,7 @@ try {
       }
       Show "rollback (dir denied): exit=$($denied.exit_code) unchanged=$($before -eq $after) launch=$($rollback['readonly_dir'].launch.started)"
     } finally {
-      $null = icacls $dir /remove:d "$user" 2>&1
+      $null = icacls $dir /remove:d "${user}" 2>&1
     }
   }
   $results["rollback"] = $rollback
