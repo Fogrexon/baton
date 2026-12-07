@@ -175,33 +175,34 @@ try {
     $phase = if ($null -ne $state) { $state.update.phase } else { "<none>" }
     $message = if ($null -ne $state) { $state.update.message } else { "" }
     Show "A: phase=$phase message=$message"
-    $after = Sha $exe
-    $configAfter = Sha $configPath
     $running = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue).Count -gt 0
-    $result["readonly"] = [ordered]@{
-      installer       = $setup.ExitCode
-      phase           = $phase
-      message         = $message
-      exe_before      = $before
-      exe_after       = $after
-      exe_unchanged   = ($before -eq $after)
-      config_before   = $configBefore
-      config_after    = $configAfter
-      config_unchanged = ($configBefore -eq $configAfter)
-      app_running     = $running
-    }
-    if ($phase -ne "error") { Fail "A: 失敗が UI に出ない（phase=$phase）" }
-    if ($message.Trim().Length -eq 0) { Fail "A: 失敗の文言が空" }
-    if ($before -ne $after) { Fail "A: exe が変わってしまった" }
-    if ($configBefore -ne $configAfter) { Fail "A: 設定が変わってしまった" }
-    if (-not $running) { Fail "A: アプリが起動していない" }
-    Show "A: PASS"
   } finally {
     if ($denied) {
       $null = icacls $dir /remove:d "${user}" 2>&1
     }
     Kill-App
   }
+  # 拒否を外してから読む（書き込み不可の間は exe を開けないことがある）。
+  $after = Sha $exe
+  $configAfter = Sha $configPath
+  $result["readonly"] = [ordered]@{
+    installer        = $setup.ExitCode
+    phase            = $phase
+    message          = $message
+    exe_before       = $before
+    exe_after        = $after
+    exe_unchanged    = ($before -eq $after)
+    config_before    = $configBefore
+    config_after     = $configAfter
+    config_unchanged = ($configBefore -eq $configAfter)
+    app_running      = $running
+  }
+  if ($phase -ne "error") { Fail "A: 失敗が UI に出ない（phase=$phase）" }
+  if ($message.Trim().Length -eq 0) { Fail "A: 失敗の文言が空" }
+  if ($before -ne $after) { Fail "A: exe が変わってしまった" }
+  if ($configBefore -ne $configAfter) { Fail "A: 設定が変わってしまった" }
+  if (-not $running) { Fail "A: アプリが起動していない" }
+  Show "A: PASS"
 
   # ── B. 新しい exe が壊れている状況（退避から戻す）──
   $setup = Start-Process -FilePath $old -ArgumentList "/S" -Wait -PassThru
