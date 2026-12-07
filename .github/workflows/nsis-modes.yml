@@ -1,0 +1,49 @@
+name: nsis-modes
+
+# Windows の NSIS インストーラ（egui 版 v0.7.1）の**現状の挙動**を測るだけの workflow。
+# 製品コードは触らない。結果は artifact とジョブのログに残す。
+#
+# 見るもの: 既定の install mode（per-user / per-machine）/ `/S` の完全サイレント /
+# `/ALLUSERS`（machine-wide）/ 更新の適用に失敗したときのロールバック。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nsis-modes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: nsis modes (windows-latest)
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download the v0.7.1 installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          gh release download v0.7.1 --repo ${{ github.repository }} --pattern "*_x64-setup.exe" --dir pkg --clobber
+          Get-ChildItem pkg | Format-Table Name, Length
+
+      - name: measure
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem pkg -Filter "*_x64-setup.exe" | Select-Object -First 1).FullName
+          ./e2e/phase0/nsis-modes.ps1 -Installer $installer -Work nsis-work -Json nsis-modes.json
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nsis-modes
+          path: |
+            nsis-modes.json
+            nsis-work
+          if-no-files-found: warn
