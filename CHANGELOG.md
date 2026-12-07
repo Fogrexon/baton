@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0
+
+- **Rust only 化（egui + eframe）**: 画面を WebView（React / TypeScript / Tailwind / Tauri v2）から
+  egui 0.38 + eframe に置き換えた。ランタイムに WebView は無い。パッケージング（インストーラ生成）は
+  `tauri-bundler` をビルド時のみ使う
+- **描画は wgpu**: OpenGL 2.0+ が無い環境（GPU ドライバの無い VM / RDP）でも起動できる。
+  Windows は D3D12 のソフトウェアアダプタ（WARP）に自動で落ちる
+- **更新は自前実装**: `latest.json` → semver 比較 → 進捗付きダウンロード（キャンセル可）→
+  `minisign-verify` → OS 別適用（Windows は NSIS `/UPDATE`、macOS は同一ボリューム内 rename、
+  Linux は `$APPIMAGE` 上書き）。配信形式と署名鍵は v0.6.x と同じなので、v0.5.1 以降は自動更新で
+  0.7.0 に上がる
+- **Tauri 版の画面と同じ機能**: コマンドパレット、`@` の Tab 補完、一覧（回答待ち / 返信 / Bot / 操作）、
+  返信詳細（Markdown・選択コピー）、回答カードと show_view のフォーム、設定、ペアリング、
+  更新バナーと手動更新、トースト、3 言語（ja / en / zh）
+- **既定の送信先を持たない**。`@Bot名`（候補から選ぶのも Tab 確定も）は一時的な宛先で、
+  送信成功後に既定へ戻る（失敗時は戻さない）。一覧の「送信先にする」と設定の「既定の送信先」だけが保存する
+- **macOS は Dock に出さない**（`LSUIElement`）。トレイ常駐のランチャー
+- **CLI の版を 0.7.0 に揃えた**（`baton --version` = `baton 0.7.0`）。`baton update` が
+  「新しい版があります」と言い続ける状態を解消
+- **試験**: egui 版の画面試験（AccessKit 経由、3OS）と、v0.6.x → 0.7.0 の更新経路の実証
+  （Windows の NSIS 上書き / macOS の app.tar.gz 差し替え / Linux の AppImage）を追加。
+  Tauri 版 WebDriver の gui-smoke2 と update-e2e は無効化（egui 版の update e2e は未作成）
+
 ## 0.6.3
 
 - **送信時の宛先の二重付与を修正**: 既定の送信先（`default_bot`）がある状態で本文が `@Bot名 ` で
