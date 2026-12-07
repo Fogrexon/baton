@@ -1,28 +1,23 @@
-# app — win-dev 0.4.0（DS Bot ランチャー / Tauri v2 + React）
+# app — Baton の CLI とリンクライブラリ
 
 DS Bot をリレーサーバー経由で操作するクライアント。純正スマホアプリと同じ
 リンクプロトコル（v1, Noise IK）を話し、ペアリングしたホストの任意の Bot に
 指示文を送って返信を受け取る。
 
-0.4.0 で GUI を egui から **Tauri v2 + React + TS + shadcn/ui** に載せ替えた。
-Rust 側はライブラリ（`src/lib.rs`）に切り出し、CLI（`win-dev`）とデスクトップ（`desktop/`）が共有する。
+デスクトップ GUI は v0.7.0 から [app/desktop-egui](../desktop-egui/)（egui 0.38 + eframe、Rust only）に移った。
+この crate が持つのは CLI（`baton`）と、GUI と共有するライブラリ（`src/lib.rs`）。
+Tauri 版（0.4.0〜v0.6.3 の `app/desktop` と `app/desktop/ui`）のソースは削除した
+（配布済みの v0.6.3 の資産は Release に残している）。
 
 プロトコルと設計の詳細は [PROTOCOL.md](PROTOCOL.md)。
 
-## GUI（0.7.0 から egui。以下は 0.4.0 / Tauri 版の記録）
+## GUI
 
-> GUI は v0.7.0 で **egui + eframe（Rust only）** に載せ替えた。現在の GUI は
-> [app/desktop-egui](../desktop-egui/) で、ビルドは `cargo build` だけ（Tauri / npm は不要）。
-> 以下の節は Tauri 版（〜v0.6.3）の記録。
+GUI は [app/desktop-egui](../desktop-egui/)（egui 0.38 + eframe、描画は wgpu）にあり、
+バイナリは `baton-desktop`（常駐。グローバルホットキーで窓を出し入れ）。ビルドは `cargo build` だけで、
+npm も WebView も要らない。
 
-```
-win-dev-desktop    # GUI（常駐。グローバルホットキーで窓を出し入れ）
-```
-
-- フロント: `desktop/ui`（Vite + React + TypeScript + Tailwind + shadcn 風プリミティブ）
-- ホットキー・トレイ・通知・自動起動・クリップボード・多重起動防止・ウィンドウ状態は
-  Tauri 公式 plugin を使う
-- ビルド（Tauri 版・〜v0.6.3）: `cd desktop/ui && npm ci && cd .. && npx tauri build`（`tauri.conf.json`）
+以下は GUI の操作仕様（egui 版も同じ振る舞い）。
 
 - 既定のホットキーは **Alt+Space**。`~/.config/win-dev/config.json` の `hotkey` で変更できる
   （例 `"hotkey": "Ctrl+Shift+K"`。修飾キー + 1 キー）。
@@ -90,8 +85,7 @@ DS Bot 純正 GUI（設定 → Connect → Phone → Show QR code）は phone �
 | トレイアイコン（表示/終了） | **×（未対応。CLI とホットキーで操作）** | ○ | ○ |
 | OS 通知 | ○（通知デーモンが必要） | ○ | ○ |
 
-Linux のトレイは `libappindicator` を要求し CI の構成を重くするため、0.2.0 では無効にしている
-（`Cargo.toml` の `tray-icon` を windows/macOS のターゲット依存にしている）。
+Linux のトレイは `libappindicator` を要求し CI の構成を重くするため、0.2.0 から無効にしている。
 
 ## CLI
 
@@ -126,24 +120,34 @@ connected
 
 ```
 app/
-├─ Cargo.toml / Cargo.lock   # bin "win-dev" 0.1.0（依存は crates.io のみ）
+├─ Cargo.toml / Cargo.lock   # bin "baton" + lib（依存は crates.io のみ）
 ├─ src/
-│  ├─ main.rs       # 入口（引数なし = GUI、サブコマンド = CLI）
-│  ├─ gui.rs        # Raycast 風ランチャー（eframe/egui, ホットキー, トレイ, 通知）
-│  ├─ launcher.rs   # 入力解釈（素の文 / @Bot / status / pair）とホットキー表記
-│  ├─ qr.rs         # QR 画像（クリップボード / ファイル）→ dsbot://pair URI
-│  ├─ worker.rs     # GUI の裏で動く通信スレッド（送信・返信待ち・status）
-│  ├─ bot.rs        # `bot` RPC（state / send / chat）
-│  ├─ config.rs     # 端末鍵とペアリング情報（0600, dirs）
-│  ├─ uri.rs        # dsbot://pair?... の解析・生成
+│  ├─ main.rs       # CLI の入口
+│  ├─ cli.rs        # サブコマンド定義
+│  ├─ lib.rs        # ライブラリの入口（GUI と共有）
+│  ├─ link.rs       # リレー接続（tokio-tungstenite / rustls）
+│  ├─ noise.rs      # Noise IK（snow）
 │  ├─ frames.rs     # 制御フレーム / RPC メッセージ
 │  ├─ fragment.rs   # 48 KiB 分割・再組立て（SecureMessageCodec）
-│  ├─ noise.rs      # Noise IK（snow）
-│  ├─ link.rs       # リレー接続（tokio-tungstenite / rustls）
 │  ├─ rpc.rs        # RPC クライアント
+│  ├─ bot.rs        # `bot` RPC（state / send / chat）
+│  ├─ worker.rs     # 通信スレッド（送信・返信待ち・status）
+│  ├─ cards.rs      # 質問カード / show_view の組み立て
+│  ├─ messages.rs   # 送受信メッセージの整形
+│  ├─ watcher.rs    # 返信の監視
+│  ├─ markdown.rs   # Markdown の解釈（GUI の描画と共有）
+│  ├─ config.rs     # 端末鍵とペアリング情報（0600, dirs）
+│  ├─ uri.rs        # dsbot://pair?... の解析・生成
+│  ├─ history.rs    # 入力履歴（0600）
+│  ├─ autostart.rs  # 自動起動の登録
+│  ├─ qr.rs         # QR 画像（クリップボード / ファイル）→ dsbot://pair URI
+│  ├─ clipboard_win.rs / dib.rs  # Windows のクリップボード（DIBV5）
+│  ├─ launcher.rs   # 入力解釈（素の文 / @Bot / status / pair）
+│  ├─ lang.rs / lang_table.rs    # 3 言語（ja / en / zh）
+│  ├─ util.rs
 │  └─ error.rs      # code 付きリモートエラー
 ├─ PROTOCOL.md
-└─ dist/            # ビルド済み成果物（ローカル確認用、CI の配布物とは別）
+└─ tests/data/      # 固定ベクトルと QR 画像
 ```
 
 暗号は自作せず `snow`（Noise_IK_25519_ChaChaPoly_SHA256）、WebSocket は

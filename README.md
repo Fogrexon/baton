@@ -464,7 +464,7 @@ rm -f ~/.config/autostart/*baton*
 
 - アプリ本体（ライブラリ + CLI）: [app/](app/) — 構成・ビルド・試験は [app/README.md](app/README.md)
 - GUI: [app/desktop-egui/](app/desktop-egui/)（Rust / egui 0.38 + eframe、描画は wgpu）。v0.7.0 から画面は
-  egui のみ（旧 Tauri 版は v0.6.3 で凍結）
+  egui のみ。Tauri 版（〜v0.6.3）のソースは削除した（配布済みの資産は Release に残している）
 - インストーラ生成: [app/desktop-egui/bundler-driver/](app/desktop-egui/bundler-driver/)（`tauri-bundler` をビルド時だけ使う）
 - 画面試験: [`.github/workflows/egui-smoke.yml`](.github/workflows/egui-smoke.yml)（egui_kittest・3OS）
 - 画面写真の撮影手順: `app/desktop-egui/scripts/shots.mjs`（1 コマンドで全状態）

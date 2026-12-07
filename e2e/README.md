@@ -56,28 +56,15 @@ runner の都合でその段が原理的に試せない場合（例: その環�
 本物の DS Bot（会長のデスクトップ）へのペアリングはここでは行わない。
 それは会長の GUI 操作が要るので、この試験の範囲外。
 
-## GUI スモーク（gui-smoke2.mjs）
+## GUI の試験
 
-Tauri 版（〜v0.6.3）の WebView を WebDriver で操作する。デスクトップが egui に替わったため
-release.yml からは外してあり（`if: false` で無効化 → 廃止）、単独 dispatch で過去の Release に
-対してだけ使える。egui 版の画面試験は `egui-smoke.yml`（3OS・AccessKit）が担う。
-
-| 区分 | 何をするか | 何で判定するか |
-|---|---|---|
-| Windows / Linux | tauri-driver / msedgedriver で WebView を WebDriver 操作 | data-testid の出現・入力・送信・設定ダイアログ |
-| macOS | `--show` + osascript（tauri-driver 非対応） | 起動と送信のみ（DOM を要する段は skip 理由つき） |
-
-```sh
-WIN_DEV_BIN=/path/to/baton-desktop WIN_DEV_CLI=/path/to/baton \
-  TAURI_NATIVE_DRIVER=/path/to/msedgedriver node gui-smoke2.mjs
-```
-
-- 単独実行: `gh workflow run gui-smoke2.yml -f release_tag=v0.4.2`（Release のアセットを使う）
-- release から呼ばれるとき: `source=artifacts` で、**同じ run の** build-cross / build-macos /
-  build-desktop の artifact を `pkg/` に集めてから入れる
-- Linux の窓マネージャ（openbox）はハーネスが起動する。openbox 既定の `A-Space` を外さないと
-  アプリの global shortcut 登録が失敗する
-- ホットキー段（2b）は Linux のみ。xdotool で実際に Alt+Space を押して窓が出ることを見る
+- egui 版の画面試験は `.github/workflows/egui-smoke.yml`（egui_kittest・3OS・AccessKit 経由）が担い、
+  release.yml の publish のゲートになっている。
+- Tauri 版（〜v0.6.3）の WebDriver スモーク（`gui-smoke2.mjs`）と更新試験（`update-e2e.mjs`）は、
+  デスクトップが egui に替わったあと 2026-12-07 に削除した（Tauri 版のソースも同時に削除）。
+  当時の証跡は `EVIDENCE/gui-smoke2.txt` と git の履歴に残る。
+- v0.6.3 からの更新経路（Tauri 版クライアント → egui 版）は `phase0/tauri-update-*.sh` が
+  公開済みの Release 資産（v0.6.0 / v0.6.3）で実証する。Tauri のソースは要らない。
 
 ## 本番リレー経路の疎通（prod-relay-check.mjs）
 

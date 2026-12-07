@@ -4,7 +4,7 @@ name: rerun-starved
 # 1 回だけ自動で再実行する。根拠と経緯は EVIDENCE/gui-smoke2.txt を参照。
 # 症状: steps=0 / runner_name 空 / 実行時間 15分02〜03秒で cancelled（2026-12-04 に 4 例）。
 # 再実行は「失敗した job + 依存 job」に限定する（build など成功 job は繰り返さない）。
-# gui-smoke2 は release.yml から外した（Tauri 版の廃止）ので、監視対象は release だけ。
+# Tauri 版の gui-smoke2（workflow と job）は廃止したので、監視対象は release だけ。
 
 on:
   workflow_run:

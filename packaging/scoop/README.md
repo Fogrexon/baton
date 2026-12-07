@@ -66,7 +66,7 @@ scoop update baton        # checkver/autoupdate が効く
 - `installMode: currentUser` の per-user インストールで **管理者権限不要**（v0.5.0 の NSIS で実測。
   0.7.x の NSIS は bundler-driver が生成し、同じ per-user）
 - サイレント導入: `setup.exe /S`
-- 旧版の自動削除（v0.5.0 の Tauri 版 NSIS の preinstall）:
+- 旧版の自動削除（v0.5.0 の NSIS に実装）:
   旧 `%LOCALAPPDATA%\win-dev\uninstall.exe /S` を実行してから `%LOCALAPPDATA%\win-dev` を削除
 - インストール先: `%LOCALAPPDATA%\Baton\`
   - `baton-desktop.exe`（GUI 本体）
@@ -76,8 +76,8 @@ scoop update baton        # checkver/autoupdate が効く
   （`DisplayName=Baton` / `DisplayVersion=0.5.0` / `MainBinaryName=baton-desktop.exe`）
 - サイレント削除: `"%LOCALAPPDATA%\Baton\uninstall.exe" /S` で
   ディレクトリ・ショートカット・レジストリが消えることを確認
-- **WebView2**: 未導入の環境ではインストーラが `MicrosoftEdgeWebview2Setup.exe` を取りに行く
-  （Tauri の既定 = downloadBootstrapper）。オフライン展開では WebView2 を事前導入すること
+- **WebView2（〜v0.6.3 の Tauri 版のみ）**: 未導入の環境ではインストーラが
+  `MicrosoftEdgeWebview2Setup.exe` を取りに行った。**0.7.0 以降の egui 版は WebView2 不要**
 
 ## 検証済み（2026-12-07 / v0.7.2）
 
@@ -87,7 +87,7 @@ scoop update baton        # checkver/autoupdate が効く
   `a6bee3920da1d67c4232818badb788168d222759ed16161fa8abb1a8793f912a` で一致
   （Release `v0.7.2` の `SHA256SUMS` とも一致）
 - `version` と `gh api releases/latest` のタグ（`v0.7.2`）が一致
-- インストーラ（NSIS）は v0.5.1 から変更なし（`tauri.conf.json` の差分は `version` だけ）。
+- v0.6.3 までの NSIS は v0.5.1 から変更なし（当時の `tauri.conf.json` の差分は `version` だけ）。
   旧版 → 新版 → 削除の実走は、使い捨て Pod（Debian + wine 10.0 / wine32）で v0.5.0 に実施:
   - v0.4.3（win-dev）を `/S` 導入 → `%LOCALAPPDATA%\win-dev` と `Uninstall\win-dev` を確認
   - Baton v0.5.0 を `/S` 導入（旧版の自動削除の実測） → 旧 win-dev が消え、`%LOCALAPPDATA%\Baton` と `Uninstall\Baton` に
