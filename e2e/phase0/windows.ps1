@@ -289,7 +289,7 @@ try {
   Show "== B. Tauri client auto-update path =="
   Install-App $OldSetup
   $exe = AppExe
-  Show "reinstalled $OldVersion: $exe $(Sha $exe)"
+  Show "reinstalled ${OldVersion}: $exe $(Sha $exe)"
 
   # 自動確認・自動適用を有効に戻す（上書きインストールでは config は残る）
   $config = Get-Content $configPath -Raw | ConvertFrom-Json
@@ -310,7 +310,7 @@ try {
     $current = AppExe
     if ((Sha $current) -eq $exeAfterHash) { $replaced = $true; break }
   }
-  Show "installed exe replaced by $NewVersion: $replaced"
+  Show "installed exe replaced by ${NewVersion}: $replaced"
   Start-Sleep -Seconds 5
   Kill-App
 
