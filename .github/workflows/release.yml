@@ -316,6 +316,13 @@ jobs:
               ;;
           esac
 
+      # macOS は Developer ID を持たないので ad-hoc 署名（-）を付ける。壊れた署名
+      # （code has no resources but signature indicates they must be present）を --force で
+      # 上書きし、入れ子の Mach-O → .app の順に署名する（--deep は署名に使わない）。
+      # 署名した .app から tar.gz と dmg を作る（dmg の中身が未署名にならないように、
+      # bundler-driver には app だけ作らせて dmg は hdiutil で作り直す）。
+      # minisign（tauri signer）は最後。ad-hoc 署名でバイト列が変わるので、
+      # tar.gz を固めたあとに署名する。
       - name: bundle + sign (macOS universal)
         if: matrix.os == 'macos-latest'
         shell: bash
@@ -336,9 +343,10 @@ jobs:
             || { echo "::error::not a universal binary: $(cat .bundle/archs.txt)"; exit 1; }
           cp .bundle/bin/baton-desktop .bundle/out/baton-desktop
           file .bundle/out/baton-desktop
+          # app だけ作る（dmg は署名後に hdiutil で作る。LSUIElement は bundler-driver が設定）。
           ( cd .bundle/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
               --out "$GITHUB_WORKSPACE/.bundle/out" --target universal-apple-darwin \
-              --types app,dmg --version "$VERSION" )
+              --types app --version "$VERSION" )
           app="$(find .bundle/out -maxdepth 4 -type d -name 'Baton.app' | head -n1)"
           [ -n "$app" ] || { echo "::error::Baton.app が無い"; exit 1; }
           # 実測: バンドル後の実行ファイルも universal のままか（ここが公開物の中身）。
@@ -347,14 +355,59 @@ jobs:
           lipo -archs "$app/Contents/MacOS/baton-desktop" | tee .bundle/app-archs.txt
           grep -q x86_64 .bundle/app-archs.txt && grep -q arm64 .bundle/app-archs.txt \
             || { echo "::error::Baton.app/Contents/MacOS/baton-desktop is not universal"; exit 1; }
+
+          # ── ad-hoc 署名（入れ子 → .app）──
+          # FinderInfo などの余計な xattr が残っていると --strict 検証に落ちるので消す。
+          xattr -cr "$app" || true
+          nested=0
+          while IFS= read -r f; do
+            if file -b "$f" | grep -q 'Mach-O'; then
+              echo "codesign (nested): $f"
+              codesign --force --sign - --timestamp=none "$f"
+              nested=$((nested + 1))
+            fi
+          done < <(find "$app/Contents" -type f)
+          [ "$nested" -ge 1 ] || { echo "::error::no Mach-O binary found in $app"; exit 1; }
+          echo "nested Mach-O signed: $nested"
+          codesign --force --sign - --timestamp=none "$app"
+          echo "codesign --verify (Baton.app):"
+          codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | sed 's/^/  /'
+          echo "codesign -dv (Baton.app):"
+          codesign -dv --verbose=4 "$app" 2>&1 | sed 's/^/  /'
+          echo "codesign -dv (main executable):"
+          codesign -dv --verbose=4 "$app/Contents/MacOS/baton-desktop" 2>&1 | sed 's/^/  /'
+
+          # ── 署名済み .app から tar.gz ──
           tar -czf bundle/macos/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
-          echo "tar の中身のアーキ（解いて再確認）:"
+          echo "tar の中身（アーキと署名を解いて再確認）:"
           rm -rf .bundle/verify && mkdir -p .bundle/verify
           tar -xzf bundle/macos/Baton.app.tar.gz -C .bundle/verify
           lipo -info .bundle/verify/Baton.app/Contents/MacOS/baton-desktop
-          dmg="$(find .bundle/out -maxdepth 3 -name '*.dmg' | head -n1)"
-          [ -n "$dmg" ] || { echo "::error::dmg が無い"; exit 1; }
-          cp "$dmg" bundle/dmg/
+          lipo -archs .bundle/verify/Baton.app/Contents/MacOS/baton-desktop | tee .bundle/verify-archs.txt
+          grep -q x86_64 .bundle/verify-archs.txt && grep -q arm64 .bundle/verify-archs.txt \
+            || { echo "::error::the tar.gz app is not universal"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 .bundle/verify/Baton.app 2>&1 | sed 's/^/  /'
+
+          # ── 署名済み .app から dmg を作り直す（hdiutil）──
+          stage=".bundle/dmg-stage"
+          rm -rf "$stage" && mkdir -p "$stage"
+          ditto "$app" "$stage/Baton.app"
+          ln -s /Applications "$stage/Applications"
+          dmg="bundle/dmg/Baton_${VERSION}_universal.dmg"
+          rm -f "$dmg"
+          hdiutil create -volname "Baton" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+          # dmg の中身も検査する（マウントして署名とアーキを確認）。
+          mnt="$PWD/.bundle/dmg-mnt"
+          rm -rf "$mnt" && mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+          echo "codesign --verify (dmg / Baton.app):"
+          codesign --verify --deep --strict --verbose=2 "$mnt/Baton.app" 2>&1 | sed 's/^/  /'
+          lipo -archs "$mnt/Baton.app/Contents/MacOS/baton-desktop" | tee .bundle/dmg-archs.txt
+          grep -q x86_64 .bundle/dmg-archs.txt && grep -q arm64 .bundle/dmg-archs.txt \
+            || { echo "::error::the dmg app is not universal"; exit 1; }
+          hdiutil detach "$mnt" >/dev/null
+
+          # 最後に minisign（公開鍵は updater が検証する）。
           tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" bundle/macos/Baton.app.tar.gz
           ls -l bundle/dmg bundle/macos
