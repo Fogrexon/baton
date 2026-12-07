@@ -309,16 +309,19 @@ try {
       $stillRunning = $false
       try { $stillRunning = -not $app.HasExited } catch {}
       $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+      $mtimeAfter = (Get-Item $exe).LastWriteTimeUtc.ToString("o")
       $rollback["app_running_install"] = [ordered]@{
         installer         = $whileRunning
         app_was_running   = $running
         app_still_running = $stillRunning
         hash_before       = $before
         hash_after        = $after
-        replaced          = ($before -ne $after)
+        mtime_before      = $mtimeBefore
+        mtime_after       = $mtimeAfter
+        rewritten         = ($mtimeBefore -ne $mtimeAfter)
         launch            = (Launch-Check $exe)
       }
-      Show "rollback 4-a: exit=$($whileRunning.exit_code) app_alive=$stillRunning replaced=$($before -ne $after) launch=$($rollback['app_running_install'].launch.started)"
+      Show "rollback 4-a: exit=$($whileRunning.exit_code) app_alive=$stillRunning rewritten=$($mtimeBefore -ne $mtimeAfter) launch=$($rollback['app_running_install'].launch.started)"
     } catch {
       $rollback["app_running_install"] = [ordered]@{ error = $_.Exception.Message }
       Show "rollback 4-a ERROR: $($_.Exception.Message)"
@@ -337,15 +340,20 @@ try {
       $denied = Run-Installer "/S"
       Show "rollback 4-b: installer exit=$($denied.exit_code) seconds=$($denied.seconds)"
       Start-Sleep -Seconds 2
-      $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+      $after = $null
+      $hashError = $null
+      try { $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() } catch { $hashError = $_.Exception.Message }
+      $launch = $null
+      try { $launch = Launch-Check $exe } catch { $launch = [ordered]@{ started = $false; error = $_.Exception.Message } }
       $rollback["readonly_dir"] = [ordered]@{
-        installer   = $denied
-        hash_before = $before
-        hash_after  = $after
-        unchanged   = ($before -eq $after)
-        launch      = (Launch-Check $exe)
+        installer    = $denied
+        hash_before  = $before
+        hash_after   = $after
+        hash_error   = $hashError
+        unchanged    = ($before -eq $after)
+        launch       = $launch
       }
-      Show "rollback (dir denied): exit=$($denied.exit_code) unchanged=$($before -eq $after) launch=$($rollback['readonly_dir'].launch.started)"
+      Show "rollback (dir denied): exit=$($denied.exit_code) unchanged=$($before -eq $after) launch=$($launch.started)"
     } catch {
       $rollback["readonly_dir"] = [ordered]@{ error = $_.Exception.Message }
       Show "rollback 4-b ERROR: $($_.Exception.Message)"
