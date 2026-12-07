@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.3
+
+- **Tauri 版のソースを削除した**: 画面は v0.7.0 から egui + eframe（Rust only）に一本化しており、
+  残していた `app/desktop` / `app/desktop/ui`（Tauri + React）と、Tauri 専用の画面・更新試験を削除した。
+  配布済みの v0.6.x の資産は Release に残しているので、旧版からの自動更新はそのまま使える
+- **macOS の署名を直した（ad-hoc）**: 公開していた `Baton.app` は壊れた署名で `codesign --verify` が
+  通らなかった。署名済みの `.app` から `Baton.app.tar.gz` と dmg を作り直し、
+  `codesign --verify --deep --strict` が通る状態にした。**公証（notarization）はしていない**
+  （Apple Developer Program は使っていない）ため、ダウンロード版は「開発元を確認できません」の
+  警告が残る
+
 ## 0.7.2
 
 - **Windows の更新で、失敗を失敗として扱うようにした**: NSIS インストーラは失敗しても終了コード 0 を返すため、
