@@ -42,6 +42,30 @@ const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+
+    // 更新の適用後に、新しい exe が期待どおりかを確かめるための隠しモード。
+    // GUI も single-instance も初期化せず、版だけ返して終わる。
+    if args.iter().any(|arg| arg == updater::UPDATE_PROBE_ARG) {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    // 適用の後始末（インストーラの完了待ち・検証・ロールバック・再起動）。
+    // これも GUI より前に処理する。
+    if let Some(index) = args.iter().position(|arg| arg == updater::FINISH_UPDATE_ARG) {
+        let Some(marker) = args.get(index + 1) else {
+            eprintln!("baton: {} needs the marker path", updater::FINISH_UPDATE_ARG);
+            std::process::exit(2);
+        };
+        match updater::finish_update_worker(marker) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                eprintln!("baton: the update did not finish: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let show = args.iter().any(|arg| arg == "--show");
 
     baton::install_crypto_provider();
@@ -299,6 +323,12 @@ impl BatonApp {
             boundary: None,
             crash_once: false,
         };
+        // 前回の適用が失敗して旧版に戻った場合、UI に「更新に失敗しました」を出す。
+        if std::env::var("BATON_UPDATE_FAILED").ok().as_deref() == Some("1") {
+            std::env::remove_var("BATON_UPDATE_FAILED");
+            eprintln!("baton: the previous update failed; the old version is running");
+            app.updater.report_apply_failed();
+        }
         app.register_hotkey();
         Self::detect_autostart(&mut app);
         // 起動時の自動確認（設定が OFF なら何もしない）。

@@ -5,19 +5,33 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_ENDPOINT: &str =
     "https://github.com/Fogrexon/baton/releases/latest/download/latest.json";
 pub const RELEASES_PAGE: &str = "https://github.com/Fogrexon/baton/releases/latest";
 /// 既存の tauri.conf.json と同じ公開鍵（0.6.x と共通）。
 pub const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyMzYwM0Y0NUY0NjQzQzgKUldUSVEwWmY5QU0yNHNlaFdxcFE5ZFpINnZiZFRzNU1ManZZditXcit4YXBwY1ZPSSsrR2hOT1YK";
+
+/// 適用後の検証で使う隠し引数（GUI を出さずに版だけ返す）。
+pub const UPDATE_PROBE_ARG: &str = "--update-probe";
+/// 適用の後始末（検証・ロールバック・再起動）を担うワーカーの引数。
+pub const FINISH_UPDATE_ARG: &str = "--finish-update";
+/// 更新前の exe を同じディレクトリに退避するときの名前。
+pub const BACKUP_NAME: &str = "baton-desktop.exe.bak";
+/// インストーラの完了待ちの上限。過ぎたら止めてロールバックする。
+const INSTALLER_TIMEOUT: Duration = Duration::from_secs(180);
+/// 新しい exe に版を聞くときの上限。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// これ未満は壊れているとみなす（egui 版は 10MB 超）。
+const MIN_INSTALLED_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -118,6 +132,15 @@ impl Updater {
 
     pub fn can_download(&self) -> bool {
         self.phase == Phase::Available && self.can_self_update
+    }
+
+    /// 前回の適用が失敗して旧版に戻ったことを、起動時に UI へ出す。
+    pub fn report_apply_failed(&mut self) {
+        self.phase = Phase::Error;
+        self.message_spec = Some(("update.apply_failed", Vec::new()));
+        self.message = text("update.apply_failed");
+        self.restart_ready = false;
+        self.rx = None;
     }
 
     /// 完了していたら true（呼び出し側が再起動する）。
@@ -405,7 +428,7 @@ fn download_worker(pending: Pending, tx: Sender<Event>, cancel: Arc<AtomicBool>)
     if cancel.load(Ordering::SeqCst) {
         return;
     }
-    match apply(&bytes) {
+    match apply(&bytes, &pending.version) {
         Ok(()) => {
             let _ = tx.send(Event::Applied(pending.version.clone()));
         }
@@ -490,22 +513,24 @@ fn base64_decode(text: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|error| format!("utf8: {error}"))
 }
 
-fn apply(bytes: &[u8]) -> Result<(), String> {
+fn apply(bytes: &[u8], version: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
+        let _ = version;
         apply_linux(bytes)
     }
     #[cfg(target_os = "windows")]
     {
-        apply_windows(bytes)
+        apply_windows(bytes, version)
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = version;
         apply_macos(bytes)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = bytes;
+        let _ = (bytes, version);
         Err("unsupported platform".to_string())
     }
 }
@@ -526,18 +551,282 @@ fn apply_linux(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Windows の適用。インストーラは**失敗しても終了コード 0** を返すことがあるので、
+/// 終了コードではなく「入った exe が期待どおりに動くか」で判定する。
+///
+/// 手順:
+///   1. いまの exe を同じディレクトリへ退避（失敗したら更新しない）
+///   2. インストーラを /P で起動
+///   3. 自分自身のコピーを temp から `--finish-update` で起動（インストーラの完了待ち・
+///      検証・ロールバック・再起動を担当）
+///   4. このプロセスは終了（インストーラが exe を置き換えられるようにする）
 #[cfg(target_os = "windows")]
-fn apply_windows(bytes: &[u8]) -> Result<(), String> {
+fn apply_windows(bytes: &[u8], version: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| format!("current exe: {error}"))?;
+    let directory = exe
+        .parent()
+        .ok_or_else(|| "no install directory".to_string())?
+        .to_path_buf();
+    let backup = directory.join(BACKUP_NAME);
+    // 退避できないなら、壊れた状態で残さないために更新を始めない。
+    std::fs::copy(&exe, &backup).map_err(|error| format!("backup: {error}"))?;
+
     let directory = std::env::temp_dir();
     let installer = directory.join(format!("baton-update-{}.exe", std::process::id()));
-    std::fs::write(&installer, bytes).map_err(|error| error.to_string())?;
-    std::process::Command::new(&installer)
+    std::fs::write(&installer, bytes).map_err(|error| format!("installer: {error}"))?;
+    let child = Command::new(&installer)
         .arg("/P")
         .spawn()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("run installer: {error}"))?;
+    let installer_pid = child.id();
+
+    let marker = directory.join(format!("baton-update-{}.json", std::process::id()));
+    let job = FinishUpdate {
+        exe: exe.display().to_string(),
+        backup: backup.display().to_string(),
+        installer: installer.display().to_string(),
+        version: version.to_string(),
+        installer_pid,
+    };
+    std::fs::write(
+        &marker,
+        serde_json::to_vec(&job).map_err(|error| format!("marker: {error}"))?,
+    )
+    .map_err(|error| format!("marker: {error}"))?;
+
+    // ワーカーはインストール先の exe ではなく temp のコピーから走らせる
+    // （インストール先の exe はインストーラが置き換えるため、動かしたままにできない）。
+    let worker = directory.join(format!("baton-update-worker-{}.exe", std::process::id()));
+    std::fs::copy(&exe, &worker).map_err(|error| format!("worker: {error}"))?;
+    Command::new(&worker)
+        .arg(FINISH_UPDATE_ARG)
+        .arg(&marker)
+        .spawn()
+        .map_err(|error| format!("worker: {error}"))?;
+
     // インストーラにファイルを渡したまま、こちらは終了する（NSIS 側で置き換える）。
     std::thread::sleep(Duration::from_millis(500));
     std::process::exit(0);
+}
+
+/// 適用後に検証・ロールバック・再起動を行う（`--finish-update` で起動される）。
+#[derive(Debug, Serialize, Deserialize)]
+struct FinishUpdate {
+    exe: String,
+    backup: String,
+    installer: String,
+    version: String,
+    installer_pid: u32,
+}
+
+/// ワーカーの入口。Windows 以外では何もしない（テストとコンパイルのためだけ）。
+pub fn finish_update_worker(marker_path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        finish_update_worker_windows(marker_path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = marker_path;
+        Err("unsupported platform".to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn finish_update_worker_windows(marker_path: &str) -> Result<(), String> {
+    let raw = std::fs::read_to_string(marker_path).map_err(|error| format!("marker: {error}"))?;
+    let job: FinishUpdate =
+        serde_json::from_str(&raw).map_err(|error| format!("marker: {error}"))?;
+    let exe = PathBuf::from(&job.exe);
+    let backup = PathBuf::from(&job.backup);
+    log_update(&format!(
+        "worker: checking {} (expected {})",
+        exe.display(),
+        job.version
+    ));
+
+    if !wait_for_process(job.installer_pid, INSTALLER_TIMEOUT) {
+        log_update("worker: the installer did not finish in time; stopping it");
+        terminate_process(job.installer_pid);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    if verify_installed(&exe, &job.version) {
+        log_update("worker: the new exe is valid; the update is applied");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::remove_file(&job.installer);
+        let _ = std::fs::remove_file(marker_path);
+        launch_app(&exe, false);
+        return Ok(());
+    }
+
+    log_update("worker: the new exe is NOT valid; rolling back");
+    kill_installed_app();
+    std::thread::sleep(Duration::from_millis(500));
+    restore_backup(&exe, &backup)?;
+    log_update("worker: the old exe is restored");
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::remove_file(&job.installer);
+    let _ = std::fs::remove_file(marker_path);
+    // 旧版を「更新に失敗した」状態で起動する（UI が update.apply_failed を出す）。
+    launch_app(&exe, true);
+    Err(format!(
+        "the installed app did not become {}; the old version was restored",
+        job.version
+    ))
+}
+
+/// インストールされた exe が期待どおりかを、終了コードではなく実物で確かめる。
+///
+/// 1. 存在し、十分な大きさがある
+/// 2. PE として成立する（MZ / PE / x64 or x86）
+/// 3. `--update-probe` で期待した版を返す（壊れた exe は起動できない）
+pub fn verify_installed(exe: &Path, expected: &str) -> bool {
+    let Ok(metadata) = std::fs::metadata(exe) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() < MIN_INSTALLED_BYTES {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(exe) else {
+        return false;
+    };
+    if !is_valid_pe(&bytes) {
+        return false;
+    }
+    probe_version(exe).as_deref() == Some(expected)
+}
+
+/// 最小限の PE 検査（DOS ヘッダ → PE シグネチャ → machine）。
+pub fn is_valid_pe(bytes: &[u8]) -> bool {
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return false;
+    }
+    let offset = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    let Some(end) = offset.checked_add(24) else {
+        return false;
+    };
+    if end > bytes.len() || &bytes[offset..offset + 4] != b"PE\0\0" {
+        return false;
+    }
+    let machine = u16::from_le_bytes([bytes[offset + 4], bytes[offset + 5]]);
+    machine == 0x8664 || machine == 0x014c
+}
+
+/// 新しい exe に自分の版を聞く（壊れていれば起動できず None / タイムアウトで None）。
+pub fn probe_version(exe: &Path) -> Option<String> {
+    let mut child = Command::new(exe)
+        .arg(UPDATE_PROBE_ARG)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut output = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut output);
+    }
+    let version = output.trim();
+    if version.is_empty() {
+        None
+    } else {
+        Some(version.to_string())
+    }
+}
+
+/// 退避した旧 exe を戻す。Windows はロックが外れるまで少し待つ。
+pub fn restore_backup(exe: &Path, backup: &Path) -> Result<(), String> {
+    if !backup.is_file() {
+        return Err(format!("backup is missing: {}", backup.display()));
+    }
+    let mut last = String::new();
+    for _ in 0..10 {
+        match std::fs::copy(backup, exe) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last = error.to_string();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+    }
+    Err(last)
+}
+
+/// 更新の後始末のログ。GUI からは見えないので stderr と temp のファイルの両方に出す。
+#[cfg(target_os = "windows")]
+fn log_update(line: &str) {
+    eprintln!("baton: {line}");
+    let path = std::env::temp_dir().join("baton-update.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn launch_app(exe: &Path, failed: bool) {
+    let mut command = Command::new(exe);
+    command.arg("--show");
+    if failed {
+        command.env("BATON_UPDATE_FAILED", "1");
+    }
+    let _ = command.spawn();
+}
+
+#[cfg(target_os = "windows")]
+fn kill_installed_app() {
+    let _ = Command::new("taskkill")
+        .args(["/IM", "baton-desktop.exe", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_process(pid: u32, timeout: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle == 0 {
+            // すでに終了している（ハンドルが取れない）。
+            return true;
+        }
+        let millis = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let result = WaitForSingleObject(handle, millis);
+        CloseHandle(handle);
+        result == WAIT_OBJECT_0
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_process(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle != 0 {
+            let _ = TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -761,6 +1050,89 @@ mod tests {
         assert!(!updater.should_auto_download(true));
         updater.phase = Phase::Latest;
         assert!(!updater.should_auto_download(true));
+    }
+
+    #[test]
+    fn pe_header_check_accepts_a_minimal_pe_and_rejects_broken_ones() {
+        let mut pe = vec![0u8; 0x200];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert!(is_valid_pe(&pe));
+
+        // machine が x64 / x86 以外。
+        pe[0x84..0x86].copy_from_slice(&0x1234u16.to_le_bytes());
+        assert!(!is_valid_pe(&pe));
+        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+
+        // PE シグネチャが壊れている。
+        pe[0x80] = b'X';
+        assert!(!is_valid_pe(&pe));
+        pe[0x80] = b'P';
+
+        // MZ が無い / 短すぎる / e_lfanew が範囲外。
+        let mut no_mz = pe.clone();
+        no_mz[0] = b'X';
+        assert!(!is_valid_pe(&no_mz));
+        assert!(!is_valid_pe(&[0u8; 8]));
+        let mut far = pe.clone();
+        far[0x3c..0x40].copy_from_slice(&0xffffffu32.to_le_bytes());
+        assert!(!is_valid_pe(&far));
+    }
+
+    #[test]
+    fn restore_backup_puts_the_old_file_back() {
+        let root = std::env::temp_dir().join(format!("baton-restore-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = root.join("baton-desktop.exe");
+        let backup = root.join(BACKUP_NAME);
+        std::fs::write(&exe, b"new-and-broken").unwrap();
+        std::fs::write(&backup, b"old-and-good").unwrap();
+
+        restore_backup(&exe, &backup).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old-and-good");
+
+        // 退避が無ければ失敗する（黙って壊れたままにしない）。
+        std::fs::remove_file(&backup).unwrap();
+        assert!(restore_backup(&exe, &backup).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finish_update_marker_round_trips() {
+        let job = FinishUpdate {
+            exe: "C:\\Baton\\baton-desktop.exe".to_string(),
+            backup: "C:\\Baton\\baton-desktop.exe.bak".to_string(),
+            installer: "C:\\Temp\\setup.exe".to_string(),
+            version: "0.7.2".to_string(),
+            installer_pid: 42,
+        };
+        let json = serde_json::to_string(&job).unwrap();
+        let back: FinishUpdate = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.version, "0.7.2");
+        assert_eq!(back.installer_pid, 42);
+        assert!(back.backup.ends_with(BACKUP_NAME));
+    }
+
+    #[test]
+    fn probing_a_missing_exe_returns_none() {
+        let missing = std::env::temp_dir().join("baton-no-such-exe-for-probe");
+        let _ = std::fs::remove_file(&missing);
+        assert_eq!(probe_version(&missing), None);
+        assert!(!verify_installed(&missing, "0.7.2"));
+    }
+
+    #[test]
+    fn apply_failed_is_shown_as_an_error() {
+        let mut updater = Updater::default();
+        updater.phase = Phase::Ready;
+        updater.report_apply_failed();
+        assert_eq!(updater.phase, Phase::Error);
+        assert!(!updater.message.is_empty());
+        assert!(!updater.restart_ready);
     }
 
     #[test]
