@@ -128,26 +128,6 @@ CONFIG_AFTER="$(sha "$CONFIG")"
 show "config after: $CONFIG_AFTER"
 
 # ── 差し替え後の .app が egui 0.7.0 として起動するか ─────
-# 差し替え後の .app が単体で起動できるかを先に見る（終了コードとログを残す）。
-codesign --verify --deep --strict "$APP" > "$WORK/codesign.txt" 2>&1 || true
-BATON_E2E=1 \
-BATON_CONFIG_DIR="$CONFIG_DIR" \
-BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
-"$APP/Contents/MacOS/baton-desktop" --show > "$WORK/probe.log" 2>&1 &
-PROBE=$!
-sleep 5
-if kill -0 "$PROBE" 2>/dev/null; then
-  show "probe: running after 5s"
-  kill "$PROBE" 2>/dev/null || true
-  wait "$PROBE" 2>/dev/null || true
-else
-  wait "$PROBE" 2>/dev/null
-  show "probe exited: $?"
-fi
-sleep 1
-pkill -9 -f "baton-desktop" 2>/dev/null || true
-sleep 1
-
 RUNNING="<none>"
 for attempt in 1 2 3; do
   ps axww -o pid,command | grep -i "baton-desktop" | grep -v grep >> "$WORK/ps-attempts.txt" 2>&1 || true
@@ -156,13 +136,19 @@ for attempt in 1 2 3; do
   BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
   "$APP/Contents/MacOS/baton-desktop" --show >> "$WORK/new-app.log" 2>> "$WORK/new-app.err" &
   APP_PID=$!
-  node "$HERE/control.mjs" state --wait 20 > "$WORK/state.json" 2> "$WORK/control.err" || true
-  RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
+  # 制御チャネルは最初のフレームの前に開くが、state が入るのはそのあと。
+  # 1 回の応答で諦めず、版が入るまで見る。
+  for poll in $(seq 1 30); do
+    node "$HERE/control.mjs" state --wait 2 > "$WORK/state.json" 2>> "$WORK/control.err" || true
+    RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
+    [ "$RUNNING" = "0.7.0" ] && break
+    sleep 1
+  done
   show "state(after) attempt $attempt: $RUNNING"
-  if [ "$RUNNING" = "0.7.0" ]; then break; fi
+  [ "$RUNNING" = "0.7.0" ] && break
   kill "$APP_PID" 2>/dev/null || true
   APP_PID=""
-  pkill -f "Baton.app/Contents/MacOS/baton-desktop" 2>/dev/null || true
+  pkill -9 -f "baton-desktop" 2>/dev/null || true
   sleep 2
 done
 if [ "$RUNNING" != "0.7.0" ]; then

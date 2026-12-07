@@ -148,9 +148,13 @@ for attempt in 1 2 3; do
   WEBKIT_DISABLE_COMPOSITING_MODE=1 \
   "$OLD_RUN" --show >> "$WORK/new-app.log" 2>> "$WORK/new-app.err" &
   APP_PID=$!
-  sleep 4
-  node "$HERE/control.mjs" state --wait 20 > "$WORK/state.json" 2> "$WORK/control.err" || true
-  RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
+  RUNNING="<none>"
+  for poll in $(seq 1 30); do
+    node "$HERE/control.mjs" state --wait 2 > "$WORK/state.json" 2>> "$WORK/control.err" || true
+    RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
+    [ "$RUNNING" = "0.7.0" ] && break
+    sleep 1
+  done
   show "state(after) attempt $attempt: $RUNNING"
   if [ "$RUNNING" = "0.7.0" ]; then break; fi
   kill "$APP_PID" 2>/dev/null || true
