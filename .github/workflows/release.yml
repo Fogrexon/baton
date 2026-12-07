@@ -604,41 +604,15 @@ jobs:
             update-result.json
           if-no-files-found: warn
 
-  # ── GUI スモーク（Tauri / WebDriver）──
-  # 必須ジョブ。publish はこの成功を needs に含める（失敗したら Release を出さない）。
-  # 中身は .github/workflows/gui-smoke2.yml（単独 workflow_dispatch でも回せる）。
-  # 成果物は同じ run の build-cross / build-macos / build-desktop の artifact から受け取る。
   # ── egui 版の画面試験（publish のゲート）──
-  # egui-smoke.yml（workflow_dispatch 専用・Win試験の担当）と同じ内容を、release の中でも回す。
-  # Win試験 が egui-smoke.yml に workflow_call を足したら、この job を
-  #   egui-smoke: { uses: ./.github/workflows/egui-smoke.yml }
-  # に置き換える（それまでは二重管理を避けるため最小限の cargo test だけを持つ）。
+  # 中身は .github/workflows/egui-smoke.yml（workflow_dispatch でも単独で回せる）。
+  # 3OS の画面試験は呼ばれる側（matrix・runs-on・steps）が持ち、ここでは呼ぶだけ。
   egui-smoke:
-    name: egui smoke (${{ matrix.os }})
+    name: egui smoke (reusable)
     if: inputs.only != 'update-e2e'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_TERM_COLOR: always
-      RUST_BACKTRACE: "1"
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: app/desktop-egui
-
-      - name: run the screen tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          # i18n はプロセス全体の状態（言語）を持つので 1 本ずつ回す。
-          cargo test --manifest-path app/desktop-egui/Cargo.toml -- --test-threads=1
+    uses: ./.github/workflows/egui-smoke.yml
+    permissions:
+      contents: read
 
   # Tauri 版の WebDriver スモーク。デスクトップが egui に替わったので publish のゲートから
   # 外し、実行もしない（Tauri のバンドル成果物はもう作らない）。Tauri 版は v0.6.3 で凍結。
@@ -670,9 +644,9 @@ jobs:
           path: artifacts
 
       # 配布物は「許可した名前だけ」を集める（allowlist）。
-      # 配布物が置かれる 4 つの位置（dist-linux-windows / dist-macos / bundle の nsis・dmg・
-      # appimage 直下・deb 直下）だけを見る。.app / .AppDir / deb の展開ディレクトリ /
-      # linuxdeploy のヘルパーはビルド中間物なので対象外。
+      # 配布物が置かれる位置（dist-linux-windows / dist-macos / nsis / dmg / appimage / deb /
+      # macos）だけを見る。.app / .AppDir / deb の展開ディレクトリ / linuxdeploy のヘルパーは
+      # ビルド中間物なので対象外。
       # 位置の中に想定外のファイルがあれば、黙って捨てずに job を落とす。
       - name: collect release artifacts (allowlist)
         shell: bash
