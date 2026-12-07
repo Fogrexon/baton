@@ -66,17 +66,38 @@ APP_PID=$!
 sleep 3
 show "started: pid=$APP_PID bin=$BIN"
 
-STATE="$(node "$HERE/control.mjs" state --wait 120 2>/dev/null || true)"
+parse() {
+  node -e '
+let s = process.argv[1] || "";
+try {
+  const j = JSON.parse(s);
+  console.log(String(j.state?.[process.argv[2]] ?? "<none>"));
+} catch {
+  console.log("<none>");
+}
+' "$1" "$2"
+}
+
+# 制御チャネルは最初のフレームより先に listen するため、起動直後の `state` は null
+# （version も renderer も無い）を返すことがある。実際に 0.7.2 の下見で、マシンが
+# 混んでいるときにこれで落ちた。version と renderer が揃うまで待つ（最大 120 秒）。
+STATE=""; VERSION_RUNNING="<none>"; RENDERER="<none>"
+DEADLINE=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$DEADLINE" ]; do
+  STATE="$(node "$HERE/control.mjs" state --wait 5 2>/dev/null || true)"
+  if [ -n "$STATE" ]; then
+    VERSION_RUNNING="$(parse "$STATE" version)"
+    RENDERER="$(parse "$STATE" renderer)"
+    if [ "$VERSION_RUNNING" != "<none>" ] && [ "$RENDERER" != "<none>" ] && [ "$RENDERER" != "unknown" ]; then
+      break
+    fi
+  fi
+  sleep 1
+done
 if [ -z "$STATE" ]; then
   tail -40 "$WORK/app.log" | tee -a "$RESULT" >&2 || true
   fail "制御チャネルが上がらない（アプリが起動していない）"
 fi
-
-parse() {
-  printf '%s' "$STATE" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log(String(j.state['$1']??'<none>'))}catch{console.log('<none>')}})"
-}
-VERSION_RUNNING="$(parse version)"
-RENDERER="$(parse renderer)"
 show "version: $VERSION_RUNNING"
 show "renderer: $RENDERER"
 grep -h "wgpu adapter" "$WORK/app.log" 2>/dev/null | while read -r line; do show "log: $line"; done || true
