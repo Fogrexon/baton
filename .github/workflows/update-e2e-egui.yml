@@ -105,6 +105,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # 入力の古い版でビルドする（Cargo.toml が既に新しい版でも呼べるように）。
+          sed -i "s/^version = \"[0-9][0-9.]*\"\$/version = \"$OLD\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$OLD\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $OLD"; exit 1; }
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .update-e2e/work/icons .update-e2e/out-old
           cp app/desktop/icons/* .update-e2e/work/icons/
@@ -191,6 +194,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # 入力の古い版でビルドする（Cargo.toml が既に新しい版でも呼べるように）。
+          sed -i '' "s/^version = \"[0-9][0-9.]*\"\$/version = \"$OLD\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$OLD\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $OLD"; exit 1; }
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .update-e2e/work/icons .update-e2e/out-old
           cp app/desktop/icons/* .update-e2e/work/icons/
@@ -281,6 +287,9 @@ jobs:
       - name: build the old AppImage
         run: |
           set -euo pipefail
+          # 入力の古い版でビルドする（Cargo.toml が既に新しい版でも呼べるように）。
+          sed -i "s/^version = \"[0-9][0-9.]*\"\$/version = \"$OLD\"/" app/desktop-egui/Cargo.toml
+          grep -q "^version = \"$OLD\"\$" app/desktop-egui/Cargo.toml || { echo "::error::cannot pin version $OLD"; exit 1; }
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           mkdir -p .update-e2e/work/icons .update-e2e/out-old
           cp app/desktop/icons/* .update-e2e/work/icons/
