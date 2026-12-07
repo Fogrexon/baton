@@ -221,6 +221,20 @@ try {
   }
   Show ("checks: " + ($checks | ConvertTo-Json -Compress))
   $ok = $checks["config_unchanged"] -and ($checks["registry_version"] -eq $NewVersion) -and ($checks["running_version"] -eq $NewVersion)
+
+  # 失敗経路（書き込み不可 / 壊れた exe）も同じ job で確かめる。
+  # 古い版の setup.exe が無い呼び出し（phase0 の 0.6.0 など）では、この中で SKIP する。
+  if ($ok) {
+    $drill = Join-Path $PSScriptRoot "egui-update-rollback.ps1"
+    if (Test-Path $drill) {
+      Show "rollback drill: start"
+      & $drill -FeedDir $FeedDir -Work (Join-Path $Work "rollback") `
+        -OldVersion $OldVersion -NewVersion $NewVersion -Port ($Port + 7)
+      if ($LASTEXITCODE -ne 0) { Fail "rollback drill failed" }
+      Show "rollback drill: PASS"
+    }
+  }
+
   Show ("RESULT: " + $(if ($ok) { "PASS" } else { "FAIL" }))
   $lines.Add("RESULT=" + $(if ($ok) { "PASS" } else { "FAIL" })) | Out-Null
   Write-Result
