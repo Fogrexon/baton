@@ -100,7 +100,35 @@ jobs:
           mkdir -p .legacy-e2e/feed
           app="$(find "$GITHUB_WORKSPACE/.legacy-e2e/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::Baton.app is missing"; exit 1; }
+
+          # ad-hoc 署名（release.yml の 7c2529b と同じ手順）。Developer ID を持たないので
+          # 壊れた署名を --force で上書きし、入れ子の Mach-O → .app の順に付ける。
+          # 署名した .app から tar.gz を作り、minisign は最後に付ける。
+          xattr -cr "$app" || true
+          nested=0
+          while IFS= read -r f; do
+            if file -b "$f" | grep -q 'Mach-O'; then
+              echo "codesign (nested): $f"
+              codesign --force --sign - --timestamp=none "$f"
+              nested=$((nested + 1))
+            fi
+          done < <(find "$app/Contents" -type f)
+          [ "$nested" -ge 1 ] || { echo "::error::no Mach-O binary found in $app"; exit 1; }
+          echo "nested Mach-O signed: $nested"
+          codesign --force --sign - --timestamp=none "$app"
+          echo "codesign --verify (Baton.app):"
+          codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | sed 's/^/  /'
+          echo "codesign -dv (Baton.app):"
+          codesign -dv --verbose=4 "$app" 2>&1 | sed 's/^/  /'
+          echo "codesign -dv (main executable):"
+          codesign -dv --verbose=4 "$app/Contents/MacOS/baton-desktop" 2>&1 | sed 's/^/  /'
+
           tar -czf .legacy-e2e/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
+          # tar.gz の中身も署名済みか（解いて --strict 検証）。
+          rm -rf .legacy-e2e/verify && mkdir -p .legacy-e2e/verify
+          tar -xzf .legacy-e2e/feed/Baton.app.tar.gz -C .legacy-e2e/verify
+          codesign --verify --deep --strict --verbose=2 .legacy-e2e/verify/Baton.app 2>&1 | sed 's/^/  /'
+
           ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
           tools/tauri-signer/node_modules/.bin/tauri signer sign \
             -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" .legacy-e2e/feed/Baton.app.tar.gz
