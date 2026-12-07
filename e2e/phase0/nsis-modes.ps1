@@ -298,8 +298,12 @@ try {
     Show "rollback: installed $exe"
 
     # 4-a. アプリを起動したまま上書きインストールする（実際の更新と同じ状況）。
+    # exe の末尾に 1 バイト足してから入れる（置換されたら hash が元に戻る）。
     try {
       Kill-App
+      [System.IO.File]::AppendAllText($exe, "X")
+      $marker = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+      Show "rollback 4-a: marked hash=$($marker.Substring(0,12))"
       $app = Start-Process -FilePath $exe -ArgumentList "--show" -PassThru
       Start-Sleep -Seconds 3
       $running = -not $app.HasExited
@@ -309,19 +313,17 @@ try {
       $stillRunning = $false
       try { $stillRunning = -not $app.HasExited } catch {}
       $after = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-      $mtimeAfter = (Get-Item $exe).LastWriteTimeUtc.ToString("o")
       $rollback["app_running_install"] = [ordered]@{
         installer         = $whileRunning
         app_was_running   = $running
         app_still_running = $stillRunning
+        marked_hash       = $marker
         hash_before       = $before
         hash_after        = $after
-        mtime_before      = $mtimeBefore
-        mtime_after       = $mtimeAfter
-        rewritten         = ($mtimeBefore -ne $mtimeAfter)
+        replaced          = ($after -eq $before -and $marker -ne $before)
         launch            = (Launch-Check $exe)
       }
-      Show "rollback 4-a: exit=$($whileRunning.exit_code) app_alive=$stillRunning rewritten=$($mtimeBefore -ne $mtimeAfter) launch=$($rollback['app_running_install'].launch.started)"
+      Show "rollback 4-a: exit=$($whileRunning.exit_code) app_alive=$stillRunning replaced=$($after -eq $before) launch=$($rollback['app_running_install'].launch.started)"
     } catch {
       $rollback["app_running_install"] = [ordered]@{ error = $_.Exception.Message }
       Show "rollback 4-a ERROR: $($_.Exception.Message)"
@@ -336,7 +338,7 @@ try {
     try {
       Kill-App
       Show "rollback 4-b: denying write on $dir for $user"
-      $null = icacls $dir /deny "${user}:(OI)(CI)(W,D)" 2>&1
+      $null = icacls $dir /deny "${user}:(OI)(CI)(W)" 2>&1
       $denied = Run-Installer "/S"
       Show "rollback 4-b: installer exit=$($denied.exit_code) seconds=$($denied.seconds)"
       Start-Sleep -Seconds 2
