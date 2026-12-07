@@ -48,7 +48,7 @@ cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
   [ -n "$WM_PID" ] && kill "$WM_PID" 2>/dev/null || true
   [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
-  pkill -f "baton-egui-update" 2>/dev/null || true
+  pkill -f "baton-desktop" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -145,7 +145,11 @@ done
 [ "$swapped" = "1" ] || { tail -60 "$WORK/app.log" | tee -a "$RESULT" >&2; tail -20 "$WORK/app.err" | tee -a "$RESULT" >&2; fail "AppImage が ${NEW_VERSION} に差し替わらない"; }
 show "appimage replaced: 1"
 
-pkill -f "baton-egui-update" 2>/dev/null || true
+# 更新を当てたアプリは終了せずに動き続ける（egui は「再起動して更新」待ち）。
+# AppImage のラッパ名ではなくアプリ本体を止める。制御チャネルの quit を先に使う。
+node "$HERE/control.mjs" quit >/dev/null 2>&1 || true
+sleep 2
+pkill -f "baton-desktop" 2>/dev/null || true
 sleep 2
 APP_PID=""
 
@@ -170,7 +174,7 @@ for attempt in 1 2 3; do
   [ "$RUNNING_NEW" = "$NEW_VERSION" ] && break
   kill "$APP_PID" 2>/dev/null || true
   APP_PID=""
-  pkill -f "baton-egui-update" 2>/dev/null || true
+  pkill -f "baton-desktop" 2>/dev/null || true
   sleep 2
 done
 if [ "$RUNNING_NEW" != "$NEW_VERSION" ]; then

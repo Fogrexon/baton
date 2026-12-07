@@ -147,7 +147,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $setup = (Get-ChildItem .update-e2e/out-old -Filter "*setup.exe" | Select-Object -First 1).FullName
+          $setup = (Get-ChildItem .update-e2e/out-old -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          if (-not $setup) { throw "the old NSIS is missing" }
           $process = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
           Write-Host "installer exit: $($process.ExitCode)"
           Start-Sleep -Seconds 2
