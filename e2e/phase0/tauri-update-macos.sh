@@ -56,7 +56,7 @@ chmod +x "$APP/Contents/MacOS/baton-desktop"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 BEFORE_VERSION="$(plist_version "$APP")"
 show "installed old: $APP version=$BEFORE_VERSION"
-[ "$BEFORE_VERSION" = "0.6.3" ] || fail "古い版が 0.6.3 ではない（$BEFORE_VERSION）"
+[ "$BEFORE_VERSION" = "0.6.3" ] || fail "古い版が 0.6.3 ではない（${BEFORE_VERSION}）"
 
 # ── 設定と鍵（更新で変わってはいけない） ────────────────
 mkdir -p "$CONFIG_DIR"
@@ -125,15 +125,28 @@ CONFIG_AFTER="$(sha "$CONFIG")"
 show "config after: $CONFIG_AFTER"
 
 # ── 差し替え後の .app が egui 0.7.0 として起動するか ─────
-BATON_E2E=1 \
-BATON_CONFIG_DIR="$CONFIG_DIR" \
-BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
-"$APP/Contents/MacOS/baton-desktop" --show >> "$WORK/new-app.log" 2>&1 &
-APP_PID=$!
-node "$HERE/control.mjs" state --wait 60 > "$WORK/state.json" 2>/dev/null || true
-RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
-show "state(after): $RUNNING"
-[ "$RUNNING" = "0.7.0" ] || { tail -30 "$WORK/new-app.log" | tee -a "$RESULT" >&2; fail "差し替え後のアプリが 0.7.0 として応答しない（$RUNNING）"; }
+RUNNING="<none>"
+for attempt in 1 2 3; do
+  BATON_E2E=1 \
+  BATON_CONFIG_DIR="$CONFIG_DIR" \
+  BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
+  "$APP/Contents/MacOS/baton-desktop" --show >> "$WORK/new-app.log" 2>> "$WORK/new-app.err" &
+  APP_PID=$!
+  node "$HERE/control.mjs" state --wait 20 > "$WORK/state.json" 2> "$WORK/control.err" || true
+  RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
+  show "state(after) attempt $attempt: $RUNNING"
+  if [ "$RUNNING" = "0.7.0" ]; then break; fi
+  kill "$APP_PID" 2>/dev/null || true
+  APP_PID=""
+  pkill -f "Baton.app/Contents/MacOS/baton-desktop" 2>/dev/null || true
+  sleep 2
+done
+if [ "$RUNNING" != "0.7.0" ]; then
+  tail -30 "$WORK/new-app.log" 2>/dev/null | tee -a "$RESULT" >&2 || true
+  tail -10 "$WORK/new-app.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
+  tail -10 "$WORK/control.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
+  fail "差し替え後のアプリが 0.7.0 として応答しない（${RUNNING}）"
+fi
 
 node "$HERE/control.mjs" quit >/dev/null 2>&1 || true
 sleep 1

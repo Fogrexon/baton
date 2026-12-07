@@ -151,7 +151,7 @@ try {
   $regAfter = InstalledRows
   Show ("installed after: " + (($regAfter | ForEach-Object { "$($_.DisplayName)/$($_.DisplayVersion)" }) -join ", "))
   $versionAfter = if ($regAfter.Count -gt 0) { $regAfter[0].DisplayVersion } else { "<none>" }
-  if ($versionAfter -ne $NewVersion) { Fail "登録版が $NewVersion にならない（$versionAfter）" }
+  if ($versionAfter -ne $NewVersion) { Fail "登録版が $NewVersion にならない（${versionAfter}）" }
 
   $configAfter = Sha $configPath
   Show "config after: $configAfter"

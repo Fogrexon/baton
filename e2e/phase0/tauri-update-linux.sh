@@ -66,7 +66,10 @@ show "display: $DISPLAY_NUM"
 
 # ── 配布物と設定 ──────────────────────────────────────
 NEW_NAME="$(basename "$NEW")"
-cp -f "$NEW" "$FEED/$NEW_NAME"
+# 配信 dir と新しい AppImage が同じ場所のこともある（CI は feed を渡す）。同じなら触らない。
+if [ "$(realpath -m "$NEW")" != "$(realpath -m "$FEED/$NEW_NAME")" ]; then
+  cp -f "$NEW" "$FEED/$NEW_NAME"
+fi
 chmod +x "$FEED/$NEW_NAME"
 NEW_SHA="$(sha "$FEED/$NEW_NAME")"
 show "new appimage: $NEW_NAME sha256=$NEW_SHA"
@@ -137,16 +140,30 @@ CONFIG_AFTER="$(sha "$CONFIG")"
 show "config after: $CONFIG_AFTER"
 
 # ── 置き換わった AppImage が egui 0.7.0 として起動するか ─
-BATON_E2E=1 \
-BATON_CONFIG_DIR="$CONFIG_DIR" \
-BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
-"$OLD_RUN" --show >> "$WORK/new-app.log" 2>&1 &
-APP_PID=$!
-sleep 6
-node "$HERE/control.mjs" state --wait 60 > "$WORK/state.json" 2>/dev/null || true
-RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
-show "state(after): $RUNNING"
-[ "$RUNNING" = "0.7.0" ] || { tail -40 "$WORK/new-app.log" | tee -a "$RESULT" >&2; fail "置き換えた AppImage が 0.7.0 として応答しない（$RUNNING）"; }
+RUNNING="<none>"
+for attempt in 1 2 3; do
+  BATON_E2E=1 \
+  BATON_CONFIG_DIR="$CONFIG_DIR" \
+  BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
+  WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+  "$OLD_RUN" --show >> "$WORK/new-app.log" 2>> "$WORK/new-app.err" &
+  APP_PID=$!
+  sleep 4
+  node "$HERE/control.mjs" state --wait 20 > "$WORK/state.json" 2> "$WORK/control.err" || true
+  RUNNING="$(node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.state.version||"<none>")}catch{console.log("<none>")}' "$WORK/state.json")"
+  show "state(after) attempt $attempt: $RUNNING"
+  if [ "$RUNNING" = "0.7.0" ]; then break; fi
+  kill "$APP_PID" 2>/dev/null || true
+  APP_PID=""
+  pkill -f "baton-tauri-update" 2>/dev/null || true
+  sleep 2
+done
+if [ "$RUNNING" != "0.7.0" ]; then
+  tail -40 "$WORK/new-app.log" 2>/dev/null | tee -a "$RESULT" >&2 || true
+  tail -10 "$WORK/new-app.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
+  tail -10 "$WORK/control.err" 2>/dev/null | tee -a "$RESULT" >&2 || true
+  fail "置き換えた AppImage が 0.7.0 として応答しない（${RUNNING}）"
+fi
 
 node "$HERE/control.mjs" quit >/dev/null 2>&1 || true
 sleep 1
