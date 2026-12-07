@@ -2,7 +2,7 @@
 
 DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ホットキーで呼び出して 1 行入力すると、ペアリングした DS Bot ホストの任意の Bot に指示が届き、
-返信・回答カードまでその場で扱える。GUI（Tauri v2 + React + shadcn/ui）と CLI の 2 本立て。
+返信・回答カードまでその場で扱える。GUI は **Rust のみ（egui + eframe、描画は wgpu）** で、CLI と 2 本立て。
 
 > **0.5.0 でアプリ名を Baton に変更しました**（旧名は win-dev）。
 > 旧 win-dev からの乗り換えは [こちら](#win-dev-から乗り換える方へ)。設定とペアリングは自動で引き継がれます。
@@ -18,28 +18,32 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 >
 > **0.6.3 で、本文に書いた `@Bot名` がそのまま宛先になります。** 既定の宛先を二重に付けず、
 > ホストに届く本文から `@Bot名` は取り除かれます。
+>
+> **0.7.0 で GUI を Rust のみに置き換えました**（egui + eframe、WebView なし、描画は wgpu）。
+> 更新は自前実装で、**v0.5.1 以降は自動更新で 0.7.0 に上がります**（[更新](#更新v051-以降)）。
+> macOS は Dock に出ません（トレイ常駐）。
 
-![起動直後の画面](docs/screenshot-0.6.0-01-startup.png)
+![起動直後（送信先が未設定のまま送ろうとしたとき）](docs/screenshot-0.7.0-01-startup.png)
 
 設定画面は選んだ言語で切り替わります（左から日本語 / English / 简体中文）。
 
 | 設定（日本語） | 設定（English） | 設定（简体中文） |
 |---|---|---|
-| ![設定画面（日本語）](docs/screenshot-0.6.0-02-settings-ja.png) | ![設定画面（English）](docs/screenshot-0.6.0-03-settings-en.png) | ![設定画面（简体中文）](docs/screenshot-0.6.0-04-settings-zh.png) |
+| ![設定画面（日本語）](docs/screenshot-0.7.0-02-settings-ja.png) | ![設定画面（English）](docs/screenshot-0.7.0-03-settings-en.png) | ![設定画面（简体中文）](docs/screenshot-0.7.0-04-settings-zh.png) |
 
-| 回答カード（form） | 返信 | ライトテーマ |
+| 回答カード | フォーム | 返信 |
 |---|---|---|
-| ![回答カードの form](docs/screenshot-0.5.0-03-card-form.png) | ![返信の表示](docs/screenshot-0.5.0-02-reply.png) | ![ライトテーマ](docs/screenshot-0.5.0-05-light.png) |
+| ![回答カード](docs/screenshot-0.7.0-05-card.png) | ![フォーム](docs/screenshot-0.7.0-06-form.png) | ![返信](docs/screenshot-0.7.0-07-reply.png) |
 
 <!--
-画面写真は v0.6.0 / v0.6.1 のもの（Linux + 模擬ホストのハーネスで撮影）。
-回答カード・返信・ライトテーマは 0.5.0 のもので、0.6.0 では見た目は変わらず文言だけが言語に追従します。
+画面写真は v0.7.0（egui 版）のもの（Linux + 模擬ホストのハーネスで撮影）。
 差し替えるときは docs/screenshot-<版>-*.png を用意して上のパスだけ変える。
 -->
 
 ## できること
 
 - グローバルホットキー（既定 `Alt+Space`）で窓を表示/非表示。入力して `Ctrl+Enter` で送信
+- GUI は **Rust のみ（egui + eframe）**。WebView を使わず、描画は **wgpu**（D3D12 / Metal / Vulkan / GL を自動選択）
 - 返信を Markdown（見出し・リスト・コード・リンク）で表示
 - `@` で送信先を選ぶ。`@` に続けて打つと候補が出て、`Tab` で補完できる。
   `@` で指定した宛先は**その送信だけ**の一時指定（送信後は既定の送信先に戻る）
@@ -52,6 +56,7 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 - 常駐して指定 Bot の新着を OS 通知（監視する Bot は自分で選ぶ。**未設定なら通知しない**）
 - **自動更新**（起動時＋6時間ごと）。署名を検証してから適用し、失敗したら適用しない
 - **3 言語対応**（日本語 / English / 简体中文）。既定は OS の言語で、設定からいつでも切り替え
+- **macOS は Dock に表示しない**（`LSUIElement`）。メニューバー（トレイ）常駐のランチャー
 - CLI（`pair` / `status` / `send` / `autostart`）と `baton-desktop --show`
 
 通信は DS Bot 純正スマホアプリと同じリンクプロトコル（v1 / Noise IK）。リレーは中身を復号できない。
@@ -61,27 +66,31 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `Baton_0.6.3_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要） |
-| macOS (Apple Silicon・Intel) | `Baton_0.6.3_universal.dmg` | universal バイナリ。署名なし |
-| Linux (x86_64) | `Baton_0.6.3_amd64.deb` / `Baton_0.6.3_amd64.AppImage` | **webkit2gtk 4.1** が必要。ホットキーは X11 のみ |
+| Windows (x64) | `Baton_0.7.0_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要）。WebView2 は不要 |
+| macOS (Apple Silicon・Intel) | `Baton_0.7.0_universal.dmg` | universal バイナリ。署名なし。Dock には出ない |
+| Linux (x86_64) | `Baton_0.7.0_amd64.deb` / `Baton_0.7.0_amd64.AppImage` | **glibc 2.43 以降**と Vulkan か OpenGL が必要。ホットキーは X11 のみ |
 
-- macOS / Windows は OS 側の WebView（WebKit / WebView2）で動くため、追加の同梱物はない。
-- Linux の GUI は **webkit2gtk 4.1**（Debian/Ubuntu なら `libwebkit2gtk-4.1-0`）が実行時に必要。
-  `.deb` は依存として自動で入る。AppImage は webkit2gtk を同梱しないため、先に入れておく。
-- Linux のトレイは `libappindicator3` を使う（`.deb` は依存で導入。AppImage は環境により出ない場合がある）。
+- GUI は **WebView を使いません**（Rust + egui）。描画は **wgpu** で、Windows は D3D12
+  （GPU が無ければ WARP のソフトウェア描画）、macOS は Metal、Linux は Vulkan（無ければ GL）に自動で切り替わります。
+  OpenGL 2.0+ が無い VM / RDP でも起動できます。
+- **Linux の現行版は glibc 2.43 以降が必要です**（CI のビルド環境が Ubuntu 26.04 のため）。
+  Ubuntu 24.04（glibc 2.39）や Debian 13（2.41）では GUI が起動しません。次の版で引き下げる予定です。
+  **CLI は glibc 2.34 以降**で動きます。
+- Linux の `.deb` は依存パッケージを宣言していないため、Vulkan ドライバ（`mesa-vulkan-drivers`）や
+  X11 のライブラリが無い環境では別途入れてください。
 - CLI だけなら追加ライブラリは不要（Linux の CLI も単体で動く）。
 
 ## 入手
 
 [Releases](https://github.com/Fogrexon/baton/releases/latest) から落とす。
-GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.6.3。
+GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.7.0。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `Baton_0.6.3_x64-setup.exe` | GUI | Windows インストーラ |
-| `Baton_0.6.3_universal.dmg` | GUI | macOS（`Baton.app`） |
-| `Baton_0.6.3_amd64.AppImage` | GUI | Linux ポータブル |
-| `Baton_0.6.3_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `Baton_0.7.0_x64-setup.exe` | GUI | Windows インストーラ |
+| `Baton_0.7.0_universal.dmg` | GUI | macOS（`Baton.app`） |
+| `Baton_0.7.0_amd64.AppImage` | GUI | Linux ポータブル |
+| `Baton_0.7.0_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
 | `baton-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
 | `baton-macos-aarch64` / `baton-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
 | `baton-linux-x86_64` | CLI | Linux の CLI 単体 |
@@ -94,14 +103,14 @@ https://github.com/Fogrexon/baton/releases/latest/download/<ファイル名>
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\Baton_0.6.3_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\Baton_0.7.0_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `Baton_0.6.3_x64-setup.exe` を実行
+1. `Baton_0.7.0_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
 4. スタートメニュー（とデスクトップ）の **Baton** から起動
@@ -109,13 +118,12 @@ shasum -a 256 -c SHA256SUMS                  # macOS
 - インストール先: `%LOCALAPPDATA%\Baton\`（`baton-desktop.exe`、`uninstall.exe`）
 - **旧 win-dev が入っている場合は、インストーラが先にアンインストールしてから Baton を入れます**
   （[乗り換え](#win-dev-から乗り換える方へ)）
-- 初回インストール時、WebView2 ランタイムが無ければ自動で取得します（インターネット接続が必要）。
-  オフライン環境では先に [WebView2 ランタイム](https://developer.microsoft.com/microsoft-edge/webview2/) を入れてください。
-- サイレント導入（配布スクリプト向け）: `Baton_0.6.3_x64-setup.exe /S`
+- ランタイムの追加インストールは不要です（WebView2 も使いません）。
+- サイレント導入（配布スクリプト向け）: `Baton_0.7.0_x64-setup.exe /S`
 
 ### macOS
 
-1. `Baton_0.6.3_universal.dmg` を開く
+1. `Baton_0.7.0_universal.dmg` を開く
 2. `Baton.app` を **Applications** フォルダへドラッグ
 3. 署名なしビルドのため、隔離属性を外す:
 
@@ -128,25 +136,30 @@ xattr -dr com.apple.quarantine /Applications/Baton.app
 
 - `universal` なので Apple Silicon でも Intel でも同じ dmg を使えます。
 - 隔離属性を外さずに開くと「開発元を確認できないため開けません」で止まります。
+- 常駐ランチャーなので **Dock には表示されません**（メニューバーのトレイから開きます）。
 
 ### Linux
 
 **Debian / Ubuntu（.deb・推奨）**
 
 ```sh
-sudo apt install ./Baton_0.6.3_amd64.deb     # webkit2gtk などの依存も入る
+# 実行時依存（.deb は依存を宣言していないので、無い環境では先に入れる）
+sudo apt install libxkbcommon0 libwayland-client0 mesa-vulkan-drivers
+
+sudo apt install ./Baton_0.7.0_amd64.deb
 baton-desktop                                # またはアプリ一覧の Baton
 ```
 
 **AppImage（どのディストリビューションでも）**
 
 ```sh
-# 実行時依存（webkit2gtk 4.1）を先に入れる
-sudo apt install libwebkit2gtk-4.1-0            # Fedora 系は webkit2gtk4.1
+sudo apt install libxkbcommon0 libwayland-client0 mesa-vulkan-drivers
 
-chmod +x Baton_0.6.3_amd64.AppImage
-./Baton_0.6.3_amd64.AppImage
+chmod +x Baton_0.7.0_amd64.AppImage
+./Baton_0.7.0_amd64.AppImage
 ```
+
+> **glibc 2.43 以降が必要です**（上記の「動作環境」参照）。Ubuntu 24.04 / Debian 13 では起動しません。
 
 - グローバルホットキーは **X11 セッションでのみ**動きます（Wayland では登録できません）。
   ホットキーが使えない環境では `baton-desktop --show` で窓を出せます。
@@ -167,7 +180,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 
 | 名前 | 中身 | 起動方法 |
 |---|---|---|
-| `baton-desktop` | GUI（Tauri v2 + React） | インストーラ/アプリから起動。常駐してホットキーで呼ぶ |
+| `baton-desktop` | GUI（Rust / egui + eframe） | インストーラ/アプリから起動。常駐してホットキーで呼ぶ |
 | `baton` | CLI（コンソール） | ターミナルから。`pair` / `status` / `send` / `autostart` |
 
 - Windows のインストーラが入れるのは `baton-desktop.exe` です。CLI は Release の
@@ -188,7 +201,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 | Windows のインストール先 | `%LOCALAPPDATA%\win-dev\` | `%LOCALAPPDATA%\Baton\` |
 | 設定ディレクトリ | `…/win-dev/config.json` | `…/baton/config.json` |
 
-- **Windows**: 新しい `Baton_0.6.3_x64-setup.exe` を実行するだけで OK。
+- **Windows**: 新しい `Baton_0.7.0_x64-setup.exe` を実行するだけで OK。
   インストーラが旧 win-dev を先にアンインストールし（`%LOCALAPPDATA%\win-dev\` を削除）、
   そのあと Baton を入れます。設定ファイルは移行のため残る場合がありますが、初回起動で baton 側へ移されます。
 - **macOS / Linux**: 新しい Baton をインストールして起動してください。初回起動時に設定
@@ -208,8 +221,6 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 
 スマホアプリと同じ手順です。**QR コードの有効期限は 5 分**。
 
-![ペアリング完了](docs/screenshot-0.5.0-06-pair.png)
-
 1. DS Bot 側で **設定 → Connect → Phone → Show QR code** を開く
 2. 表示された QR をスクリーンショットしてクリップボードにコピー
 3. Baton を起動して `Alt+Space`（効かない環境では `baton-desktop --show`）
@@ -227,7 +238,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 
 失敗すると、窓の中に案内が出ます（表示言語に追従。以下は日本語の例）。
 
-![ペアリングできませんでした](docs/screenshot-0.6.0-05-pairing.png)
+![ペアリングできませんでした](docs/screenshot-0.7.0-08-pairing-failed.png)
 
 > DS Bot が応答しませんでした。QR コードが古い（5分で失効）か、一度使ったコードの可能性があります。
 > DS Bot の 設定 → Connect → Phone で QR を出し直して、もう一度 pair してください。
@@ -281,36 +292,23 @@ CLI でも同じ案内を標準エラーに出します（`baton pair …` が�
    **既定の送信先として保存**されます
 3. **設定の「既定の送信先」**で選ぶ（こちらも保存されます）
 
-![@ の補完候補](docs/screenshot-0.6.2-01-mention.png)
-
-![@ で一時指定して送る](docs/screenshot-0.6.3-01-send-row.png)
-
 - **本文の `@Bot名` がそのまま宛先**になります。既定の送信先があっても `@alice @bob …` のように
   二重に付けず、本文からは `@Bot名` を除いて送るので、ホストに届く本文に `@` は残りません。
   送信行に出す宛先と実際に送る宛先は同じ値です（`@bob status` は status の操作で、宛先は bob）。
 - **`@` の宛先はその送信だけ**に使われ、`default_bot` には保存しません。
   送信に成功すると既定の送信先に戻ります（既定が未設定なら未設定に戻ります）。送信に失敗したときは戻しません。
-
-![@ で送ったあと（既定の送信先に戻る）](docs/screenshot-0.6.3-02-after-send.png)
 - `Tab` 補完は、候補が 1 件なら確定（末尾に空白）、複数なら共通前方一致まで伸ばし、
   それ以上は `Tab` ごとに次の候補へ巡回します。候補が無いときや `@` が無いときは、既定の `Tab` を奪いません。
 - 一覧・設定で選んだ Bot は `default_bot` に保存され、次からは素の文でその Bot に届きます。
 - **未設定のまま素の文を送ろうとすると、どこにも送らずに案内を出します。**
-
-![選択中の表示](docs/screenshot-0.6.1-04-selected.png)
-
-![送信先が未設定のときの案内](docs/screenshot-0.6.1-02-guidance.png)
-
 - 設定の「既定の送信先」は「未設定」に戻せます（選択をやめる）。
 - **着信通知も既定なし**です。設定の「監視する Bot（着信通知）」を選ぶまで通知しません。
 - CLI の `baton send` は `--to <Bot名>` が必須です（既定はありません）。
 - 0.6.0 以前に `watch_bot` を設定している場合は、その値がそのまま使われます（勝手に書き換えません）。
 
-![設定の「既定の送信先」](docs/screenshot-0.6.1-03-settings.png)
-
 ## 設定
 
-窓右上の歯車、または `Ctrl+,` / `⌘,` で設定を開きます。
+右上の「設定」ボタン、または `Ctrl+,` / `⌘,` で設定を開きます。
 設定は**窓全体の画面**で、上に「← 戻る」、下に固定の「キャンセル / 保存」があります。
 
 | 項目 | 既定 | 内容 |
@@ -377,22 +375,27 @@ UI とアプリ自身の文言は **日本語 / English / 简体中文** の 3 �
 
 ## 更新（v0.5.1 以降）
 
-![更新の確認](docs/screenshot-0.6.0-06-update.png)
+![更新の確認](docs/screenshot-0.7.0-09-update-available.png)
 
-（画面の「Baton v0.6.99」は試験用ハーネスのダミー版で、実在する版ではありません）
+（画面の「Baton v0.7.1」は試験用ハーネスのダミー版で、実在する版ではありません）
+
+- **v0.5.1 以降（Tauri 版の 0.6.x を含む）は自動更新で 0.7.0 に上がります。** 配信形式
+  （`latest.json` と署名）は 0.6.x と同じなので、入れ直しは不要です。
 
 - **自動**: 起動時と 6 時間ごとに確認します。「更新を自動で確認する」がオンのときは裏でダウンロードし、
-  「**Baton v0.6.1 の準備ができました** ［再起動して更新］」と知らせます。
+  「**Baton v0.7.1 の準備ができました** ［再起動して更新］」と知らせます。
   「次の起動時に自動で適用する」がオンなら、次に起動したときに反映されます。
 - **手動**: 設定の「更新」欄、またはコマンドパレットの「更新を確認」から。
   1. ［更新を確認］→ 新しい版があれば変更点（更新内容）が出る
   2. ［ダウンロードして更新］→ 進捗バー（途中で［キャンセル］できる）
   3. ［再起動して更新］
 
-![署名の検証に失敗したとき](docs/screenshot-0.6.0-07-update-error.png)
+![準備ができました](docs/screenshot-0.7.0-10-update-ready.png)
 
-- **署名の検証**: 更新ファイルの署名（`.sig`）を検証してから適用します。失敗したときは
+- **署名の検証**: 更新ファイルの署名（`.sig`）を `minisign-verify` で検証してから適用します。失敗したときは
   「署名の検証に失敗しました（配布物が壊れているか、改ざんされています）」と表示し、**適用しません**。
+- 適用方法は OS 別です（Windows: NSIS の `/UPDATE`、macOS: 同じボリューム内で rename、
+  Linux: `$APPIMAGE` を上書き）。
 - 配布側の仕組み: 更新マニフェストは Release の `latest.json`（プラットフォームごとの URL と署名入り）。
   Windows は `.exe`、macOS は `Baton.app.tar.gz`、Linux は `AppImage` を更新に使います。
 - **Linux の .deb は自分を差し替えられません**。新しい版が出ると「ダウンロードページを開く」で
@@ -435,7 +438,7 @@ rm -f ~/.config/autostart/*baton*
 **Linux（AppImage）**
 
 ```sh
-rm Baton_0.6.3_amd64.AppImage
+rm Baton_0.7.0_amd64.AppImage
 rm -rf ~/.config/baton
 rm -f ~/.config/autostart/*baton*
 ```
@@ -444,16 +447,21 @@ rm -f ~/.config/autostart/*baton*
 
 ## 既知の制約
 
-- GUI の実機確認は Windows / macOS が進行中です（CI はビルド・バンドルと CLI の 3 OS 実機 E2E、
-  GUI スモークまで）。本 README の画面写真は Linux 上の GUI ハーネス（模擬ホスト）で撮影したものです。
+- GUI は egui の画面試験（3OS・AccessKit 経由）と、実機の起動・描画（Windows は WARP / macOS は Metal /
+  Linux は Vulkan のソフトウェア描画）まで確認しています。本 README の画面写真は Linux 上の GUI
+  ハーネス（模擬ホスト）で撮影したものです。
+- **Linux の GUI は現行版で glibc 2.43 以降が必要**です（上の「動作環境」参照）。次の版で引き下げる予定です。
 - Linux のホットキーは X11 のみ。Wayland では `baton-desktop --show` を使ってください。
 - ビルドは署名していません（SmartScreen / Gatekeeper の警告が出ます）。
 
 ## 開発
 
 - アプリ本体（ライブラリ + CLI）: [app/](app/) — 構成・ビルド・試験は [app/README.md](app/README.md)
-- GUI: [app/desktop/](app/desktop/)（Rust / Tauri v2）と [app/desktop/ui/](app/desktop/ui/)（React / Vite / Tailwind / shadcn/ui）
-- 画面写真の撮影手順: `app/desktop/scripts/screenshots`（1 コマンドで全状態）
+- GUI: [app/desktop-egui/](app/desktop-egui/)（Rust / egui 0.38 + eframe、描画は wgpu）。Tauri 版の
+  [app/desktop/](app/desktop/) は v0.6.3 で凍結
+- インストーラ生成: [app/desktop-egui/bundler-driver/](app/desktop-egui/bundler-driver/)（`tauri-bundler` をビルド時だけ使う）
+- 画面試験: [`.github/workflows/egui-smoke.yml`](.github/workflows/egui-smoke.yml)（egui_kittest・3OS）
+- 画面写真の撮影手順: `app/desktop-egui/scripts/shots.mjs`（1 コマンドで全状態）
 - プロトコル: [app/PROTOCOL.md](app/PROTOCOL.md)
 - 配布 CI: [`.github/workflows/release.yml`](.github/workflows/release.yml)（`v*` タグで各 OS をビルドして Release 添付）
 - scoop manifest: [packaging/scoop/](packaging/scoop/)
@@ -461,10 +469,10 @@ rm -f ~/.config/autostart/*baton*
 
 ```sh
 # CLI だけビルド
-cargo build --release --locked
+cargo build --release --locked --manifest-path app/Cargo.toml
 
-# GUI（要 Node 20+ / Tauri の前提パッケージ）
-cd desktop/ui && npm ci && cd .. && npx tauri build
+# GUI（追加の前提パッケージは不要。Linux は libxkbcommon-dev / libwayland-dev など）
+cargo build --release --manifest-path app/desktop-egui/Cargo.toml
 ```
 
 ライセンス: MIT（`app/Cargo.toml` の `license`）。
