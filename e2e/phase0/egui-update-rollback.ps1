@@ -56,6 +56,8 @@ function AppExe {
 function Control([string]$cmd) {
   $client = New-Object System.Net.Sockets.TcpClient
   try {
+    $client.ReceiveTimeout = 5000
+    $client.SendTimeout = 5000
     $client.Connect("127.0.0.1", 41791)
     $stream = $client.GetStream()
     $writer = New-Object System.IO.StreamWriter($stream)
@@ -125,7 +127,10 @@ try {
   $configPath = Join-Path $configDir "config.json"
 
   # ── A. インストール先を書き込み不可にして更新する ─────
-  $setup = Start-Process -FilePath $old -ArgumentList "/S" -Wait -PassThru
+  Show "A: install the old version"
+  $setup = Start-Process -FilePath $old -ArgumentList "/S" -PassThru
+  $null = Wait-Process -Id $setup.Id -Timeout 120 -ErrorAction SilentlyContinue
+  if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Seconds 2
   $exe = AppExe
   if ($null -eq $exe) { Fail "A: 古い版がインストールされない" }
@@ -205,7 +210,10 @@ try {
   Show "A: PASS"
 
   # ── B. 新しい exe が壊れている状況（退避から戻す）──
-  $setup = Start-Process -FilePath $old -ArgumentList "/S" -Wait -PassThru
+  Show "B: install the old version"
+  $setup = Start-Process -FilePath $old -ArgumentList "/S" -PassThru
+  $null = Wait-Process -Id $setup.Id -Timeout 120 -ErrorAction SilentlyContinue
+  if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Seconds 2
   $exe = AppExe
   if ($null -eq $exe) { Fail "B: 古い版がインストールされない" }
@@ -239,7 +247,13 @@ try {
   $env:BATON_E2E = "1"
   $env:BATON_CONFIG_DIR = $configDir
   $env:BATON_UPDATE_ENDPOINT = "http://127.0.0.1:$Port/latest.json"
-  $proc = Start-Process -FilePath $worker -ArgumentList @("--finish-update", $marker) -Wait -PassThru
+  Show "B: run the worker"
+  $proc = Start-Process -FilePath $worker -ArgumentList @("--finish-update", $marker) -PassThru
+  $null = Wait-Process -Id $proc.Id -Timeout 120 -ErrorAction SilentlyContinue
+  if (-not $proc.HasExited) {
+    Show "B: the worker did not exit in 120s; stopping it"
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+  }
   Start-Sleep -Seconds 1
   $restored = Sha $target
   $log = Join-Path ([System.IO.Path]::GetTempPath()) "baton-update.log"
