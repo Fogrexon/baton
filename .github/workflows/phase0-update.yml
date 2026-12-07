@@ -351,6 +351,7 @@ jobs:
             build-essential pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
             libgl1-mesa-dev libegl1 libvulkan1 mesa-vulkan-drivers \
+            libxkbcommon-x11-0 libx11-xcb1 libgl1 libegl1 \
             libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
             xvfb openbox x11-utils imagemagick ca-certificates
           sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2

@@ -110,8 +110,11 @@ done
 [ "$swapped" = "1" ] || { tail -50 "$WORK/app.log" | tee -a "$RESULT" >&2; fail "Tauri 0.6.3 が 0.7.0 に差し替わらない"; }
 show "swapped to 0.7.0: 1"
 
-pkill -f "Baton.app/Contents/MacOS/baton-desktop" 2>/dev/null || true
+# 差し替え直後は Tauri が新しい .app を再起動していることがある。残っていると
+# 単一インスタンスのロックを取り合って、こちらの起動が黙って終了する。確実に止める。
+pkill -9 -f "baton-desktop" 2>/dev/null || true
 sleep 2
+ps axww -o pid,command | grep -i "baton-desktop" | grep -v grep > "$WORK/ps-after-swap.txt" 2>&1 || true
 APP_PID=""
 
 BUNDLE_VERSION="$(plist_version "$APP")"
@@ -125,8 +128,29 @@ CONFIG_AFTER="$(sha "$CONFIG")"
 show "config after: $CONFIG_AFTER"
 
 # ── 差し替え後の .app が egui 0.7.0 として起動するか ─────
+# 差し替え後の .app が単体で起動できるかを先に見る（終了コードとログを残す）。
+codesign --verify --deep --strict "$APP" > "$WORK/codesign.txt" 2>&1 || true
+BATON_E2E=1 \
+BATON_CONFIG_DIR="$CONFIG_DIR" \
+BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
+"$APP/Contents/MacOS/baton-desktop" --show > "$WORK/probe.log" 2>&1 &
+PROBE=$!
+sleep 5
+if kill -0 "$PROBE" 2>/dev/null; then
+  show "probe: running after 5s"
+  kill "$PROBE" 2>/dev/null || true
+  wait "$PROBE" 2>/dev/null || true
+else
+  wait "$PROBE" 2>/dev/null
+  show "probe exited: $?"
+fi
+sleep 1
+pkill -9 -f "baton-desktop" 2>/dev/null || true
+sleep 1
+
 RUNNING="<none>"
 for attempt in 1 2 3; do
+  ps axww -o pid,command | grep -i "baton-desktop" | grep -v grep >> "$WORK/ps-attempts.txt" 2>&1 || true
   BATON_E2E=1 \
   BATON_CONFIG_DIR="$CONFIG_DIR" \
   BATON_UPDATE_ENDPOINT="http://127.0.0.1:$PORT/latest.json" \
