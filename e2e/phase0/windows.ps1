@@ -38,7 +38,12 @@ function Fail([string]$text) {
 
 function Sha([string]$path) {
   if (-not (Test-Path $path)) { return "<missing>" }
-  return (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLower()
+  try {
+    return (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLower()
+  } catch {
+    # 更新の差し替え中は exe が一瞬ロックされる。呼び側が「まだ」と分かる値を返す。
+    return "<unreadable>"
+  }
 }
 
 function Control([string]$cmd, [string]$arg) {
