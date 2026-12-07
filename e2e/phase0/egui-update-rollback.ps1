@@ -131,18 +131,46 @@ try {
   if ($null -eq $exe) { Fail "A: 古い版がインストールされない" }
   $dir = Split-Path $exe -Parent
   $before = Sha $exe
-  $configBefore = Sha $configPath
-  Show "A: installed $exe ($before)"
 
   $denied = $false
   try {
-    $null = icacls $dir /deny "${user}:(OI)(CI)(W)" 2>&1
-    $denied = $true
+    # 先にアプリを起動する（ディレクトリを書き込み不可にすると、exe の起動自体が
+    # Access denied になるため）。起動後は自動確認を止めておき、制御チャネルから
+    # check → download を送って、書き込み不可の状態で適用させる。
+    $config = Get-Content $configPath -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    if ($null -eq $config) { $config = [ordered]@{} }
+    $config.update_check = $false
+    $config.update_apply = $true
+    $config | ConvertTo-Json -Depth 6 | Set-Content -Path $configPath -Encoding utf8
+    $configBefore = Sha $configPath
+    Show "A: installed $exe ($before)"
+
     $env:BATON_E2E = "1"
     $env:BATON_CONFIG_DIR = $configDir
     $env:BATON_UPDATE_ENDPOINT = "http://127.0.0.1:$Port/latest.json"
     $app = Start-Process -FilePath $exe -ArgumentList "--show" `
       -RedirectStandardOutput (Join-Path $Work "a-app.log") -RedirectStandardError (Join-Path $Work "a-app.err") -PassThru
+    $up = $false
+    for ($i = 0; $i -lt 60; $i++) {
+      if ($null -ne (State)) { $up = $true; break }
+      Start-Sleep -Milliseconds 500
+    }
+    if (-not $up) { Fail "A: アプリが起動しない" }
+
+    $null = icacls $dir /deny "${user}:(OI)(CI)(W)" 2>&1
+    $denied = $true
+    $null = Control "check"
+    $available = $false
+    for ($i = 0; $i -lt 120; $i++) {
+      $state = State
+      if ($null -ne $state -and $null -ne $state.update -and $state.update.phase -eq "available") {
+        $available = $true
+        break
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    if (-not $available) { Fail "A: 更新が見つからない（available にならない）" }
+    $null = Control "download"
     $state = Wait-UpdateError 120
     $phase = if ($null -ne $state) { $state.update.phase } else { "<none>" }
     $message = if ($null -ne $state) { $state.update.message } else { "" }
