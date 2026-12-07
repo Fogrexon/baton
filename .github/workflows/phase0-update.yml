@@ -4,7 +4,7 @@ name: phase0-update
 #   - Windows: 0.6.0（Tauri/NSIS）の上に 0.7.0（egui/NSIS）を上書きし、
 #     アンインストール情報・設定と鍵・OS 連携を確かめる。さらに 0.6.0 の
 #     既存の自動更新経路（latest.json + 署名 → NSIS /UPDATE）で 0.7.0 を受け取れるか。
-#   - macOS: 0.7.0 と 0.7.0.1 の .app を作り、.app.tar.gz の差し替え
+#   - macOS: 0.7.0 と 0.7.1 の .app を作り、.app.tar.gz の差し替え
 #     （同一ボリューム内 rename・0755・差し替え後の起動）と quarantine / LSUIElement を見る。
 #   - Linux: 0.7.0 の AppImage / deb が生成できるか（サイズだけ）。
 #
@@ -149,16 +149,16 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/.phase0/Baton.app.tar.gz" -C "$(dirname "$app")" Baton.app
           ls -l "$GITHUB_WORKSPACE/.phase0/Baton.app.tar.gz"
 
-      - name: build 0.7.0.1 and sign the tar.gz
+      - name: build 0.7.1 and sign the tar.gz
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .phase0/feed .phase0/out2
-          sed -i '' 's/^version = "0.7.0"$/version = "0.7.0.1"/' app/desktop-egui/Cargo.toml
+          sed -i '' 's/^version = "0.7.0"$/version = "0.7.1"/' app/desktop-egui/Cargo.toml
           cargo build --release --manifest-path app/desktop-egui/Cargo.toml
           cp app/desktop-egui/target/release/baton-desktop .phase0/out2/baton-desktop
           ( cd .phase0/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
-              --out "$GITHUB_WORKSPACE/.phase0/out2" --target aarch64-apple-darwin --types app --version 0.7.0.1 )
+              --out "$GITHUB_WORKSPACE/.phase0/out2" --target aarch64-apple-darwin --types app --version 0.7.1 )
           app="$(find "$GITHUB_WORKSPACE/.phase0/out2" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           [ -n "$app" ] || { echo "::error::beta2 の Baton.app が無い"; exit 1; }
           tar -czf .phase0/feed/Baton.app.tar.gz -C "$(dirname "$app")" Baton.app
@@ -170,7 +170,7 @@ jobs:
           const fs = require("fs");
           const signature = fs.readFileSync(".phase0/feed/Baton.app.tar.gz.sig", "utf8").trim();
           const manifest = {
-            version: "0.7.0.1",
+            version: "0.7.1",
             notes: "Phase 0 の更新実証（macOS の swap）",
             pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
             platforms: { "darwin-aarch64": { signature, url: "http://127.0.0.1:8788/Baton.app.tar.gz" } },
@@ -185,7 +185,7 @@ jobs:
           set -euo pipefail
           beta="$(find "$GITHUB_WORKSPACE/.phase0/out" -name 'Baton.app' -maxdepth 4 -type d | head -n1)"
           bash e2e/phase0/macos.sh --bundle "$beta" --feed .phase0/feed --work "$GITHUB_WORKSPACE/.phase0/work" \
-            --version-now 0.7.0 --version-next 0.7.0.1 --port 8788
+            --version-now 0.7.0 --version-next 0.7.1 --port 8788
 
       - uses: actions/upload-artifact@v4
         if: always()
