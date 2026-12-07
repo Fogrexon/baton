@@ -49,10 +49,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: update-e2e-egui-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   setup:
     name: versions
@@ -89,6 +85,7 @@ jobs:
     name: windows egui self-update
     needs: setup
     runs-on: windows-latest
+    timeout-minutes: 40
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -178,6 +175,7 @@ jobs:
     name: macos egui self-update
     needs: setup
     runs-on: macos-latest
+    timeout-minutes: 40
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -261,6 +259,7 @@ jobs:
     name: linux egui self-update
     needs: setup
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

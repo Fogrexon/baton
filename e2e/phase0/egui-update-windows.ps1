@@ -55,7 +55,12 @@ function Control([string]$cmd, [string]$arg) {
   try {
     $client.ReceiveTimeout = 5000
     $client.SendTimeout = 5000
-    $client.Connect("127.0.0.1", 41791)
+    $connect = $client.BeginConnect("127.0.0.1", 41791, $null, $null)
+    if (-not $connect.AsyncWaitHandle.WaitOne(2000)) {
+      $client.Close()
+      return $null
+    }
+    $client.EndConnect($connect)
     $stream = $client.GetStream()
     $writer = New-Object System.IO.StreamWriter($stream)
     $writer.NewLine = "`n"
@@ -87,6 +92,21 @@ function Wait-State([int]$seconds, [scriptblock]$predicate) {
 }
 
 # 入っている exe に版を聞く（製品の --update-probe。壊れた/書き込み途中なら空）。
+function Wait-Server([int]$seconds) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $deadline) {
+    try {
+      $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/latest.json" `
+        -UseBasicParsing -TimeoutSec 5
+      if ($response.StatusCode -eq 200) { return $true }
+    } catch {
+      # まだ立ち上がっていない
+    }
+    Start-Sleep -Milliseconds 300
+  }
+  return $false
+}
+
 function Probe-Version([string]$path) {
   $out = Join-Path $Work ("probe-" + [guid]::NewGuid().ToString("N") + ".txt")
   $err = "$out.err"
@@ -172,6 +192,9 @@ Show "endpoint: $env:BATON_UPDATE_ENDPOINT"
 $server = Start-Process -FilePath "node" -ArgumentList @((Join-Path $PSScriptRoot "serve.mjs"), $FeedDir, "$Port") `
   -PassThru -RedirectStandardOutput (Join-Path $Work "serve.log") -RedirectStandardError (Join-Path $Work "serve.err")
 try {
+  if (-not (Wait-Server 30)) { Fail "配信サーバーが上がらない（port $Port）" }
+  Show "stage: server ready"
+
   # 古い版を起動する（自動確認は切ってあるので、ここでは更新は走らない）。
   Start-Process -FilePath $exe -ArgumentList "--show" `
     -RedirectStandardOutput (Join-Path $Work "app.log") -RedirectStandardError (Join-Path $Work "app.err") | Out-Null
@@ -188,8 +211,10 @@ try {
   }
   $oldObserved = "$($before.version)"
   Show "old version observed (control): $oldObserved"
+  Show "stage: old observed"
 
   # 2. 明示的に確認 → 取得。固定 sleep ではなく状態で待つ。
+  Show "stage: requesting check"
   $null = Control "check" $null
   $available = $null
   $deadline = (Get-Date).AddSeconds(90)
@@ -206,6 +231,7 @@ try {
   if ($null -eq $available) { Fail "更新が available にならない" }
   Show ("update available: " + $available.update.version)
 
+  Show "stage: requesting download"
   $null = Control "download" $null
   # 3. 適用後の exe が本当に新版か（終了コードや登録版ではなく実物で）待つ。
   $probeVersion = ""
@@ -224,6 +250,7 @@ try {
   }
   if ($probeVersion -ne $NewVersion) { Fail "入っている exe が ${NewVersion} にならない（probe='${probeVersion}'）" }
   Show "installed exe probe: $probeVersion"
+  Show "stage: installed exe is the new one"
 
   # 4. 登録版（補助）と設定。
   $regAfter = InstalledRows
@@ -253,6 +280,7 @@ try {
   if ($null -eq $after) { Fail "$NewVersion が起動しない（制御チャネルが応答しない）" }
   $newObserved = "$($after.version)"
   Show "new version observed (control): $newObserved"
+  Show "stage: new observed"
   Control "quit" $null | Out-Null
   Start-Sleep -Milliseconds 500
   Kill-App
