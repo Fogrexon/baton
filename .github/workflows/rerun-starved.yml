@@ -1,27 +1,47 @@
 name: rerun-starved
 
-# GitHub 側の macOS ランナー配布失敗で「runner 未割当のまま cancelled」になった job を、
-# 1 回だけ自動で再実行する。根拠と経緯は EVIDENCE/gui-smoke2.txt を参照。
-# 症状: steps=0 / runner_name 空 / 実行時間 15分02〜03秒で cancelled（2026-12-04 に 4 例）。
-# 再実行は「失敗した job + 依存 job」に限定する（build など成功 job は繰り返さない）。
-# Tauri 版の gui-smoke2（workflow と job）は廃止したので、監視対象は release だけ。
+# GitHub 側の macOS ランナーが割り当たらないまま cancelled になった job を、自動で拾い直す。
+#
+# 2 つの経路がある:
+#   1) workflow_run（release が attempt 1 で止まったときだけ）… 従来の救済
+#   2) schedule（20 分ごと）… attempt 2 以降も拾う。`gh run rerun <id> --failed` だけを行う
+#
+# 症状: steps=0 / runner_name 空 / 実行時間 15分02〜03秒で cancelled（2026-12-04 に 4 例、
+# 2026-12-09 の v0.7.4 では attempt 5 まで同じ状態が続いた）。
+# 再実行は「失敗した job + 依存 job」に限定する（成功した job は繰り返さない）。
 
 on:
   workflow_run:
     workflows: ["release"]
     types: [completed]
+  schedule:
+    # 20 分ごと。macOS ランナー未割当で止まった run を拾い直す。
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "再実行せず、拾う対象だけを出力する"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
   actions: write
 
+concurrency:
+  group: rerun-starved
+  cancel-in-progress: false
+
 jobs:
+  # ── 従来の経路: release が attempt 1 で止まったときだけ ──
   rerun:
-    # 1 回だけ（run_attempt == 1 のときだけ動く）。成功した run は対象外。
+    name: rescue attempt 1 (workflow_run)
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion != 'success' &&
       github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: detect jobs cancelled before a runner was assigned
         id: probe
@@ -54,7 +74,6 @@ jobs:
         shell: bash
         run: |
           echo "runner 未割当で取り消された job は無い。本当の失敗なので再実行しない。"
-          echo "run: ${{ github.event.workflow_run.html_url }}"
 
       - name: rerun the failed jobs once
         if: steps.probe.outputs.starved == 'true'
@@ -65,6 +84,130 @@ jobs:
           set -euo pipefail
           echo "runner 未割当で cancelled: ${{ steps.probe.outputs.names }}"
           echo "→ 失敗 job と依存 job を 1 回だけ再実行する"
-          gh run rerun "${{ github.event.workflow_run.id }}" \
-            --repo "${{ github.repository }}" --failed
+          gh run rerun "${{ github.event.workflow_run.id }}" --repo "${{ github.repository }}" --failed
           echo "rerun: ${{ github.event.workflow_run.html_url }}"
+
+  # ── 定期走査: 直近の release run を見て、attempt 上限まで拾い直す ──
+  sweep:
+    name: sweep recent release runs
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      # 再実行してよい上限（これ以上は人手で判断する）
+      MAX_ATTEMPT: "6"
+      # 1 回の走査で再実行する run の上限（暴走しないため）
+      MAX_RERUNS: "3"
+      # これより古い run は対象にしない
+      RECENT_HOURS: "24"
+      # dry_run のときに履歴（attempt ごとの runner 未割当）を出す件数
+      DIAGNOSTIC_RUNS: "5"
+      DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'true' || 'false' }}
+    steps:
+      - name: scan and rerun
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "dry_run=$DRY_RUN max_attempt=$MAX_ATTEMPT max_reruns=$MAX_RERUNS recent_hours=$RECENT_HOURS"
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import subprocess
+          import sys
+
+          repo = os.environ['REPO']
+          max_attempt = int(os.environ['MAX_ATTEMPT'])
+          max_reruns = int(os.environ['MAX_RERUNS'])
+          recent_hours = float(os.environ['RECENT_HOURS'])
+          diagnostic_runs = int(os.environ['DIAGNOSTIC_RUNS'])
+          dry = os.environ['DRY_RUN'] == 'true'
+
+          def gh_json(path):
+              result = subprocess.run(['gh', 'api', path], capture_output=True, text=True)
+              if result.returncode != 0:
+                  print(f'!! gh api failed: {path}: {result.stderr.strip()[:160]}')
+                  return None
+              try:
+                  return json.loads(result.stdout)
+              except Exception:
+                  return None
+
+          def starved_jobs(run_id, attempt):
+              """runner 未割当のまま cancelled になった job（steps が空 / runner_name が空）"""
+              data = gh_json(f'repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100') or {}
+              names = []
+              for job in data.get('jobs') or []:
+                  if (job.get('conclusion') == 'cancelled'
+                          and not (job.get('steps') or [])
+                          and not job.get('runner_name')):
+                      names.append(job['name'])
+              return names
+
+          runs = gh_json(f'repos/{repo}/actions/workflows/release.yml/runs?per_page=20&status=completed') or {}
+          items = runs.get('workflow_runs') or []
+          if not items:
+              print('対象なし（release run が見つからない）')
+              sys.exit(0)
+
+          now = datetime.datetime.now(datetime.timezone.utc)
+
+          def age_hours(stamp):
+              created = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+              return (now - created).total_seconds() / 3600
+
+          targets = []
+          for index, run in enumerate(items):
+              run_id = run['id']
+              attempt = run['run_attempt']
+              conclusion = run['conclusion']
+              age = age_hours(run['created_at'])
+              head = f"run {run_id} attempt={attempt} conclusion={conclusion} age={age:.1f}h"
+
+              if conclusion == 'success':
+                  print(f'{head} -> skip (success)')
+                  # dry_run では、その run が過去に runner 未割当で止まっていた事実も出す。
+                  if dry and index < diagnostic_runs:
+                      for previous in range(1, attempt):
+                          names = starved_jobs(run_id, previous)
+                          if names:
+                              print(f'    attempt {previous}: runner 未割当 cancelled = {", ".join(names)}')
+                  continue
+
+              if attempt >= max_attempt:
+                  print(f'{head} -> skip (attempt limit {max_attempt})')
+                  continue
+              if age > recent_hours:
+                  print(f'{head} -> skip (older than {recent_hours:.0f}h)')
+                  continue
+
+              names = starved_jobs(run_id, attempt)
+              if not names:
+                  print(f'{head} -> skip (no runner-starved job)')
+                  continue
+              print(f'{head} -> TARGET (starved: {", ".join(names)})')
+              targets.append(run_id)
+
+          if not targets:
+              print('対象なし')
+              sys.exit(0)
+
+          print(f'targets: {len(targets)} 件（1 回の走査で再実行するのは最大 {max_reruns} 件）')
+          failed = 0
+          for run_id in targets[:max_reruns]:
+              if dry:
+                  print(f'dry_run: would rerun {run_id} --failed')
+                  continue
+              result = subprocess.run(
+                  ['gh', 'run', 'rerun', str(run_id), '--failed'],
+                  capture_output=True, text=True,
+              )
+              print(f'rerun {run_id}: rc={result.returncode} {result.stderr.strip()[:120]}')
+              if result.returncode != 0:
+                  failed += 1
+          if len(targets) > max_reruns:
+              print(f'残り {len(targets) - max_reruns} 件は次の走査で拾う')
+          sys.exit(1 if failed else 0)
+          PY
