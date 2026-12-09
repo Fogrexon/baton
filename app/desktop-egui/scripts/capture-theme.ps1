@@ -112,20 +112,20 @@ $config = [ordered]@{
 }
 $config | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $ConfigDir "config.json") -Encoding utf8
 
-$app = $null
+$appProc = $null
 $checks = [ordered]@{}
 try {
   $env:BATON_E2E = "1"
   $env:BATON_CONFIG_DIR = $ConfigDir
   $env:WIN_DEV_NO_AUTOHIDE = "1"
   Set-Theme 0
-  $app = Start-Process -FilePath $App -ArgumentList "--show" -PassThru
+  $appProc = Start-Process -FilePath $App -ArgumentList "--show" -PassThru
   $deadline = (Get-Date).AddSeconds(30)
   $hwnd = [IntPtr]::Zero
   while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 250
-    $app.Refresh()
-    if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $app.MainWindowHandle; break }
+    $appProc.Refresh()
+    if ($appProc.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $appProc.MainWindowHandle; break }
   }
   if ($hwnd -eq [IntPtr]::Zero) { throw "the app window did not appear" }
   [Win32Visual]::SetForegroundWindow($hwnd) | Out-Null
@@ -218,8 +218,8 @@ try {
   Write-Host ("RESULT: FAIL " + $_.Exception.Message)
   exit 1
 } finally {
-  if ($null -ne $app) {
-    try { $app.Kill() } catch {}
+  if ($null -ne $appProc) {
+    try { $appProc.Kill() } catch {}
   }
   try { $form.Close(); $form.Dispose() } catch {}
   if ($hadValue) { Set-Theme $oldValue } else {
