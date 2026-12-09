@@ -33,10 +33,32 @@ using System.Runtime.InteropServices;
 public struct RECT { public int Left, Top, Right, Bottom; }
 public struct POINT { public int X, Y; }
 public class Win32Visual {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+
+  // プロセスの可視ウインドウのうち、クライアントが一番大きいものを返す。
+  public static IntPtr FindLargest(int pid) {
+    IntPtr best = IntPtr.Zero; int bestArea = 0;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != (uint)pid) return true;
+      if (!IsWindowVisible(h)) return true;
+      RECT r; if (!GetClientRect(h, out r)) return true;
+      int area = (r.Right - r.Left) * (r.Bottom - r.Top);
+      if (area > bestArea) { bestArea = area; best = h; }
+      return true;
+    }, IntPtr.Zero);
+    return best;
+  }
 }
 "@
 
@@ -128,10 +150,18 @@ try {
   $hwnd = [IntPtr]::Zero
   while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 250
-    $appProc.Refresh()
-    if ($appProc.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $appProc.MainWindowHandle; break }
+    $candidate = [Win32Visual]::FindWindow($null, "Baton")
+    if ($candidate -eq [IntPtr]::Zero) { $candidate = [Win32Visual]::FindLargest($appProc.Id) }
+    if ($candidate -ne [IntPtr]::Zero) {
+      $rect = New-Object RECT
+      if ([Win32Visual]::GetClientRect($candidate, [ref]$rect)) {
+        $area = ($rect.Right - $rect.Left) * ($rect.Bottom - $rect.Top)
+        if ($area -ge 100000) { $hwnd = $candidate; break }
+      }
+    }
   }
-  if ($hwnd -eq [IntPtr]::Zero) { throw "the app window did not appear" }
+  if ($hwnd -eq [IntPtr]::Zero) { throw "the app window did not appear (a visible window with a real client area)" }
+  [Win32Visual]::ShowWindow($hwnd, 5) | Out-Null
   Write-Host ("HWND=" + $hwnd + " pid=" + $appProc.Id + " exited=" + $appProc.HasExited)
   $wr = New-Object RECT
   if ([Win32Visual]::GetWindowRect($hwnd, [ref]$wr)) {
