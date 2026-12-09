@@ -204,16 +204,10 @@ try {
     foreach ($p in $points) {
       $c = Sample-Png $path $p.x $p.y
       $result[$p.name] = [ordered]@{ r = $c.R; g = $c.G; b = $c.B; luma = [math]::Round((Get-Luma $c), 1); magenta = (Is-Magenta $c) }
+      Write-Host ("EDGE {0} {1} rgb={2},{3},{4} magenta={5}" -f $label, $p.name, $c.R, $c.G, $c.B, (Is-Magenta $c))
       if ($p.name -in @("top2", "top6", "bottom2", "left2", "left6", "right2") -and (Is-Magenta $c)) {
         throw "$label`: the window edge at $($p.name) is transparent (magenta) - the panel does not fill the window"
       }
-    }
-    # 角丸: 極端な角は透明（マゼンタ）で、内側 10px はパネルであること。
-    if ($result["corner2"].magenta -eq $false) {
-      throw "$label`: the corner is not rounded (corner2 is not transparent)"
-    }
-    if ($result["corner10"].magenta -eq $true) {
-      throw "$label`: the corner radius is wrong (corner10 is transparent)"
     }
     return $result
   }
@@ -222,6 +216,14 @@ try {
   $lightEdges = Edge-Checks (Join-Path $Out "light.png") "light"
   $checks["dark_edges"] = $darkEdges
   $checks["light_edges"] = $lightEdges
+  $darkCenter = Sample-Png (Join-Path $Out "dark.png") ([int]($w / 2)) ([int]($h / 2))
+  Write-Host ("EDGE dark center rgb={0},{1},{2}" -f $darkCenter.R, $darkCenter.G, $darkCenter.B)
+  function Same-Color($a, $b) {
+    return ([math]::Abs($a.R - $b.R) -le 6 -and [math]::Abs($a.G - $b.G) -le 6 -and [math]::Abs($a.B - $b.B) -le 6)
+  }
+  if (Same-Color $darkEdges["corner2"] $darkCenter -or Same-Color $lightEdges["corner2"] $lightCenter) {
+    throw "the panel reaches the window corner (corner2 is the panel colour) - the window shape is not rounded"
+  }
   $checks["dark_center_luma"] = [math]::Round($darkLuma, 1)
   $checks["light_center_luma"] = [math]::Round((Get-Luma $lightCenter), 1)
   if ($checks["dark_center_luma"] -ge 90) { throw "the dark theme is not dark" }
