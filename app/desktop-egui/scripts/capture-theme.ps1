@@ -34,6 +34,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 public struct POINT { public int X, Y; }
 public class Win32Visual {
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
@@ -61,9 +62,12 @@ function Is-Magenta([System.Drawing.Color]$c) {
 }
 function Capture-Png([string]$path, [IntPtr]$hwnd) {
   $rect = New-Object RECT
-  if (-not [Win32Visual]::GetClientRect($hwnd, [ref]$rect)) { throw "GetClientRect failed" }
+  if (-not [Win32Visual]::GetClientRect($hwnd, [ref]$rect)) { throw "GetClientRect failed (hwnd=$hwnd)" }
   $w = $rect.Right - $rect.Left
   $h = $rect.Bottom - $rect.Top
+  if ($w -le 0 -or $h -le 0) {
+    throw "bad client rect: hwnd=$hwnd left=$($rect.Left) top=$($rect.Top) right=$($rect.Right) bottom=$($rect.Bottom)"
+  }
   $origin = New-Object POINT
   $origin.X = 0; $origin.Y = 0
   if (-not [Win32Visual]::ClientToScreen($hwnd, [ref]$origin)) { throw "ClientToScreen failed" }
@@ -128,6 +132,13 @@ try {
     if ($appProc.MainWindowHandle -ne [IntPtr]::Zero) { $hwnd = $appProc.MainWindowHandle; break }
   }
   if ($hwnd -eq [IntPtr]::Zero) { throw "the app window did not appear" }
+  Write-Host ("HWND=" + $hwnd + " pid=" + $appProc.Id + " exited=" + $appProc.HasExited)
+  $wr = New-Object RECT
+  if ([Win32Visual]::GetWindowRect($hwnd, [ref]$wr)) {
+    Write-Host ("WINDOW_RECT=" + $wr.Left + "," + $wr.Top + "," + $wr.Right + "," + $wr.Bottom)
+  } else {
+    Write-Host "WINDOW_RECT=<failed>"
+  }
   [Win32Visual]::SetForegroundWindow($hwnd) | Out-Null
   Start-Sleep -Milliseconds 800
 
