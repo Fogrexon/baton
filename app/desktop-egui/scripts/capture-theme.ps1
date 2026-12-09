@@ -145,7 +145,9 @@ try {
   $env:BATON_CONFIG_DIR = $ConfigDir
   $env:WIN_DEV_NO_AUTOHIDE = "1"
   Set-Theme 0
-  $appProc = Start-Process -FilePath $App -ArgumentList "--show" -PassThru
+  $appProc = Start-Process -FilePath $App -ArgumentList "--show" `
+    -RedirectStandardOutput (Join-Path $Out "app.out") `
+    -RedirectStandardError (Join-Path $Out "app.err") -PassThru
   $deadline = (Get-Date).AddSeconds(30)
   $hwnd = [IntPtr]::Zero
   while ((Get-Date) -lt $deadline) {
@@ -254,6 +256,21 @@ try {
   Write-Host ("PANEL: {0}x{1} (client {2}x{3})" -f $checks["panel_width"], $checks["panel_height"], $w, $h)
   Write-Host ("SHOT_DARK=" + (Join-Path $Out "dark.png"))
   Write-Host ("SHOT_LIGHT=" + (Join-Path $Out "light.png"))
+  # アプリの起動ログ（egui の raw.system_theme とレジストリの実測）を出す。
+  $appErr = Join-Path $Out "app.err"
+  if (Test-Path $appErr) {
+    Get-Content $appErr | Where-Object { $_ -match "system theme" } | ForEach-Object { Write-Host ("APP_LOG: " + $_) }
+  }
+  # 画像そのものをログから取り出せるように base64 で出す（60k 文字ずつ）。
+  foreach ($name in @("dark", "light")) {
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "$name.png"))
+    $b64 = [Convert]::ToBase64String($bytes)
+    Write-Host ("PNG_B64_" + $name.ToUpper() + "_BEGIN")
+    for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+      Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
+    }
+    Write-Host ("PNG_B64_" + $name.ToUpper() + "_END")
+  }
   exit 0
 } catch {
   Write-Host ("RESULT: FAIL " + $_.Exception.Message)
