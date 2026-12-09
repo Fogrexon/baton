@@ -486,7 +486,7 @@ impl UiModel {
         let height = self.desired_height(&ctx);
         self.apply_height(&ctx, height);
 
-        let rect = ui.max_rect().shrink(6.0);
+        let rect = theme::panel_rect(ui.max_rect());
         theme::fill_rounded(ui, rect, theme::RADIUS_PANEL, self.palette.bg);
         ui.painter().rect_stroke(
             rect,
@@ -494,7 +494,7 @@ impl UiModel {
             Stroke::new(1.0, self.palette.border),
             egui::StrokeKind::Inside,
         );
-        let inner = rect.shrink(14.0);
+        let inner = theme::panel_inner(rect);
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
         match self.screen.clone() {
             Screen::Palette => self.ui_palette(&mut child, &mut actions, now),

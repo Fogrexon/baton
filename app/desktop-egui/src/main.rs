@@ -222,6 +222,11 @@ struct BatonApp {
     boundary: Option<String>,
     /// 試験用: 次の描画で 1 回だけ panic する（制御チャネル `crash`）。
     crash_once: bool,
+    /// 設定のテーマ/アクセント（`system` の追従に使う）。
+    theme_choice: Option<String>,
+    accent_choice: Option<String>,
+    /// いま適用しているシステムのライト/ダーク。
+    system_dark: Option<bool>,
 }
 
 impl BatonApp {
@@ -236,6 +241,18 @@ impl BatonApp {
             .unwrap_or_else(|_| "-".to_string());
         let renderer = adapter_label(cc);
 
+        let theme_choice = config.theme.clone();
+        let accent_choice = config.accent.clone();
+        // 実測用: egui が拾った値とレジストリの値を 1 行残す（Windows で確認する）。
+        let egui_theme = cc.egui_ctx.input(|input| input.raw.system_theme);
+        let registry_dark = platform::system_dark();
+        eprintln!(
+            "baton: system theme: egui={egui_theme:?} registry_dark={registry_dark:?}"
+        );
+        let system_dark = Some(theme::system_is_dark(
+            registry_dark,
+            egui_theme.map(|theme| theme == egui::Theme::Dark),
+        ));
         let palette = palette_for(config.theme.as_deref(), config.accent.as_deref(), &cc.egui_ctx);
         if let Some(code) = config.language.as_deref() {
             baton::lang::set_override(baton::lang::Lang::parse(code));
@@ -322,6 +339,9 @@ impl BatonApp {
             corners_done: false,
             boundary: None,
             crash_once: false,
+            theme_choice,
+            accent_choice,
+            system_dark,
         };
         // 前回の適用が失敗して旧版に戻った場合、UI に「更新に失敗しました」を出す。
         if std::env::var("BATON_UPDATE_FAILED").ok().as_deref() == Some("1") {
@@ -435,6 +455,9 @@ impl BatonApp {
         baton::lang::set_override(baton::lang::Lang::parse(&draft.language));
         self.ui.set_language(&draft.language);
         self.updater.relocalize();
+        self.theme_choice = Some(draft.theme.clone());
+        self.accent_choice = Some(draft.accent.clone());
+        self.system_dark = Some(current_system_dark(ctx));
         self.ui.palette = palette_for(Some(&draft.theme), Some(&draft.accent), ctx);
 
         // 送信先: 既定を保存し、いま未設定ならそれを使う。
@@ -720,6 +743,22 @@ impl BatonApp {
         }
     }
 
+    /// `system` のとき、OS のライト/ダーク変更に追従する（200ms ごとの logic で見る）。
+    fn follow_system_theme(&mut self, ctx: &egui::Context) {
+        if !theme::follows_system(self.theme_choice.as_deref()) {
+            return;
+        }
+        let dark = current_system_dark(ctx);
+        if self.system_dark == Some(dark) {
+            return;
+        }
+        self.system_dark = Some(dark);
+        // 次のフレームで `UiModel::show` が theme::apply する。
+        self.ui.palette = theme::palette(Some("system"), Some(dark))
+            .with_accent(self.accent_choice.as_deref());
+        ctx.request_repaint();
+    }
+
     /// 更新の状態を取り込み、自動の確認・取得を進める。
     fn drive_updater(&mut self, ctx: &egui::Context) {
         if self.auto.due() && !self.updater.busy() {
@@ -788,7 +827,7 @@ impl BatonApp {
     /// エラーバウンダリのフォールバック画面。
     fn ui_boundary(&mut self, ui: &mut egui::Ui) {
         let palette = self.ui.palette;
-        let rect = ui.max_rect().shrink(6.0);
+        let rect = theme::panel_rect(ui.max_rect());
         theme::fill_rounded(ui, rect, theme::RADIUS_PANEL, palette.bg);
         ui.painter().rect_stroke(
             rect,
@@ -796,7 +835,7 @@ impl BatonApp {
             egui::Stroke::new(1.0, palette.border),
             egui::StrokeKind::Inside,
         );
-        let inner = rect.shrink(26.0);
+        let inner = rect.shrink(theme::PANEL_PADDING + 12.0);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         child.add_space(14.0);
         child.label(
@@ -846,13 +885,17 @@ impl BatonApp {
     }
 }
 
+fn current_system_dark(ctx: &egui::Context) -> bool {
+    let egui = ctx.input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
+    theme::system_is_dark(platform::system_dark(), egui)
+}
+
 fn palette_for(
     theme: Option<&str>,
     accent: Option<&str>,
     ctx: &egui::Context,
 ) -> theme::Palette {
-    let system_dark = ctx.input(|input| input.raw.system_theme.map(|theme| theme == egui::Theme::Dark));
-    theme::palette(theme, system_dark).with_accent(accent)
+    theme::palette(theme, Some(current_system_dark(ctx))).with_accent(accent)
 }
 
 fn ui_time(ctx: &egui::Context) -> f64 {
@@ -906,6 +949,7 @@ impl eframe::App for BatonApp {
         }
         self.handle_control(ctx);
         self.drain_events(ctx);
+        self.follow_system_theme(ctx);
 
         // フォーカスを失ったら隠す（試験では WIN_DEV_NO_AUTOHIDE=1 で無効）。
         let focused = ctx.input(|input| input.viewport().focused);

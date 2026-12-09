@@ -354,10 +354,48 @@ pub fn unify_window_corners(frame: &eframe::Frame) {
     if result != 0 {
         eprintln!("baton: cannot disable the DWM rounded corners: HRESULT {result}");
     }
+
+    // 透明なウインドウの外周に残る 1px の DWM 枠を消す（Windows 11）。
+    // Windows 10 では属性が無いので失敗するだけで、他に影響しない。
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+    let border = DWMWA_COLOR_NONE;
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&border) as u32,
+        )
+    };
+    if result != 0 {
+        eprintln!("baton: cannot remove the DWM border colour: HRESULT {result}");
+    }
 }
 
 #[cfg(not(windows))]
 pub fn unify_window_corners(_frame: &eframe::Frame) {}
+
+/// Windows の OS テーマ（ライト/ダーク）。レジストリの AppsUseLightTheme を読む。
+/// 1 = ライト、0 = ダーク。読めなければ None（egui の値に任せる）。
+#[cfg(windows)]
+pub fn system_dark() -> Option<bool> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            KEY_READ,
+        )
+        .ok()?;
+    let value: u32 = key.get_value("AppsUseLightTheme").ok()?;
+    Some(value == 0)
+}
+
+#[cfg(not(windows))]
+pub fn system_dark() -> Option<bool> {
+    None
+}
 
 /* ---------------- 単一インスタンス ---------------- */
 

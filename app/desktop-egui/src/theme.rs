@@ -7,6 +7,31 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke};
 /// パネルの角丸。**窓の角丸はこれ 1 つだけ**（OS 側の丸めは
 /// Windows で明示的に切る。`platform::unify_window_corners`）。
 pub const RADIUS_PANEL: u8 = 14;
+/// ウインドウ端から本文までの余白。パネルの背景・枠は**ウインドウ全面**に描き、
+/// 本文だけをこの分だけ内側に置く（端に透明な帯を作らない）。
+pub const PANEL_PADDING: f32 = 20.0;
+
+/// システムのライト/ダークを決める。Windows のレジストリ値を最優先し、
+/// 無ければ egui が拾った値、どちらも無ければダーク。
+pub fn system_is_dark(registry: Option<bool>, egui: Option<bool>) -> bool {
+    registry.or(egui).unwrap_or(true)
+}
+
+/// `system`（または未指定）のとき OS のテーマに追従する。
+pub fn follows_system(theme: Option<&str>) -> bool {
+    matches!(theme, None | Some("system"))
+}
+
+/// パネルの背景・枠を描く矩形。ウインドウのクライアント領域と一致させる
+/// （以前は 6px 内側に縮めていたため、角丸の外側に透明な帯が見えていた）。
+pub fn panel_rect(max: egui::Rect) -> egui::Rect {
+    max
+}
+
+/// パネルの本文を置く矩形。
+pub fn panel_inner(max: egui::Rect) -> egui::Rect {
+    max.shrink(PANEL_PADDING)
+}
 pub const RADIUS_ROW: u8 = 8;
 pub const RADIUS_BADGE: u8 = 6;
 
@@ -191,6 +216,36 @@ mod tests {
         assert!(palette(Some("system"), None).dark);
         assert!(palette(Some("system"), Some(true)).dark);
         assert!(!palette(None, Some(false)).dark);
+    }
+
+    #[test]
+    fn system_theme_prefers_the_registry_and_falls_back_to_dark() {
+        // Windows のレジストリが最優先。
+        assert!(!system_is_dark(Some(false), Some(true)));
+        assert!(system_is_dark(Some(true), Some(false)));
+        // レジストリが無ければ egui の値。
+        assert!(!system_is_dark(None, Some(false)));
+        assert!(system_is_dark(None, Some(true)));
+        // どちらも無ければダーク。
+        assert!(system_is_dark(None, None));
+    }
+
+    #[test]
+    fn only_system_follows_the_os_theme() {
+        assert!(follows_system(None));
+        assert!(follows_system(Some("system")));
+        assert!(!follows_system(Some("light")));
+        assert!(!follows_system(Some("dark")));
+    }
+
+    #[test]
+    fn the_panel_fills_the_window_and_only_the_content_is_inset() {
+        let max = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 420.0));
+        // 背景・枠はウインドウ全面（端に透明な帯を作らない）。
+        assert_eq!(panel_rect(max), max);
+        let inner = panel_inner(max);
+        assert_eq!(inner.width(), 800.0 - PANEL_PADDING * 2.0);
+        assert_eq!(inner.height(), 420.0 - PANEL_PADDING * 2.0);
     }
 
     #[test]
