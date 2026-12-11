@@ -44,6 +44,7 @@ public class Win32Visual {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern int GetWindowRgn(IntPtr hWnd, IntPtr hRgn);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -101,6 +102,16 @@ function Get-PeSubsystem([string]$path) {
   $lfanew = [BitConverter]::ToInt32($bytes, 0x3C)
   $optional = $lfanew + 4 + 20
   return [BitConverter]::ToUInt16($bytes, $optional + 68)
+}
+
+# 窓に region が付いているか。
+function Has-Region([IntPtr]$hwnd) {
+  $rgn = [Win32Visual]::CreateRectRgn(0, 0, 1, 1)
+  try {
+    return ([Win32Visual]::GetWindowRgn($hwnd, $rgn) -ne 0)
+  } finally {
+    [void][Win32Visual]::DeleteObject($rgn)
+  }
 }
 
 # 窓の実形状（region）を測る。角丸の半径は「上辺/左辺で内側が始まる座標」で見る。
@@ -323,17 +334,25 @@ try {
 
   $darkLuma = Wait-Theme (Join-Path $Out "dark.png") "dark" $hwnd 15
   if ($null -eq $darkLuma) { throw "the app did not start in the dark theme" }
+  # 窓のサイズが落ち着いてから撮り直す（遷移中の 1px を掴まない）。
+  Start-Sleep -Milliseconds 400
+  $darkSize = Capture-Png (Join-Path $Out "dark.png") $hwnd
 
   Set-Theme 1
   $lightLuma = Wait-Theme (Join-Path $Out "light.png") "light" $hwnd 20
   if ($null -eq $lightLuma) { throw "the app did not follow the light theme" }
   # 安定した画像を 1 枚撮り直す。
   Start-Sleep -Milliseconds 400
-  $script:captureSize = Capture-Png (Join-Path $Out "light.png") $hwnd
-  $lightCenter = Sample-Png (Join-Path $Out "light.png") ([int]($script:captureSize.width / 2)) ([int]($script:captureSize.height / 2))
+  $lightSize = Capture-Png (Join-Path $Out "light.png") $hwnd
+  $lightCenter = Sample-Png (Join-Path $Out "light.png") ([int]($lightSize.width / 2)) ([int]($lightSize.height / 2))
 
-  $w = $script:captureSize.width
-  $h = $script:captureSize.height
+  Write-Host ("SHOT_SIZE dark={0}x{1} light={2}x{3}" -f $darkSize.width, $darkSize.height, $lightSize.width, $lightSize.height)
+  if ($darkSize.width -ne $lightSize.width -or $darkSize.height -ne $lightSize.height) {
+    throw "the window changed size between the two shots ($($darkSize.width)x$($darkSize.height) vs $($lightSize.width)x$($lightSize.height))"
+  }
+  $script:captureSize = $lightSize
+  $w = $lightSize.width
+  $h = $lightSize.height
   $checks["client"] = "$w x $h"
 
   function Edge-Checks([string]$path, [string]$label) {
@@ -381,6 +400,19 @@ try {
   if ($checks["dark_center_luma"] -ge 90) { throw "the dark theme is not dark" }
   if ($checks["light_center_luma"] -le 140) { throw "the light theme is not light" }
 
+  # 窓の実形状（角丸 region）が描画の弧と同じ半径・同じ位置かを数値で確かめる。
+  $script:clientWidth = $w
+  $script:clientHeight = $h
+  $scale = [Win32Visual]::GetDpiForWindow($hwnd) / 96.0
+  # theme::RADIUS_PANEL（14 論理px）を物理ピクセルへ。
+  $expectRadius = [int][Math]::Round(14 * $scale)
+  $checks["region"] = Measure-Region $hwnd $expectRadius
+  $checks["region_expect_radius"] = $expectRadius
+  $checks["dpi_scale"] = $scale
+  $checks["backdrop_visible"] = $script:backdropVisible
+  $checks["console_windows_before"] = $consoleBefore
+  $checks["console_windows_after"] = $consoleAfter
+
   # パネルがクライアント全面を覆っているか（中央行/列の端から端まで非マゼンタ）。
   $row = $h / 2
   $bmp = [System.Drawing.Bitmap]::FromFile((Join-Path $Out "dark.png"))
@@ -396,6 +428,8 @@ try {
     $bottom = $h - 1
     while ($bottom -ge 0 -and (Is-Magenta $bmp.GetPixel([int]$col, $bottom))) { $bottom-- }
     $checks["panel_height"] = ($bottom - $top + 1)
+    Write-Host ("PANEL left={0} right={1} top={2} bottom={3} ({4}x{5} vs {6}x{7})" -f `
+      $left, $right, $top, $bottom, ($right - $left + 1), ($bottom - $top + 1), $w, $h)
   } finally {
     $bmp.Dispose()
   }
@@ -404,18 +438,27 @@ try {
     throw "the panel does not fill the client ($($checks['panel_width'])x$($checks['panel_height']) vs ${w}x${h})"
   }
 
-  # 窓の実形状（角丸 region）が描画の弧と同じ半径・同じ位置かを数値で確かめる。
-  $script:clientWidth = $w
-  $script:clientHeight = $h
-  $scale = [Win32Visual]::GetDpiForWindow($hwnd) / 96.0
-  # theme::RADIUS_PANEL（14 論理px）を物理ピクセルへ。
-  $expectRadius = [int][Math]::Round(14 * $scale)
-  $checks["region"] = Measure-Region $hwnd $expectRadius
-  $checks["region_expect_radius"] = $expectRadius
-  $checks["dpi_scale"] = $scale
-  $checks["backdrop_visible"] = $script:backdropVisible
-  $checks["console_windows_before"] = $consoleBefore
-  $checks["console_windows_after"] = $consoleAfter
+  # 最大化では領域を外し、戻すと角丸に戻る（画面の端で欠けない）。
+  [Win32Visual]::ShowWindow($hwnd, 3) | Out-Null   # SW_MAXIMIZE
+  Start-Sleep -Milliseconds 1500
+  $maximized = [Win32Visual]::IsZoomed($hwnd)
+  $regionWhenMax = Has-Region $hwnd
+  Write-Host ("MAXIMIZE zoomed={0} region={1}" -f $maximized, $regionWhenMax)
+  $checks["maximize_zoomed"] = $maximized
+  $checks["maximize_region"] = $regionWhenMax
+  if ($maximized -and $regionWhenMax) {
+    throw "the maximized window still has the rounded region (the screen edge would be clipped)"
+  }
+  [Win32Visual]::ShowWindow($hwnd, 9) | Out-Null    # SW_RESTORE
+  Start-Sleep -Milliseconds 1500
+  if ($maximized) {
+    if ([Win32Visual]::IsZoomed($hwnd)) { throw "the window did not come back from maximize" }
+    if (-not (Has-Region $hwnd)) { throw "the rounded region did not come back after restore" }
+    $script:clientWidth = $w
+    $script:clientHeight = $h
+    $checks["restored_region"] = Measure-Region $hwnd $expectRadius
+    Write-Host "MAXIMIZE restored with the rounded region"
+  }
 
   $checks["result"] = "PASS"
   $checks | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $Out "capture-result.json") -Encoding utf8
