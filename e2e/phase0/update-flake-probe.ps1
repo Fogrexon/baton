@@ -25,6 +25,7 @@ param(
   [int]$Repeat = 5,
   [int]$CpuLoad = 0,
   [int]$PollDuringApply = 1,
+  [int]$IterationTimeout = 75,
   [string]$OldVersion = "0.7.4",
   [string]$NewVersion = "0.7.5"
 )
@@ -221,7 +222,7 @@ function Probe-Version([string]$path) {
   try {
     $p = Start-Process -FilePath $path -ArgumentList "--update-probe" `
       -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -WindowStyle Hidden
-    $null = Wait-Process -Id $p.Id -Timeout 15 -ErrorAction SilentlyContinue
+    $null = Wait-Process -Id $p.Id -Timeout 5 -ErrorAction SilentlyContinue
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
     if (Test-Path $out) { return ((Get-Content $out -Raw) -replace "\s+$", "").Trim() }
     return ""
@@ -285,40 +286,50 @@ function Invoke-Iteration([string]$label, [string]$setup, [int]$index) {
     $samples = New-Object System.Collections.Generic.List[string]
     $applied = $false
     $failure = ""
-    $nextProbe = 0.0
-    $lastHolders = ""
-    while (((Get-Date) - $start).TotalSeconds -lt 300) {
+    $sawInstaller = $false
+    $seenAt = 0.0
+    $lastInstallAt = 0.0
+    $nextSample = 0.0
+    while (((Get-Date) - $start).TotalSeconds -lt $IterationTimeout) {
       $elapsed = ((Get-Date) - $start).TotalSeconds
-      $installers = @(Get-Process | Where-Object {
-          $_.ProcessName -like "baton-update*" -and $_.ProcessName -notlike "baton-update-worker*"
-        })
-      $workers = @(Get-Process | Where-Object { $_.ProcessName -like "baton-update-worker*" })
-      $apps = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue)
-      $pids = @($installers | ForEach-Object { [int]$_.Id })
-      $windows = if ($pids.Count -gt 0) { [Win32Probe]::WindowsOf([int[]]$pids) } else { @() }
-      $children = @()
-      if ($pids.Count -gt 0) {
-        $children = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-            Where-Object { $pids -contains [int]$_.ParentProcessId } |
-            ForEach-Object { $_.Name })
-      }
-      if ($elapsed -ge $nextProbe) {
+      if ($elapsed -ge $nextSample) {
+        $nextSample = $elapsed + 0.5
+        $installers = @(Get-Process | Where-Object {
+            $_.ProcessName -like "baton-update*" -and $_.ProcessName -notlike "baton-update-worker*"
+          })
+        $apps = @(Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue)
+        $windows = if ($installers.Count -gt 0) { [Win32Probe]::WindowsOf([int[]]@($installers | ForEach-Object { $_.Id })) } else { @() }
         $lock = Test-ExeLock $exe
         $holders = if ($lock -eq "locked") { [Win32Probe]::GetFileHolders($exe) } else { @() }
-        if ($lock -eq "locked") { $lastHolders = ($holders -join ",") }
-        $probe = if ($PollDuringApply -eq 1) { Probe-Version $exe } else { "" }
-        $nextProbe = $elapsed + 1.0
-        $samples.Add(("{0,5:N1}s inst={1} win=[{2}] child=[{3}] exe={4} holders=[{5}] probe={6} app={7} worker={8}" -f
-            $elapsed, $installers.Count, ($windows -join ";"), ($children -join ","),
-            $lock, ($holders -join ","), $probe, $apps.Count, $workers.Count))
-        if ($PollDuringApply -eq 1 -and $probe -eq $NewVersion) { $applied = $true; break }
+        $samples.Add(("{0,6:N1}s inst={1} win=[{2}] exe={3} holders=[{4}] app={5}" -f
+            $elapsed, $installers.Count, ($windows -join ";"), $lock, ($holders -join ","), $apps.Count))
+        if ($installers.Count -gt 0) {
+          if (-not $sawInstaller) { $sawInstaller = $true; $seenAt = $elapsed }
+          $lastInstallAt = $elapsed
+        } elseif ($sawInstaller -and ($elapsed - $lastInstallAt) -gt 1.5) {
+          # インストーラが終わった（ここで初めて exe を実行して版を確かめる）。
+          $probe = Probe-Version $exe
+          $samples.Add(("  installer gone after {0:N1}s; probe={1}" -f ($lastInstallAt - $seenAt), $probe))
+          if ($probe -eq $NewVersion) { $applied = $true } else { $failure = "installer exited but probe=$probe" }
+          break
+        } elseif (-not $sawInstaller -and $elapsed -gt 40) {
+          $failure = "the installer never started (40s)"
+          break
+        }
+        # poll=1: e2e 本体と同じように、適用中も exe を実行して版を確かめる（衝突の再現）。
+        if ($PollDuringApply -eq 1 -and $installers.Count -gt 0) {
+          $null = Probe-Version $exe
+        }
         $state = State
         if ($null -ne $state -and $null -ne $state.update -and $state.update.phase -eq "error") {
           $failure = $state.update.message
           break
         }
       }
-      Start-Sleep -Milliseconds 250
+      Start-Sleep -Milliseconds 200
+    }
+    if (-not $applied -and $failure -eq "") {
+      $failure = "the installer did not finish in {0}s" -f $IterationTimeout
     }
     $duration = ((Get-Date) - $start).TotalSeconds
     if (-not $applied -and $PollDuringApply -eq 0) {

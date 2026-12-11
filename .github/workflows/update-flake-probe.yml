@@ -105,7 +105,7 @@ jobs:
           }, null, 2) + "\n");
           '
 
-      - name: probe A (/P vs /S, e2e と同じく適用中も版を確かめる)
+      - name: probe A (/P vs /S, 適用中も版を確かめる = e2e 本体と同じ)
         shell: pwsh
         continue-on-error: true
         run: |
@@ -114,7 +114,7 @@ jobs:
           $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
           & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
             -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-a" -Port 8793 `
-            -Repeat ${{ inputs.repeat }} -CpuLoad 0 -PollDuringApply 1 `
+            -Repeat ${{ inputs.repeat }} -PollDuringApply 1 -IterationTimeout 75 `
             -OldVersion "$env:OLD" -NewVersion "$env:NEW"
 
       - name: probe B (/P vs /S, 適用中は exe に触らない)
@@ -126,12 +126,13 @@ jobs:
           $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
           & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
             -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-b" -Port 8794 `
-            -Repeat ${{ inputs.repeat }} -CpuLoad 0 -PollDuringApply 0 `
+            -Repeat ${{ inputs.repeat }} -PollDuringApply 0 -IterationTimeout 75 `
             -OldVersion "$env:OLD" -NewVersion "$env:NEW"
 
       - name: probe C (/P vs /S, 負荷あり・適用中も版を確かめる)
         shell: pwsh
         continue-on-error: true
+        if: inputs.load_repeat != '0'
         run: |
           $ErrorActionPreference = "Stop"
           $p = (Get-ChildItem .update-e2e/out-old-p -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
@@ -139,7 +140,7 @@ jobs:
           & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
             -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-c" -Port 8795 `
             -Repeat ${{ inputs.load_repeat }} -CpuLoad ${{ inputs.cpu_load }} -PollDuringApply 1 `
-            -OldVersion "$env:OLD" -NewVersion "$env:NEW"
+            -IterationTimeout 75 -OldVersion "$env:OLD" -NewVersion "$env:NEW"
 
       - uses: actions/upload-artifact@v4
         if: always()
