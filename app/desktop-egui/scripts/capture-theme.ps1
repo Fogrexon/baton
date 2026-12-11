@@ -232,6 +232,13 @@ function Capture-Png([string]$path, [IntPtr]$hwnd) {
   $origin = New-Object POINT
   $origin.X = 0; $origin.Y = 0
   if (-not [Win32Visual]::ClientToScreen($hwnd, [ref]$origin)) { throw "ClientToScreen failed" }
+  # DWM の 1px フレームぶん、クライアント原点は窓の上端より 1px 下になる。
+  # 画面から撮れるのは「窓の中の可視クライアント」だけなので、窓の矩形で切る。
+  $window = New-Object RECT
+  [void][Win32Visual]::GetWindowRect($hwnd, [ref]$window)
+  $w = [Math]::Min($w, $window.Right - $origin.X)
+  $h = [Math]::Min($h, $window.Bottom - $origin.Y)
+  if ($w -le 0 -or $h -le 0) { throw "the visible client is empty" }
   $bmp = New-Object System.Drawing.Bitmap $w, $h
   $gfx = [System.Drawing.Graphics]::FromImage($bmp)
   $gfx.CopyFromScreen($origin.X, $origin.Y, 0, 0, (New-Object System.Drawing.Size $w, $h))
@@ -435,8 +442,10 @@ try {
   if ($checks["light_center_luma"] -le 140) { throw "the light theme is not light" }
 
   # 窓の実形状（角丸 region）が描画の弧と同じ半径・同じ位置かを数値で確かめる。
-  $script:clientWidth = $w
-  $script:clientHeight = $h
+  $clientRect = New-Object RECT
+  [void][Win32Visual]::GetClientRect($hwnd, [ref]$clientRect)
+  $script:clientWidth = $clientRect.Right - $clientRect.Left
+  $script:clientHeight = $clientRect.Bottom - $clientRect.Top
   $scale = [Win32Visual]::GetDpiForWindow($hwnd) / 96.0
   # theme::RADIUS_PANEL（14 論理px）を物理ピクセルへ。
   $expectRadius = [int][Math]::Round(14 * $scale)
