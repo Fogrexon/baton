@@ -1,0 +1,161 @@
+name: update-flake-probe
+
+# Windows の自己更新が「180 秒待っても終わらない」件の計測用（手動のみ）。
+#
+# /P（passive）と /S（silent）を同じ windows-latest で繰り返し、適用までの時間・
+# インストーラのプロセス/ウィンドウ・インストール先 exe のロックを記録する。
+# 負荷をかけた状態（遅いランナーの模擬）でも回す。
+#
+# 製品のリリース経路ではない（タグも Release も作らない）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: "モードごとの回数"
+        type: string
+        default: "5"
+      load_repeat:
+        description: "負荷ありの回数（モードごと）"
+        type: string
+        default: "3"
+      cpu_load:
+        description: "負荷のプロセス数"
+        type: string
+        default: "6"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: windows update flake probe
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: decide versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          old="$(sed -n 's/^version = "\(.*\)"/\1/p' app/desktop-egui/Cargo.toml | head -n1)"
+          major="${old%%.*}"; rest="${old#*.}"; minor="${rest%%.*}"; patch="${rest#*.}"
+          new="${major}.${minor}.$((patch + 1))"
+          echo "OLD=$old" >> "$GITHUB_ENV"
+          echo "NEW=$new" >> "$GITHUB_ENV"
+          echo "versions: $old -> $new"
+
+      - name: build the old NSIS (/P and /S)
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_variant() {
+            local mode="$1" out="$2"
+            git checkout -- app/desktop-egui/src/updater.rs
+            # 現在の実装が /P でも /S でも、比較したい引数に固定する。
+            sed -i "s/\.arg(\"\/[PS]\")/.arg(\"\/${mode}\")/" app/desktop-egui/src/updater.rs
+            grep -q "\.arg(\"/${mode}\")" app/desktop-egui/src/updater.rs || { echo "::error::cannot pin /${mode}"; exit 1; }
+            sed -i "s/^version = \"[0-9][0-9.]*\"\$/version = \"$OLD\"/" app/desktop-egui/Cargo.toml
+            cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+            rm -rf "$out"; mkdir -p "$out" .update-e2e/work/icons
+            cp app/desktop-egui/icons/* .update-e2e/work/icons/
+            cp app/desktop-egui/target/release/baton-desktop.exe "$out/baton-desktop.exe"
+            ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+                --out "$GITHUB_WORKSPACE/$out" --target x86_64-pc-windows-msvc --types nsis --version "$OLD" )
+            ls -l "$out"
+          }
+          build_variant P .update-e2e/out-old-p
+          build_variant S .update-e2e/out-old-s
+          git checkout -- app/desktop-egui/src/updater.rs
+
+      - name: build and sign the new NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i "s/^version = \"[0-9][0-9.]*\"\$/version = \"$NEW\"/" app/desktop-egui/Cargo.toml
+          cargo build --release --manifest-path app/desktop-egui/Cargo.toml
+          rm -rf .update-e2e/out-new .update-e2e/feed
+          mkdir -p .update-e2e/out-new .update-e2e/feed
+          cp app/desktop-egui/target/release/baton-desktop.exe .update-e2e/out-new/baton-desktop.exe
+          ( cd .update-e2e/work && cargo run --release --manifest-path "$GITHUB_WORKSPACE/app/desktop-egui/bundler-driver/Cargo.toml" -- \
+              --out "$GITHUB_WORKSPACE/.update-e2e/out-new" --target x86_64-pc-windows-msvc --types nsis --version "$NEW" )
+          nsis="$(find .update-e2e/out-new -name '*setup.exe' | head -n1)"
+          [ -n "$nsis" ] || { echo "::error::the new NSIS is missing"; exit 1; }
+          cp "$nsis" .update-e2e/feed/
+          ( cd tools/tauri-signer && npm ci --no-audit --no-fund >/dev/null )
+          tools/tauri-signer/node_modules/.bin/tauri signer sign \
+            -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ".update-e2e/feed/$(basename "$nsis")"
+          NSIS_NAME="$(basename "$nsis")" node -e '
+          const fs = require("fs");
+          const name = process.env.NSIS_NAME;
+          const signature = fs.readFileSync(`.update-e2e/feed/${name}.sig`, "utf8").trim();
+          fs.writeFileSync(".update-e2e/feed/latest.json", JSON.stringify({
+            version: process.env.NEW,
+            notes: "update flake probe",
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: { "windows-x86_64": { signature, url: `http://127.0.0.1:8793/${name}` } },
+          }, null, 2) + "\n");
+          '
+
+      - name: probe A (/P vs /S, e2e と同じく適用中も版を確かめる)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Stop"
+          $p = (Get-ChildItem .update-e2e/out-old-p -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
+            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-a" -Port 8793 `
+            -Repeat ${{ inputs.repeat }} -CpuLoad 0 -PollDuringApply 1 `
+            -OldVersion "$env:OLD" -NewVersion "$env:NEW"
+
+      - name: probe B (/P vs /S, 適用中は exe に触らない)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Stop"
+          $p = (Get-ChildItem .update-e2e/out-old-p -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
+            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-b" -Port 8794 `
+            -Repeat ${{ inputs.repeat }} -CpuLoad 0 -PollDuringApply 0 `
+            -OldVersion "$env:OLD" -NewVersion "$env:NEW"
+
+      - name: probe C (/P vs /S, 負荷あり・適用中も版を確かめる)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Stop"
+          $p = (Get-ChildItem .update-e2e/out-old-p -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
+          & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
+            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-c" -Port 8795 `
+            -Repeat ${{ inputs.load_repeat }} -CpuLoad ${{ inputs.cpu_load }} -PollDuringApply 1 `
+            -OldVersion "$env:OLD" -NewVersion "$env:NEW"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-flake-probe
+          path: |
+            .update-e2e/work/probe-a/*.txt
+            .update-e2e/work/probe-a/*.json
+            .update-e2e/work/probe-a/*.log
+            .update-e2e/work/probe-a/*.err
+            .update-e2e/work/probe-b/*.txt
+            .update-e2e/work/probe-b/*.json
+            .update-e2e/work/probe-b/*.log
+            .update-e2e/work/probe-b/*.err
+            .update-e2e/work/probe-c/*.txt
+            .update-e2e/work/probe-c/*.json
+            .update-e2e/work/probe-c/*.log
+            .update-e2e/work/probe-c/*.err
+          if-no-files-found: warn
