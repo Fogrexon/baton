@@ -1,6 +1,6 @@
 [package]
 name = "baton"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2021"
 rust-version = "1.80"
 description = "baton: DS Bot remote launcher (Tauri GUI + CLI, relay link protocol v1)"

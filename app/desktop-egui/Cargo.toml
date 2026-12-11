@@ -2,7 +2,7 @@
 
 [package]
 name = "baton-desktop-egui"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2021"
 rust-version = "1.95"
 description = "Baton desktop launcher (egui / Rust only, Phase 0)"
