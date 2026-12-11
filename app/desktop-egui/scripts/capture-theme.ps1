@@ -222,47 +222,20 @@ function Wait-Theme([string]$path, [string]$direction, [IntPtr]$hwnd, [int]$time
 }
 
 # 画面全体をマゼンタで覆う（角丸の外側が透明＝窓の外ならここが見える）。
-# フォームは専用スレッドで Application.Run まで回す（非対話セッションでも描かせるため）。
-if (-not ("Backdrop" -as [type])) {
-  # 参照は実体のパスで渡す（Windows PowerShell 5.1 と pwsh 7 の両方で通る）。
-  $winforms = [System.Windows.Forms.Form].Assembly.Location
-  $drawing = [System.Drawing.Color].Assembly.Location
-  Add-Type -ReferencedAssemblies @($winforms, $drawing) -TypeDefinition @"
-using System;
-using System.Drawing;
-using System.Threading;
-using System.Windows.Forms;
-
-public class Backdrop {
-  static Form form;
-  public static void Start() {
-    Thread thread = new Thread(delegate() {
-      form = new Form();
-      form.FormBorderStyle = FormBorderStyle.None;
-      form.StartPosition = FormStartPosition.Manual;
-      form.Bounds = new Rectangle(0, 0, 4000, 4000);
-      form.BackColor = Color.Magenta;
-      // ランナーのコンソールより前に出す（アプリはさらに後から出るので、上に来る）。
-      form.TopMost = true;
-      form.Show();
-      Application.Run(form);
-    });
-    thread.IsBackground = true;
-    thread.SetApartmentState(ApartmentState.STA);
-    thread.Start();
-    Thread.Sleep(1200);
-  }
-  public static void Stop() {
-    try {
-      if (form != null) {
-        form.BeginInvoke(new Action(delegate() { form.Close(); Application.ExitThread(); }));
-      }
-    } catch {}
-  }
+# 別プロセスのジョブで Application.Run まで回す（メッセージループが無いと描かれない）。
+$backdropJob = Start-Job -ScriptBlock {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $form = New-Object System.Windows.Forms.Form
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+  $form.Bounds = New-Object System.Drawing.Rectangle 0, 0, 4000, 4000
+  $form.BackColor = [System.Drawing.Color]::Magenta
+  # ランナーのコンソールより前に出す（アプリはさらに後から出るので、上に来る）。
+  $form.TopMost = $true
+  $form.Show()
+  [System.Windows.Forms.Application]::Run($form)
 }
-"@
-}
-[Backdrop]::Start()
+Start-Sleep -Seconds 2
 
 # 背景（マゼンタ）が実際に描かれているかを、窓の外の点で確かめる。
 function Test-Backdrop {
@@ -473,7 +446,7 @@ try {
   if ($null -ne $appProc) {
     try { $appProc.Kill() } catch {}
   }
-  try { [Backdrop]::Stop() } catch {}
+  try { Stop-Job $backdropJob -ErrorAction SilentlyContinue; Remove-Job $backdropJob -Force -ErrorAction SilentlyContinue } catch {}
   if ($hadValue) { Set-Theme $oldValue } else {
     Remove-ItemProperty -Path $registryPath -Name AppsUseLightTheme -ErrorAction SilentlyContinue
   }
