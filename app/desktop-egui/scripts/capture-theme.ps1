@@ -168,7 +168,9 @@ function Measure-Region([IntPtr]$hwnd, [int]$expectRadius) {
       $result.corner_1_1, $result.corner_w_1, $result.corner_1_h_1, $result.corner_wh, `
       $result.edge_top, $result.edge_left, $result.center)
 
-    if ($w -ne $script:clientWidth -or $h -ne $script:clientHeight) {
+    # region はクライアントを覆う（CreateRoundRectRgn(0,0,w+1,h+1) なので +1 まで許す）。
+    if ($w -lt $script:clientWidth -or $w -gt ($script:clientWidth + 1) -or
+        $h -lt $script:clientHeight -or $h -gt ($script:clientHeight + 1)) {
       throw "the window region is $($w)x$($h) but the client is $($script:clientWidth)x$($script:clientHeight)"
     }
     foreach ($corner in @("corner_1_1", "corner_w_1", "corner_1_h_1", "corner_wh")) {
