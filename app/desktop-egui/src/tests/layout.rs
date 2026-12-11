@@ -402,3 +402,159 @@ fn the_list_row_text_is_centered_in_the_row() {
     }
     assert!(checked >= 2, "題名と補足を持つ行が足りない（{checked} 行しか測れない）");
 }
+
+// ── 右端の整列・最終行とフッター・チップ ─────────────────────
+
+/// 右寄せ要素の右端。ボタンは AccessKit のノード、ラベルは描かれた文字で測る。
+fn element_right(fixture: &Fixture, label: &str) -> f32 {
+    if let Some(node) = fixture
+        .harness
+        .query_all_by(|node| node.label().as_deref() == Some(label))
+        .next()
+    {
+        return node.rect().right();
+    }
+    text_rects(fixture)
+        .into_iter()
+        .find(|(text, _)| text == label)
+        .map(|(_, rect)| rect.right())
+        .unwrap_or_else(|| panic!("要素が見つからない: {label}"))
+}
+
+fn assert_one_right_edge(fixture: &Fixture, screen: &str, labels: &[&str]) {
+    let expected = crate::ui::right_edge(&fixture.harness.ctx);
+    for label in labels {
+        let right = element_right(fixture, label);
+        assert!(
+            (right - expected).abs() <= 1.0,
+            "{screen}: {label} の右端 {right} が基準 {expected} と 1px 以上ずれている"
+        );
+    }
+}
+
+#[test]
+fn the_palette_right_edges_line_up() {
+    let mut fixture = tall(&["alice"]);
+    fixture.model_mut().sync_update(crate::ui::UpdateView {
+        phase: "ready".to_string(),
+        version: Some("0.7.5".to_string()),
+        ..Default::default()
+    });
+    fixture.refresh();
+    assert_one_right_edge(
+        &fixture,
+        "palette",
+        &[
+            crate::i18n::t("app.settings.aria"),
+            crate::i18n::t("app.update.restart"),
+            "Esc",
+            &format!("Esc {}", crate::i18n::t("app.hint.hide")),
+        ],
+    );
+}
+
+#[test]
+fn the_settings_right_edges_line_up() {
+    let mut fixture = tall(&["alice", "bob"]);
+    fixture
+        .model_mut()
+        .open_settings_with(&super::support::config(Some("alice")));
+    fixture.refresh();
+    // フッターは「保存」が右端（キャンセルはその左）。
+    assert_one_right_edge(
+        &fixture,
+        "settings",
+        &[
+            crate::i18n::t("settings.save"),
+            &format!("Esc {}", crate::i18n::t("detail.back")),
+        ],
+    );
+}
+
+#[test]
+fn the_detail_right_edges_line_up() {
+    let mut fixture = tall(&["秘書"]);
+    fixture.event(baton::worker::Event::Cards(baton::cards::Cards {
+        questions: vec![question(false, false)],
+        views: Vec::new(),
+    }));
+    fixture.refresh();
+    fixture.click_row("cmd-row:Card:q-layout");
+    assert_one_right_edge(
+        &fixture,
+        "question",
+        &[
+            crate::i18n::t("detail.back"),
+            &format!("Esc {}", crate::i18n::t("detail.back")),
+        ],
+    );
+}
+
+#[test]
+fn the_palette_window_is_sized_from_the_list_contents() {
+    // 行がすべて画面に入る状態（Bot 無し・入力なし = 操作の 5 行）。
+    let mut fixture = Fixture::new_sized(super::support::config(None), 800.0, 560.0);
+    fixture.refresh();
+    let content = fixture.model().list_content;
+    assert!(content > 0.0, "一覧の中身の高さを測れていない");
+    // 窓の高さ = 一覧の中身 + ヘッダー + 入力欄 + フッター。
+    // （中身の実測値を使うので、最終行がフッターに掛からない）
+    let expected = crate::ui::clamp_height(
+        crate::theme::PANEL_PADDING * 2.0
+            + content
+            + crate::ui::HEADER_H
+            + crate::ui::INPUT_H
+            + crate::ui::FOOTER_H,
+    );
+    let actual = fixture.model().window_height;
+    assert!(
+        (actual - expected).abs() <= 1.0,
+        "窓の高さ {actual} が中身から決まる値 {expected} と違う（中身 {content}）"
+    );
+    // 中身は「行の高さ + 行間 + 見出し + 余白」より大きい（末尾の余白を含む）。
+    let rows = rows(&fixture).len() as f32;
+    assert!(
+        content >= rows * crate::ui::ROW_H,
+        "中身 {content} が行 {rows} 本ぶんより小さい"
+    );
+}
+
+#[test]
+fn the_settings_chip_fits_and_uses_an_available_glyph() {
+    let fixture = Fixture::with_bots(&[]);
+    let settings = rows(&fixture)
+        .into_iter()
+        .find(|row| row.id == "settings")
+        .expect("設定の行が無い");
+    let badge = settings.badge.clone().expect("設定の行にチップが無い");
+    if cfg!(target_os = "macos") {
+        assert_eq!(badge, "⌘ ,");
+    } else {
+        // Windows/Linux のフォントに ⌘（U+2318）が無い（豆腐になる）。
+        assert!(!badge.contains('⌘'), "フォントに無い字がチップにある: {badge}");
+        assert_eq!(badge, "Ctrl+,");
+    }
+    // チップは行の中に収まる（右端で切れない）。
+    let texts = text_rects(&fixture);
+    let key = format!(
+        "{} · {} [{}]",
+        settings.title,
+        settings.subtitle,
+        settings.widget_key()
+    );
+    let rect = fixture
+        .harness
+        .query_all_by(|node| node.label().as_deref() == Some(key.as_str()))
+        .next()
+        .map(|node| node.rect())
+        .expect("設定の行が見つからない");
+    let chip = texts
+        .iter()
+        .find(|(label, _)| label == &badge)
+        .map(|(_, rect)| *rect)
+        .expect("チップの文字が描かれていない");
+    assert!(
+        chip.right() <= rect.right() - crate::ui::ROW_PADDING,
+        "チップが行の右端で切れている (chip={chip:?} row={rect:?})"
+    );
+}

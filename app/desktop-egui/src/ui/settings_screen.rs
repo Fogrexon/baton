@@ -47,13 +47,16 @@ impl UiModel {
                 .strong()
                 .color(palette.text),
         );
-        head.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
+        let (head_top, head_bottom) = (head.max_rect().top(), head.max_rect().bottom());
+        let mut head_right = aligned_right(&mut head, head_top, head_bottom);
+        head_right.add(
+            egui::Label::new(
                 RichText::new(format!("Esc {}", i18n::t("detail.back")))
                     .size(11.0)
                     .color(palette.muted),
-            );
-        });
+            )
+            .halign(Align::LEFT),
+        );
         ui.painter().line_segment(
             [
                 egui::pos2(header.left(), header.bottom()),
@@ -70,7 +73,8 @@ impl UiModel {
         if scroll_to_update {
             self.scroll_to_update -= 1;
         }
-        let mut body_ui = ui.new_child(UiBuilder::new().max_rect(body.shrink2(Vec2::new(4.0, 4.0))));
+        let mut body_ui =
+            ui.new_child(UiBuilder::new().max_rect(body.shrink2(Vec2::new(0.0, 4.0))));
         body_ui.push_id(ids::SETTINGS_DIALOG, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("settings-body")
@@ -215,11 +219,7 @@ impl UiModel {
         }
 
         // フッター（キャンセル / 保存）
-        let mut foot = ui.new_child(
-            UiBuilder::new()
-                .max_rect(footer.shrink2(Vec2::new(6.0, 6.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
+        let mut foot = aligned_right(ui, footer.top() + 6.0, footer.bottom() - 6.0);
         foot.push_id(ids::SETTINGS_SAVE, |ui| {
             let save = egui::Button::new(RichText::new(i18n::t("settings.save")).size(13.5))
                 .fill(palette.accent_bg)
@@ -377,13 +377,13 @@ fn toggle_row(
                         );
                     }
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.push_id(id, |ui| {
-                        let checkbox = ui.checkbox(value, "");
-                        if let Some(title_id) = title_id {
-                            checkbox.labelled_by(title_id);
-                        }
-                    });
+                let row = ui.available_rect_before_wrap();
+                let mut right = aligned_right(ui, row.top(), row.bottom());
+                right.push_id(id, |ui| {
+                    let checkbox = ui.checkbox(value, "");
+                    if let Some(title_id) = title_id {
+                        checkbox.labelled_by(title_id);
+                    }
                 });
             });
         });

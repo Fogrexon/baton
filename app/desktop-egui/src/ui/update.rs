@@ -125,23 +125,24 @@ impl UiModel {
                             .strong()
                             .color(palette.muted),
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let checked = match update.last_checked {
-                            Some(ms) => {
-                                i18n::tf("update.last_checked", &[("time", &format_utc(ms))])
-                            }
-                            None => i18n::t("update.never").to_string(),
-                        };
-                        let current = i18n::tf(
-                            "update.current",
-                            &[("version", &self.version.clone())],
-                        );
-                        ui.label(
+                    let row = ui.available_rect_before_wrap();
+                    let mut right = aligned_right(ui, row.top(), row.bottom());
+                    let checked = match update.last_checked {
+                        Some(ms) => {
+                            i18n::tf("update.last_checked", &[("time", &format_utc(ms))])
+                        }
+                        None => i18n::t("update.never").to_string(),
+                    };
+                    let current =
+                        i18n::tf("update.current", &[("version", &self.version.clone())]);
+                    right.add(
+                        egui::Label::new(
                             RichText::new(format!("{current}{checked}"))
                                 .size(11.5)
                                 .color(palette.muted),
-                        );
-                    });
+                        )
+                        .halign(Align::LEFT),
+                    );
                 });
 
                 ui.add_space(6.0);

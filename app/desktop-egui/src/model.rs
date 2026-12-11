@@ -161,6 +161,18 @@ pub fn mention_prefix(input: &str) -> Option<&str> {
     baton::launcher::mention_prefix(input)
 }
 
+/// 設定を開くショートカットの表示。macOS は `⌘ ,`、それ以外は `Ctrl+,`。
+///
+/// Windows のフォントに `⌘`（U+2318）が無く、豆腐（別の字）で描かれるため分ける。
+/// キーの受け付けは `ui::handle_keys`（Ctrl/Cmd + カンマ）。
+pub fn settings_shortcut() -> String {
+    if cfg!(target_os = "macos") {
+        "⌘ ,".to_string()
+    } else {
+        "Ctrl+,".to_string()
+    }
+}
+
 /// 一覧の行を組み立てる（`App.tsx` の並びと同じ）。
 pub fn rows_for(state: &RowInput) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -304,7 +316,7 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
             title: i18n::t(title_key).to_string(),
             subtitle: i18n::t(sub_key).to_string(),
             avatar: "•".to_string(),
-            badge: (id == "settings").then(|| "⌘ ,".to_string()),
+            badge: (id == "settings").then(settings_shortcut),
             badge_tone: Tone::Muted,
             persist_target: false,
         });

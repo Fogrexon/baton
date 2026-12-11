@@ -35,15 +35,43 @@ use crate::theme::{self, Palette};
 pub use crate::settings::SettingsDraft;
 pub use update::UpdateView;
 
-const HEADER_H: f32 = 44.0;
-const INPUT_H: f32 = 56.0;
-const FOOTER_H: f32 = 32.0;
-const ROW_H: f32 = 52.0;
+pub(crate) const HEADER_H: f32 = 44.0;
+pub(crate) const INPUT_H: f32 = 56.0;
+pub(crate) const FOOTER_H: f32 = 32.0;
+pub(crate) const ROW_H: f32 = 52.0;
 /// 一覧の行の中の余白。Tauri 版の行（`px-2.5` / `gap-3` / アバター `h-7 w-7`）に合わせる。
 pub(crate) const ROW_PADDING: f32 = 10.0;
 pub(crate) const ROW_GAP: f32 = 12.0;
 pub(crate) const ROW_AVATAR_RADIUS: f32 = 14.0;
 pub(crate) const ROW_BADGE_GAP: f32 = 8.0;
+/// 一覧の中の行間（`theme::apply` の `item_spacing.y`）。
+const ROW_GAP_Y: f32 = 8.0;
+/// 一覧の見出し 1 つぶんの高さ（見出しの上の余白 6 + 見出し + 行間）。
+const GROUP_HEADING_H: f32 = 30.0;
+/// 右寄せの基準。パネル本文の右端からこの分だけ内側に揃える（全画面で同じ x）。
+pub(crate) const RIGHT_GUTTER: f32 = 10.0;
+
+/// 右寄せの基準になる x（パネル本文の右端 - 10px）。
+pub(crate) fn right_edge(ctx: &egui::Context) -> f32 {
+    theme::panel_rect(ctx.content_rect()).right() - theme::PANEL_PADDING - RIGHT_GUTTER
+}
+
+/// 右寄せの子 UI。右端を [`right_edge`] に固定する。
+///
+/// `ui.with_layout(Layout::right_to_left(..))` は直前の要素との間隔（8px）ぶん右が
+/// 内側に入るため、置く場所ごとに右端がばらつく。rect を明示して 1px もずらさない。
+pub(crate) fn aligned_right(ui: &mut Ui, top: f32, bottom: f32) -> Ui {
+    let left = ui.available_rect_before_wrap().left();
+    let rect = Rect::from_min_max(
+        egui::pos2(left, top),
+        egui::pos2(right_edge(ui.ctx()), bottom),
+    );
+    ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    )
+}
 pub const MIN_HEIGHT: f32 = 360.0;
 pub const MAX_HEIGHT: f32 = 560.0;
 
@@ -234,6 +262,8 @@ pub struct UiModel {
     pub device: Option<String>,
     pub config_path: String,
     pub window_height: f32,
+    /// 一覧の中身の実測高さ（前フレーム）。窓の高さをこれに合わせる。
+    pub list_content: f32,
     toast: Option<Toast>,
     md: CommonMarkCache,
     focus_input: bool,
@@ -281,6 +311,7 @@ impl UiModel {
                 .map(|identity| identity.device_id.clone()),
             config_path,
             window_height: 0.0,
+            list_content: 0.0,
             toast: None,
             md: CommonMarkCache::default(),
             focus_input: true,
@@ -764,8 +795,8 @@ impl UiModel {
         let mut top = input.bottom();
         let pairing_banner = self.pairing_banner_height().map(|height| {
             let rect = Rect::from_min_size(
-                egui::pos2(full.left() + 2.0, top),
-                Vec2::new(full.width() - 4.0, height),
+                egui::pos2(full.left(), top),
+                Vec2::new(full.width(), height),
             );
             top += height;
             rect
@@ -775,8 +806,8 @@ impl UiModel {
             .ready()
             .then(|| {
                 let rect = Rect::from_min_size(
-                    egui::pos2(full.left() + 2.0, top),
-                    Vec2::new(full.width() - 4.0, UPDATE_BANNER_H),
+                    egui::pos2(full.left(), top),
+                    Vec2::new(full.width(), UPDATE_BANNER_H),
                 );
                 top += UPDATE_BANNER_H;
                 rect
@@ -893,14 +924,14 @@ impl UiModel {
                             )
                             .truncate(),
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .button(RichText::new(i18n::t("app.update.restart")).size(13.0))
-                                .clicked()
-                            {
-                                actions.push(UiAction::RestartUpdate);
-                            }
-                        });
+                        let row = ui.available_rect_before_wrap();
+                        let mut right = aligned_right(ui, row.top(), row.bottom());
+                        if right
+                            .button(RichText::new(i18n::t("app.update.restart")).size(13.0))
+                            .clicked()
+                        {
+                            actions.push(UiAction::RestartUpdate);
+                        }
                     });
                 });
         });
@@ -923,33 +954,32 @@ impl UiModel {
                 .size(12.0)
                 .color(self.palette.muted),
         );
-        let right = child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.push_id(ids::SETTINGS_BUTTON, |ui| {
-                if ui
-                    .button(RichText::new(i18n::t("app.settings.aria")).size(12.5))
-                    .clicked()
-                {
-                    actions.push(UiAction::OpenSettings);
-                }
-            });
-            // 送信先（未設定なら「Bot を選ぶ」）。押すと未設定へ戻す（今回だけの宛先）。
-            let label = match &self.target {
-                Some(target) => target.clone(),
-                None => i18n::t("app.target.none").to_string(),
-            };
-            ui.push_id(ids::TARGET_CHIP, |ui| {
-                if ui
-                    .button(RichText::new(format!("→ {label}")).size(12.5))
-                    .on_hover_text(i18n::t("app.target.tooltip"))
-                    .clicked()
-                {
-                    self.target = None;
-                    self.input.clear();
-                    self.focus_input = true;
-                }
-            });
+        let (row_top, row_bottom) = (child.max_rect().top(), child.max_rect().bottom());
+        let mut right = aligned_right(&mut child, row_top, row_bottom);
+        right.push_id(ids::SETTINGS_BUTTON, |ui| {
+            if ui
+                .button(RichText::new(i18n::t("app.settings.aria")).size(12.5))
+                .clicked()
+            {
+                actions.push(UiAction::OpenSettings);
+            }
         });
-        right.response.on_hover_text(i18n::t("app.target.tooltip"));
+        // 送信先（未設定なら「Bot を選ぶ」）。押すと未設定へ戻す（今回だけの宛先）。
+        let label = match &self.target {
+            Some(target) => target.clone(),
+            None => i18n::t("app.target.none").to_string(),
+        };
+        right.push_id(ids::TARGET_CHIP, |ui| {
+            if ui
+                .button(RichText::new(format!("→ {label}")).size(12.5))
+                .on_hover_text(i18n::t("app.target.tooltip"))
+                .clicked()
+            {
+                self.target = None;
+                self.input.clear();
+                self.focus_input = true;
+            }
+        });
         ui.painter().line_segment(
             [
                 egui::pos2(rect.left(), rect.bottom()),
@@ -1016,14 +1046,19 @@ impl UiModel {
 
         let esc_rect = Rect::from_min_max(
             egui::pos2(rect.right() - esc_width, rect.top()),
-            egui::pos2(rect.right(), rect.bottom()),
+            egui::pos2(right_edge(ui.ctx()), rect.bottom()),
         );
         let mut esc = ui.new_child(
             UiBuilder::new()
                 .max_rect(esc_rect)
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        esc.label(RichText::new("Esc").size(11.0).color(palette.muted));
+        // RTL の ui では Label が galley を rect の右端から描くため、左揃えを明示する
+        // （rect 自体は右寄せで確保されている）。
+        esc.add(
+            egui::Label::new(RichText::new("Esc").size(11.0).color(palette.muted))
+                .halign(Align::LEFT),
+        );
 
         ui.painter().line_segment(
             [
@@ -1058,8 +1093,8 @@ impl UiModel {
         // 別の行（返信など）を開いてしまう。
         let pointer_moved = ui.input(|input| input.pointer.delta() != Vec2::ZERO);
 
-        let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(2.0, 4.0))));
-        egui::ScrollArea::vertical()
+        let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(0.0, 4.0))));
+        let output = egui::ScrollArea::vertical()
             .id_salt("palette-list")
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
@@ -1108,6 +1143,8 @@ impl UiModel {
                 }
                 ui.add_space(8.0);
             });
+        // 一覧の中身の高さ（末尾の余白まで含む）。窓の高さをこれに合わせる。
+        self.list_content = output.content_size.y;
 
         if pointer_moved {
             if let Some(index) = hovered_index {
@@ -1236,9 +1273,10 @@ impl UiModel {
             hints_width += galley.size().x + 10.0;
         }
         let inner = rect.shrink2(Vec2::new(4.0, 4.0));
+        let right_x = right_edge(ui.ctx());
         let right = Rect::from_min_max(
-            egui::pos2((inner.right() - hints_width).max(inner.left()), inner.top()),
-            inner.max,
+            egui::pos2((right_x - hints_width).max(inner.left()), inner.top()),
+            egui::pos2(right_x, inner.bottom()),
         );
         let left = Rect::from_min_max(inner.min, egui::pos2(right.left(), inner.bottom()));
 
@@ -1273,10 +1311,13 @@ impl UiModel {
                 .layout(Layout::right_to_left(Align::Center)),
         );
         for (keys, key) in hints {
-            hint_ui.label(
-                RichText::new(format!("{keys} {}", i18n::t(key)))
-                    .size(11.0)
-                    .color(self.palette.muted),
+            hint_ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{keys} {}", i18n::t(key)))
+                        .size(11.0)
+                        .color(self.palette.muted),
+                )
+                .halign(Align::LEFT),
             );
         }
     }
@@ -1307,7 +1348,7 @@ impl UiModel {
         );
 
         self.ui_detail_header(ui, header, detail);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink2(Vec2::new(4.0, 0.0))));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         egui::ScrollArea::vertical()
             .id_salt("detail-body")
             .auto_shrink([false, false])
@@ -1349,13 +1390,16 @@ impl UiModel {
             )
             .truncate(),
         );
-        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
+        let (row_top, row_bottom) = (child.max_rect().top(), child.max_rect().bottom());
+        let mut right = aligned_right(&mut child, row_top, row_bottom);
+        right.add(
+            egui::Label::new(
                 RichText::new(format!("Esc {}", i18n::t("detail.back")))
                     .size(11.0)
                     .color(self.palette.muted),
-            );
-        });
+            )
+            .halign(Align::LEFT),
+        );
         ui.painter().line_segment(
             [
                 egui::pos2(rect.left(), rect.bottom()),
@@ -1697,11 +1741,14 @@ impl UiModel {
                         .color(palette.muted),
                 );
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(RichText::new(i18n::t("detail.copy")).size(12.0)).clicked() {
-                    actions.push(UiAction::Copy(reply.text.clone()));
-                }
-            });
+            let row = ui.available_rect_before_wrap();
+            let mut right = aligned_right(ui, row.top(), row.bottom());
+            if right
+                .button(RichText::new(i18n::t("detail.copy")).size(12.0))
+                .clicked()
+            {
+                actions.push(UiAction::Copy(reply.text.clone()));
+            }
         });
         ui.add_space(6.0);
         ui.scope(|ui| {
@@ -1726,11 +1773,7 @@ impl UiModel {
             ],
             Stroke::new(1.0, palette.border),
         );
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(6.0, 8.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
+        let mut child = aligned_right(ui, rect.top() + 8.0, rect.bottom() - 8.0);
         let cancel_label = match detail {
             Detail::View(card) if card.form.is_some() => card
                 .form
@@ -1984,14 +2027,33 @@ impl UiModel {
                         acc
                     })
                     .len();
-                let list = (rows.len() as f32 * ROW_H) + (groups as f32 * 26.0) + 16.0;
+                // 中身の高さは前フレームの実測値を使う（初回だけ見積もる）。
+                // 見積もりが小さいと最終行がフッターに隠れるので、行間と見出しも数える。
+                let estimate = (rows.len() as f32 * ROW_H)
+                    + (rows.len().saturating_sub(1) as f32 * ROW_GAP_Y)
+                    + (groups as f32 * GROUP_HEADING_H)
+                    + 16.0;
+                let list = if self.list_content > 0.0 {
+                    self.list_content
+                } else {
+                    estimate
+                };
                 let banners = self.pairing_banner_height().unwrap_or(0.0)
                     + if self.update.ready() {
                         UPDATE_BANNER_H
                     } else {
                         0.0
                     };
-                clamp_height(HEADER_H + INPUT_H + banners + list + FOOTER_H)
+                // 窓の高さ = パネルの上下余白 + ヘッダー + 入力欄 + 帯 + 一覧 + フッター。
+                // パネルの余白（20px×2）を忘れると、その分だけ一覧が短くなり最終行が隠れる。
+                clamp_height(
+                    theme::PANEL_PADDING * 2.0
+                        + HEADER_H
+                        + INPUT_H
+                        + banners
+                        + list
+                        + FOOTER_H,
+                )
             }
         }
     }
