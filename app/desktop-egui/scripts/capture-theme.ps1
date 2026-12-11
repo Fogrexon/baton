@@ -224,7 +224,10 @@ function Wait-Theme([string]$path, [string]$direction, [IntPtr]$hwnd, [int]$time
 # 画面全体をマゼンタで覆う（角丸の外側が透明＝窓の外ならここが見える）。
 # フォームは専用スレッドで Application.Run まで回す（非対話セッションでも描かせるため）。
 if (-not ("Backdrop" -as [type])) {
-  Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+  # 参照は実体のパスで渡す（Windows PowerShell 5.1 と pwsh 7 の両方で通る）。
+  $winforms = [System.Windows.Forms.Form].Assembly.Location
+  $drawing = [System.Drawing.Color].Assembly.Location
+  Add-Type -ReferencedAssemblies @($winforms, $drawing) -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Threading;
