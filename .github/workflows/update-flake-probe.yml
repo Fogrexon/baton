@@ -125,7 +125,7 @@ jobs:
           $p = (Get-ChildItem .update-e2e/out-old-p -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
           $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
           & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
-            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-b" -Port 8794 `
+            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-b" -Port 8793 `
             -Repeat ${{ inputs.repeat }} -PollDuringApply 0 -IterationTimeout 75 `
             -OldVersion "$env:OLD" -NewVersion "$env:NEW"
 
@@ -138,7 +138,7 @@ jobs:
           $p = (Get-ChildItem .update-e2e/out-old-p -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
           $s = (Get-ChildItem .update-e2e/out-old-s -Recurse -Filter "*setup.exe" | Select-Object -First 1).FullName
           & "$PWD/e2e/phase0/update-flake-probe.ps1" -OldP $p -OldS $s `
-            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-c" -Port 8795 `
+            -FeedDir ".update-e2e/feed" -Work ".update-e2e/work/probe-c" -Port 8793 `
             -Repeat ${{ inputs.load_repeat }} -CpuLoad ${{ inputs.cpu_load }} -PollDuringApply 1 `
             -IterationTimeout 75 -OldVersion "$env:OLD" -NewVersion "$env:NEW"
 

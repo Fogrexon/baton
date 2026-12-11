@@ -234,6 +234,7 @@ function Probe-Version([string]$path) {
 }
 
 function Invoke-Iteration([string]$label, [string]$setup, [int]$index) {
+  Show ("{0} #{1} start (poll={2} load={3})" -f $label, $index, $PollDuringApply, $CpuLoad)
   Kill-App
   $install = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
   Start-Sleep -Milliseconds 1500
@@ -392,6 +393,10 @@ try {
       }
     }
   }
+} catch {
+  Show ("probe aborted: " + $_.Exception.Message)
+  Show ("  at: " + ($_.ScriptStackTrace -replace "`n", " / "))
+  throw
 } finally {
   Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
 }
