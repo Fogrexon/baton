@@ -44,6 +44,14 @@ public class Win32Visual {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowRgn(IntPtr hWnd, IntPtr hRgn);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+  [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
+  [DllImport("gdi32.dll")] public static extern bool PtInRegion(IntPtr rgn, int x, int y);
+  [DllImport("gdi32.dll")] public static extern int GetRgnBox(IntPtr rgn, out RECT rect);
 
   // プロセスの可視ウインドウのうち、クライアントが一番大きいものを返す。
   public static IntPtr FindLargest(int pid) {
@@ -72,6 +80,101 @@ try {
 } catch {
   $hadValue = $false
 }
+# 可視のコンソールウインドウ（ConsoleWindowClass）の数。
+function Count-ConsoleWindows {
+  $script:consoleCount = 0
+  [Win32Visual]::EnumWindows({
+    param($h, $l)
+    if ([Win32Visual]::IsWindowVisible($h)) {
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][Win32Visual]::GetClassName($h, $sb, 256)
+      if ($sb.ToString() -eq "ConsoleWindowClass") { $script:consoleCount++ }
+    }
+    return $true
+  }, [IntPtr]::Zero) | Out-Null
+  return $script:consoleCount
+}
+
+# PE の Optional Header の Subsystem（2 = GUI / 3 = コンソール）。
+function Get-PeSubsystem([string]$path) {
+  $bytes = [System.IO.File]::ReadAllBytes($path)
+  $lfanew = [BitConverter]::ToInt32($bytes, 0x3C)
+  $optional = $lfanew + 4 + 20
+  return [BitConverter]::ToUInt16($bytes, $optional + 68)
+}
+
+# 窓の実形状（region）を測る。角丸の半径は「上辺/左辺で内側が始まる座標」で見る。
+function Measure-Region([IntPtr]$hwnd, [int]$expectRadius) {
+  $rgn = [Win32Visual]::CreateRectRgn(0, 0, 1, 1)
+  try {
+    $type = [Win32Visual]::GetWindowRgn($hwnd, $rgn)
+    if ($type -eq 0) { throw "the window has no region (the shape is still a rectangle)" }
+    $box = New-Object RECT
+    [void][Win32Visual]::GetRgnBox($rgn, [ref]$box)
+    $w = $box.Right - $box.Left
+    $h = $box.Bottom - $box.Top
+
+    # 上辺（y=0）と左辺（x=0）で、内側に入る最初/最後の座標。
+    function First-Inside([int]$axis, [int]$max) {
+      for ($i = 0; $i -lt $max; $i++) {
+        $inside = if ($axis -eq 0) { [Win32Visual]::PtInRegion($rgn, $i, 0) } else { [Win32Visual]::PtInRegion($rgn, 0, $i) }
+        if ($inside) { return $i }
+      }
+      return -1
+    }
+    function Last-Inside([int]$axis, [int]$max) {
+      for ($i = $max - 1; $i -ge 0; $i--) {
+        $inside = if ($axis -eq 0) { [Win32Visual]::PtInRegion($rgn, $i, 0) } else { [Win32Visual]::PtInRegion($rgn, 0, $i) }
+        if ($inside) { return $i }
+      }
+      return -1
+    }
+    $topLeft = First-Inside 0 $w
+    $topRight = ($w - 1) - (Last-Inside 0 $w)
+    $leftTop = First-Inside 1 $h
+    $leftBottom = ($h - 1) - (Last-Inside 1 $h)
+
+    $result = [ordered]@{
+      type          = $type
+      width         = $w
+      height        = $h
+      radius_top    = $topLeft
+      radius_right  = $topRight
+      radius_left   = $leftTop
+      radius_bottom = $leftBottom
+      corner_1_1    = [Win32Visual]::PtInRegion($rgn, 1, 1)
+      corner_w_1    = [Win32Visual]::PtInRegion($rgn, $w - 1, 1)
+      corner_1_h_1  = [Win32Visual]::PtInRegion($rgn, 1, $h - 1)
+      corner_wh     = [Win32Visual]::PtInRegion($rgn, $w - 1, $h - 1)
+      edge_top      = [Win32Visual]::PtInRegion($rgn, [int]($w / 2), 0)
+      edge_left     = [Win32Visual]::PtInRegion($rgn, 0, [int]($h / 2))
+      center        = [Win32Visual]::PtInRegion($rgn, [int]($w / 2), [int]($h / 2))
+    }
+    Write-Host ("REGION type={0} {1}x{2} r(top={3},right={4},left={5},bottom={6}) expect={7} corners={8}/{9}/{10}/{11} edges={12}/{13} center={14}" -f `
+      $result.type, $w, $h, $topLeft, $topRight, $leftTop, $leftBottom, $expectRadius, `
+      $result.corner_1_1, $result.corner_w_1, $result.corner_1_h_1, $result.corner_wh, `
+      $result.edge_top, $result.edge_left, $result.center)
+
+    if ($w -ne $script:clientWidth -or $h -ne $script:clientHeight) {
+      throw "the window region is $($w)x$($h) but the client is $($script:clientWidth)x$($script:clientHeight)"
+    }
+    foreach ($corner in @("corner_1_1", "corner_w_1", "corner_1_h_1", "corner_wh")) {
+      if ($result[$corner]) { throw "the window region is not rounded ($corner is inside)" }
+    }
+    foreach ($edge in @("edge_top", "edge_left", "center")) {
+      if (-not $result[$edge]) { throw "the window region is missing the $edge point" }
+    }
+    foreach ($measured in @($topLeft, $topRight, $leftTop, $leftBottom)) {
+      if ([Math]::Abs($measured - $expectRadius) -gt 2) {
+        throw "the region radius $measured does not match the drawn corner $expectRadius"
+      }
+    }
+    return $result
+  } finally {
+    [void][Win32Visual]::DeleteObject($rgn)
+  }
+}
+
 function Set-Theme([int]$light) {
   New-ItemProperty -Path $registryPath -Name AppsUseLightTheme -Value $light `
     -PropertyType DWord -Force | Out-Null
@@ -112,18 +215,66 @@ function Wait-Theme([string]$path, [string]$direction, [IntPtr]$hwnd, [int]$time
     $luma = Get-Luma $p
     if ($direction -eq "light" -and $luma -gt 140) { return $luma }
     if ($direction -eq "dark" -and $luma -lt 90) { return $luma }
+    [System.Windows.Forms.Application]::DoEvents()
     Start-Sleep -Milliseconds 250
   }
   return $null
 }
 
-# 画面全体をマゼンタで覆う（角丸の外側が透明ならここが見える）。
-$form = New-Object System.Windows.Forms.Form
-$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
-$form.BackColor = [System.Drawing.Color]::Magenta
-$form.Show()
-[System.Windows.Forms.Application]::DoEvents()
+# 画面全体をマゼンタで覆う（角丸の外側が透明＝窓の外ならここが見える）。
+# フォームは専用スレッドで Application.Run まで回す（非対話セッションでも描かせるため）。
+if (-not ("Backdrop" -as [type])) {
+  Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Threading;
+using System.Windows.Forms;
+
+public class Backdrop {
+  static Form form;
+  public static void Start() {
+    Thread thread = new Thread(delegate() {
+      form = new Form();
+      form.FormBorderStyle = FormBorderStyle.None;
+      form.StartPosition = FormStartPosition.Manual;
+      form.Bounds = new Rectangle(0, 0, 4000, 4000);
+      form.BackColor = Color.Magenta;
+      // ランナーのコンソールより前に出す（アプリはさらに後から出るので、上に来る）。
+      form.TopMost = true;
+      form.Show();
+      Application.Run(form);
+    });
+    thread.IsBackground = true;
+    thread.SetApartmentState(ApartmentState.STA);
+    thread.Start();
+    Thread.Sleep(1200);
+  }
+  public static void Stop() {
+    try {
+      if (form != null) {
+        form.BeginInvoke(new Action(delegate() { form.Close(); Application.ExitThread(); }));
+      }
+    } catch {}
+  }
+}
+"@
+}
+[Backdrop]::Start()
+
+# 背景（マゼンタ）が実際に描かれているかを、窓の外の点で確かめる。
+function Test-Backdrop {
+  $bmp = New-Object System.Drawing.Bitmap 64, 64
+  $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+  try {
+    $gfx.CopyFromScreen(2, 2, 0, 0, (New-Object System.Drawing.Size 64, 64))
+  } finally {
+    $gfx.Dispose()
+  }
+  $c = $bmp.GetPixel(2, 2)
+  $bmp.Dispose()
+  Write-Host ("BACKDROP rgb={0},{1},{2} magenta={3}" -f $c.R, $c.G, $c.B, (Is-Magenta $c))
+  return (Is-Magenta $c)
+}
 
 # メイン画面（ペアリング済み）を出すための最小の設定。
 $config = [ordered]@{
@@ -144,6 +295,11 @@ try {
   $env:BATON_E2E = "1"
   $env:BATON_CONFIG_DIR = $ConfigDir
   $env:WIN_DEV_NO_AUTOHIDE = "1"
+  # GUI subsystem なら新しいコンソールは作られない（数を比べる）。
+  $consoleBefore = Count-ConsoleWindows
+  Write-Host ("CONSOLE before={0}" -f $consoleBefore)
+  $subsystem = Get-PeSubsystem $App
+  Write-Host ("SUBSYSTEM={0} (2 = GUI, 3 = console)" -f $subsystem)
   Set-Theme 0
   $appProc = Start-Process -FilePath $App -ArgumentList "--show" `
     -RedirectStandardOutput (Join-Path $Out "app.out") `
@@ -151,6 +307,8 @@ try {
   $deadline = (Get-Date).AddSeconds(30)
   $hwnd = [IntPtr]::Zero
   while ((Get-Date) -lt $deadline) {
+    # 背景のフォームを描かせる（非対話セッションでもここで描画されることがある）。
+    [System.Windows.Forms.Application]::DoEvents()
     Start-Sleep -Milliseconds 250
     $candidate = [Win32Visual]::FindWindow($null, "Baton")
     if ($candidate -eq [IntPtr]::Zero) { $candidate = [Win32Visual]::FindLargest($appProc.Id) }
@@ -172,7 +330,20 @@ try {
     Write-Host "WINDOW_RECT=<failed>"
   }
   [Win32Visual]::SetForegroundWindow($hwnd) | Out-Null
-  Start-Sleep -Milliseconds 800
+  for ($i = 0; $i -lt 8; $i++) {
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 100
+  }
+  $consoleAfter = Count-ConsoleWindows
+  Write-Host ("CONSOLE after={0}" -f $consoleAfter)
+  # GUI subsystem（release）のときだけ「コンソールの窓が増えない」ことを要求する。
+  # debug ビルドは端末向けに console subsystem のままなので数えるだけ。
+  if ($subsystem -eq 2 -and $consoleAfter -gt $consoleBefore) {
+    throw "starting the app opened a console window ($consoleBefore -> $consoleAfter)"
+  }
+  $script:backdropVisible = Test-Backdrop
+  $dpi = [Win32Visual]::GetDpiForWindow($hwnd)
+  Write-Host ("DPI={0} scale={1}" -f $dpi, ($dpi / 96.0))
 
   $darkLuma = Wait-Theme (Join-Path $Out "dark.png") "dark" $hwnd 15
   if ($null -eq $darkLuma) { throw "the app did not start in the dark theme" }
@@ -207,6 +378,11 @@ try {
       Write-Host ("EDGE {0} {1} rgb={2},{3},{4} magenta={5}" -f $label, $p.name, $c.R, $c.G, $c.B, (Is-Magenta $c))
       if ($p.name -in @("top2", "top6", "bottom2", "left2", "left6", "right2") -and (Is-Magenta $c)) {
         throw "$label`: the window edge at $($p.name) is transparent (magenta) - the panel does not fill the window"
+      }
+      # 角丸の外側は窓の外（＝背景が見える）でなければならない。
+      # 窓が矩形のままだと、ここが背景色（マゼンタ）にならず、パネル色か黒になる。
+      if ($p.name -eq "corner2" -and $script:backdropVisible -and -not (Is-Magenta $c)) {
+        throw "$label`: the window still covers the rounded corner (corner2 is not the backdrop - the window shape is not rounded)"
       }
     }
     return $result
@@ -252,6 +428,19 @@ try {
     throw "the panel does not fill the client ($($checks['panel_width'])x$($checks['panel_height']) vs ${w}x${h})"
   }
 
+  # 窓の実形状（角丸 region）が描画の弧と同じ半径・同じ位置かを数値で確かめる。
+  $script:clientWidth = $w
+  $script:clientHeight = $h
+  $scale = [Win32Visual]::GetDpiForWindow($hwnd) / 96.0
+  # theme::RADIUS_PANEL（14 論理px）を物理ピクセルへ。
+  $expectRadius = [int][Math]::Round(14 * $scale)
+  $checks["region"] = Measure-Region $hwnd $expectRadius
+  $checks["region_expect_radius"] = $expectRadius
+  $checks["dpi_scale"] = $scale
+  $checks["backdrop_visible"] = $script:backdropVisible
+  $checks["console_windows_before"] = $consoleBefore
+  $checks["console_windows_after"] = $consoleAfter
+
   $checks["result"] = "PASS"
   $checks | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $Out "capture-result.json") -Encoding utf8
   Write-Host ("RESULT: PASS client={0}x{1} dark_luma={2} light_luma={3}" -f $w, $h, $checks["dark_center_luma"], $checks["light_center_luma"])
@@ -281,7 +470,7 @@ try {
   if ($null -ne $appProc) {
     try { $appProc.Kill() } catch {}
   }
-  try { $form.Close(); $form.Dispose() } catch {}
+  try { [Backdrop]::Stop() } catch {}
   if ($hadValue) { Set-Theme $oldValue } else {
     Remove-ItemProperty -Path $registryPath -Name AppsUseLightTheme -ErrorAction SilentlyContinue
   }

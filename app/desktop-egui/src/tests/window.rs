@@ -110,3 +110,22 @@ fn the_settings_and_the_detail_use_the_maximum_height() {
     fixture.refresh();
     assert_eq!(fixture.model().window_height, MAX_HEIGHT);
 }
+
+#[test]
+fn the_window_region_matches_the_drawn_corner_at_any_dpi() {
+    // 窓の実形状は描画の弧（`theme::RADIUS_PANEL`）と同じ半径にする。
+    let plan = crate::platform::region_plan(800, 434, 1.0, false).expect("region");
+    assert_eq!(plan.radius, crate::theme::RADIUS_PANEL as i32);
+    assert_eq!((plan.width, plan.height), (800, 434));
+
+    // DPI 125% / 150% / 200% は物理ピクセルへ換算する（描画の弧と同じ比率）。
+    assert_eq!(crate::platform::corner_radius_px(1.25), 18); // 17.5 → 18
+    assert_eq!(crate::platform::corner_radius_px(1.5), 21);
+    assert_eq!(crate::platform::corner_radius_px(2.0), 28);
+
+    // 最大化では領域を外す（画面の端で角が欠けない）。
+    assert_eq!(crate::platform::region_plan(1920, 1080, 1.5, true), None);
+    // 潰れた窓では作らない。
+    assert_eq!(crate::platform::region_plan(0, 100, 1.0, false), None);
+    assert_eq!(crate::platform::region_plan(100, 0, 1.0, false), None);
+}

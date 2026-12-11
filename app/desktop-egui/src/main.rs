@@ -14,6 +14,11 @@
 //!   で切る。
 //! - 描画中の panic は `error::guard` で受け、フォールバック画面を出す。
 
+// インストーラ・スタートメニュー・自動更新から起動したときに cmd の窓を出さない。
+// （debug ビルドは端末から走らせてログを読むのでコンソールのまま）。
+// 端末から起動された release は `platform::prepare_stdio` が親コンソールへ繋ぐ。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod control;
 mod error;
 mod fonts;
@@ -41,6 +46,8 @@ use updater::Updater;
 const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 fn main() -> eframe::Result<()> {
+    // ログより先に標準出力/エラーを用意する（コンソールが無くても panic しない）。
+    platform::prepare_stdio();
     let args: Vec<String> = std::env::args().collect();
 
     // 更新の適用後に、新しい exe が期待どおりかを確かめるための隠しモード。
@@ -937,6 +944,9 @@ impl eframe::App for BatonApp {
             self.corners_done = true;
             platform::unify_window_corners(frame);
         }
+        // 窓の実形状を、描画の角丸（`theme::RADIUS_PANEL`）と同じ半径に切る。
+        // サイズ・DPI・最大化が変わったときだけ設定し直す（中で記録している）。
+        platform::apply_window_region(frame, ctx);
         self.ensure_tray();
         if platform::hotkey_pressed() {
             self.toggle_window(ctx);

@@ -33,6 +33,45 @@ function Sha([string]$path) {
   if (Test-Path $path) { return (Get-FileHash $path -Algorithm SHA256).Hash.ToLower() }
   return "<missing>"
 }
+
+# GUI subsystem（2）か console subsystem（3）か。PE の Optional Header を見る。
+# インストーラ・スタートメニューから起動したときに cmd の窓が出ないことの判定に使う。
+function Get-PeSubsystem([string]$path) {
+  $bytes = [System.IO.File]::ReadAllBytes($path)
+  $lfanew = [BitConverter]::ToInt32($bytes, 0x3C)
+  $optional = $lfanew + 4 + 20
+  return [BitConverter]::ToUInt16($bytes, $optional + 68)
+}
+
+if (-not ("Win32E2E" -as [type])) {
+  Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class Win32E2E {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+}
+"@
+}
+
+# 可視のコンソールウインドウ（ConsoleWindowClass）の数。
+function Count-ConsoleWindows {
+  $script:e2eConsoleCount = 0
+  [Win32E2E]::EnumWindows({
+    param($h, $l)
+    if ([Win32E2E]::IsWindowVisible($h)) {
+      $sb = New-Object System.Text.StringBuilder 256
+      [void][Win32E2E]::GetClassName($h, $sb, 256)
+      if ($sb.ToString() -eq "ConsoleWindowClass") { $script:e2eConsoleCount++ }
+    }
+    return $true
+  }, [IntPtr]::Zero) | Out-Null
+  return $script:e2eConsoleCount
+}
 function Kill-App {
   Get-Process -Name "baton-desktop" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 800
@@ -196,8 +235,20 @@ try {
   Show "stage: server ready"
 
   # 古い版を起動する（自動確認は切ってあるので、ここでは更新は走らない）。
+  # v0.7.5 以降は GUI subsystem なので、起動してもコンソールの窓は増えない。
+  $subsystem = Get-PeSubsystem $exe
+  Show ("old exe subsystem: $subsystem (2 = GUI, 3 = console)")
+  if ($subsystem -ne 2) { Fail "the app is not a GUI-subsystem build (subsystem=$subsystem) - a console window would appear" }
+  $consoleBefore = Count-ConsoleWindows
+  Show ("console windows before start: $consoleBefore")
   Start-Process -FilePath $exe -ArgumentList "--show" `
     -RedirectStandardOutput (Join-Path $Work "app.log") -RedirectStandardError (Join-Path $Work "app.err") | Out-Null
+  $consoleAfter = Count-ConsoleWindows
+  Show ("console windows after start: $consoleAfter")
+  if ($consoleAfter -gt $consoleBefore) {
+    Fail "starting the app opened a console window ($consoleBefore -> $consoleAfter)"
+  }
+  Show "stage: old app started (no console window)"
 
   # 1. 旧版を必ず観測する（ここが flaky の原因だった。失敗しても先へ進めない）。
   $before = Wait-State 90 { param($s) "$($s.version)" -eq $OldVersion }
@@ -212,6 +263,12 @@ try {
   $oldObserved = "$($before.version)"
   Show "old version observed (control): $oldObserved"
   Show "stage: old observed"
+
+  # リダイレクトしたログ（app.err）が今までどおり書かれているか。
+  $appErr = Join-Path $Work "app.err"
+  $appErrSize = if (Test-Path $appErr) { (Get-Item $appErr).Length } else { 0 }
+  Show ("app.err bytes: $appErrSize")
+  if ($appErrSize -le 0) { Fail "app.err is empty - the redirected log is not written" }
 
   # 2. 明示的に確認 → 取得。固定 sleep ではなく状態で待つ。
   Show "stage: requesting check"
@@ -298,6 +355,11 @@ try {
     installed_probe   = $probeVersion
     probe_ok          = ($probeVersion -eq $NewVersion)
     registry_version  = $versionAfter
+    gui_subsystem     = $subsystem
+    console_before    = $consoleBefore
+    console_after     = $consoleAfter
+    console_unchanged = ($consoleAfter -le $consoleBefore)
+    app_err_bytes     = $appErrSize
   }
   Show ("checks: " + ($checks | ConvertTo-Json -Compress))
   $ok = $checks["config_unchanged"] -and $checks["old_observed_ok"] -and $checks["new_observed_ok"] -and $checks["probe_ok"] -and ($checks["registry_version"] -eq $NewVersion)

@@ -11,6 +11,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 
 use crate::text::t as text;
+use crate::theme;
 
 pub const CONTROL_PORT: u16 = 41_789;
 pub const SHOW_PORT: u16 = 41_790;
@@ -375,6 +376,199 @@ pub fn unify_window_corners(frame: &eframe::Frame) {
 
 #[cfg(not(windows))]
 pub fn unify_window_corners(_frame: &eframe::Frame) {}
+
+/* ---------------- 窓の実形状（角丸 region） ---------------- */
+
+/// 描画の角丸（`theme::RADIUS_PANEL`）を物理ピクセルの半径へ換算する。
+///
+/// egui の角丸は**論理座標**なので、OS の窓の形（物理ピクセル）に合わせるときは
+/// DPI を掛ける。半径の定義は `theme::RADIUS_PANEL` の 1 か所だけ。
+pub fn corner_radius_px(pixels_per_point: f32) -> i32 {
+    (theme::RADIUS_PANEL as f32 * pixels_per_point)
+        .round()
+        .max(1.0) as i32
+}
+
+/// 窓の実形状（角丸 region）の寸法。最大化のときは `None`（領域を外す）。
+///
+/// 描画の弧と OS の窓の形を同じ半径・同じ位置にするため、寸法はここで決める。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionPlan {
+    pub width: i32,
+    pub height: i32,
+    pub radius: i32,
+}
+
+pub fn region_plan(
+    width: i32,
+    height: i32,
+    pixels_per_point: f32,
+    maximized: bool,
+) -> Option<RegionPlan> {
+    if maximized || width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(RegionPlan {
+        width,
+        height,
+        radius: corner_radius_px(pixels_per_point),
+    })
+}
+
+/// 窓の実形状を、描画の弧と同じ半径の角丸矩形にする。
+///
+/// v0.7.4 はパネルをクライアント全面に描いたが、窓の実形状は矩形のままだった
+/// （角丸の外側は透明なだけで、窓としては四角）。`SetWindowRgn` で
+/// `theme::RADIUS_PANEL` × DPI の角丸に切って、見えている形と実形状を一致させる。
+/// 最大化のときは領域を外す（画面の端で欠けないように）。
+/// サイズ・DPI・最大化が変わったときだけ設定し直す。
+#[cfg(windows)]
+pub fn apply_window_region(frame: &eframe::Frame, ctx: &egui::Context) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsZoomed};
+
+    /// 最後に設定した (幅, 高さ, 半径, 最大化)。
+    static LAST: std::sync::Mutex<Option<(i32, i32, i32, bool)>> = std::sync::Mutex::new(None);
+
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+        return;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    let maximized = unsafe { IsZoomed(hwnd) } != 0;
+    let plan = region_plan(width, height, ctx.pixels_per_point(), maximized);
+
+    let state = (width, height, plan.map_or(-1, |plan| plan.radius), maximized);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|error| error.into_inner());
+        if *last == Some(state) {
+            return;
+        }
+        *last = Some(state);
+    }
+
+    let Some(plan) = plan else {
+        // 最大化: 領域を外す（画面の端で角が欠けないように）。
+        unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) };
+        return;
+    };
+
+    let region = unsafe {
+        CreateRoundRectRgn(
+            0,
+            0,
+            plan.width + 1,
+            plan.height + 1,
+            plan.radius * 2,
+            plan.radius * 2,
+        )
+    };
+    if region.is_null() {
+        eprintln!("baton: cannot create the rounded window region");
+        return;
+    }
+    // 成功すると region は OS の所有になる（消してはいけない）。
+    if unsafe { SetWindowRgn(hwnd, region, 1) } == 0 {
+        eprintln!("baton: cannot apply the rounded window region");
+        unsafe { DeleteObject(region) };
+        // 次のフレームでやり直せるように記録を消す。
+        *LAST.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_window_region(_frame: &eframe::Frame, _ctx: &egui::Context) {}
+
+/// GUI subsystem でも `println!` / `eprintln!` が失敗しないようにする。
+///
+/// インストーラ・スタートメニュー・自動更新からの起動ではコンソールが無い。
+/// そのまま `println!` すると書き込み先が無いので、
+/// - 端末（cmd / PowerShell）から起動されたときだけ親のコンソールへ繋ぎ、
+/// - コンソールが無いときは NUL に逃がす。
+/// **新しいコンソールは作らない**（`AllocConsole` は呼ばない）。
+#[cfg(windows)]
+pub fn prepare_stdio() {
+    use std::io::Write as _;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+        STD_OUTPUT_HANDLE,
+    };
+
+    /// 開いたハンドルはプロセスが終わるまで閉じない（閉じると出力先が消える）。
+    static OPEN: std::sync::OnceLock<std::sync::Mutex<Vec<std::fs::File>>> =
+        std::sync::OnceLock::new();
+
+    fn valid(handle: HANDLE) -> bool {
+        !handle.is_null() && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+    }
+
+    fn open(name: &str) -> Option<std::fs::File> {
+        // 書き込み専用で開ければ十分（CONOUT$ は読み書き両方で開く）。
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+            .ok()
+            .or_else(|| std::fs::OpenOptions::new().write(true).open(name).ok())
+    }
+
+    fn install(id: u32, file: std::fs::File) {
+        use std::os::windows::io::AsRawHandle;
+        let handle = file.as_raw_handle() as HANDLE;
+        unsafe { SetStdHandle(id, handle) };
+        let keep = OPEN.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+        if let Ok(mut open) = keep.lock() {
+            open.push(file);
+        }
+        // 念のため、Rust 側のバッファを捨てて新しいハンドルを使わせる。
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+    }
+
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let err = GetStdHandle(STD_ERROR_HANDLE);
+        if !valid(out) && !valid(err) {
+            // 端末（cmd / PowerShell）から起動されたときだけ、その親のコンソールを借りる。
+            // 新しいコンソールは作らない（AllocConsole は呼ばない）。
+            if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+                for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                    if let Some(file) = open("CONOUT$") {
+                        install(id, file);
+                    }
+                }
+            }
+        }
+        // それでも無いときは NUL に逃がす（`println!` が失敗して panic しないように）。
+        for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            if !valid(GetStdHandle(id)) {
+                if let Some(file) = open("NUL") {
+                    install(id, file);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn prepare_stdio() {}
 
 /// Windows の OS テーマ（ライト/ダーク）。レジストリの AppsUseLightTheme を読む。
 /// 1 = ライト、0 = ダーク。読めなければ None（egui の値に任せる）。
