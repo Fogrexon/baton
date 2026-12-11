@@ -489,14 +489,29 @@ try {
   # 比較用: region を外した状態（v0.7.4 と同じ「矩形の窓＋透明な角」）も撮る。
   [Win32Visual]::SetWindowRgn($hwnd, [IntPtr]::Zero, $true) | Out-Null
   Start-Sleep -Milliseconds 700
-  $null = Capture-Png (Join-Path $Out "before-shape.png") $hwnd
-  $beforeCorner = Sample-Png (Join-Path $Out "before-shape.png") 2 2
+  $null = Capture-Png (Join-Path $Out "before-shape-light.png") $hwnd
+  $beforeCorner = Sample-Png (Join-Path $Out "before-shape-light.png") 2 2
   Write-Host ("SHAPE before(no region) corner2 rgb={0},{1},{2} backdrop={3}" -f $beforeCorner.R, $beforeCorner.G, $beforeCorner.B, (Is-Magenta $beforeCorner))
-  $beforePanel = Measure-Panel (Join-Path $Out "before-shape.png") $w $h
+  # ダークでも同じ比較を撮る（テーマは最後に戻す）。
+  Set-Theme 0
+  $null = Wait-Theme (Join-Path $Out "before-shape-dark.png") "dark" $hwnd 15
+  Start-Sleep -Milliseconds 400
+  $null = Capture-Png (Join-Path $Out "before-shape-dark.png") $hwnd
+  $beforePanel = Measure-Panel (Join-Path $Out "before-shape-light.png") $w $h
   Write-Host ("PANEL before-shape left={0} right={1} top={2} bottom={3} ({4}x{5})" -f `
     $beforePanel.left, $beforePanel.right, $beforePanel.top, $beforePanel.bottom, $beforePanel.width, $beforePanel.height)
   $checks["before_corner2"] = [ordered]@{ r = $beforeCorner.R; g = $beforeCorner.G; b = $beforeCorner.B; backdrop = (Is-Magenta $beforeCorner) }
   $checks["before_panel"] = $beforePanel
+  # 比較用の 2 枚もログから取り出せるようにする。
+  foreach ($name in @("before-shape-light", "before-shape-dark")) {
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "$name.png"))
+    $b64 = [Convert]::ToBase64String($bytes)
+    Write-Host ("PNG_B64_" + $name.ToUpper().Replace("-", "_") + "_BEGIN")
+    for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+      Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
+    }
+    Write-Host ("PNG_B64_" + $name.ToUpper().Replace("-", "_") + "_END")
+  }
   # 角丸 region を戻す（アプリ側は「設定済み」のままなので、ここで戻さないと以降が矩形になる）。
   $restore = [Win32Visual]::CreateRoundRectRgn(0, 0, $w + 1, $h + 1, $expectRadius * 2, $expectRadius * 2)
   if ($restore -eq [IntPtr]::Zero) { throw "cannot recreate the rounded region" }
