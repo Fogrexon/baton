@@ -444,9 +444,6 @@ try {
     $panel.left, $panel.right, $panel.top, $panel.bottom, $panel.width, $panel.height, $w, $h)
   $checks["panel"] = $panel
   $checks["panel_fills_client"] = ($panel.width -eq $w -and $panel.height -eq $h)
-  if (-not $checks["panel_fills_client"]) {
-    throw "the panel does not fill the client ($($panel.width)x$($panel.height) vs ${w}x${h})"
-  }
 
   # 比較用: region を外した状態（v0.7.4 と同じ「矩形の窓＋透明な角」）も撮る。
   [Win32Visual]::SetWindowRgn($hwnd, [IntPtr]::Zero, $true) | Out-Null
@@ -491,6 +488,10 @@ try {
     $script:clientHeight = $h
     $checks["restored_region"] = Measure-Region $hwnd $expectRadius
     Write-Host "MAXIMIZE restored with the rounded region"
+  }
+
+  if (-not $checks["panel_fills_client"]) {
+    throw "the panel does not fill the client ($($panel.width)x$($panel.height) vs ${w}x${h})"
   }
 
   $checks["result"] = "PASS"
