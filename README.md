@@ -20,7 +20,7 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 > ホストに届く本文から `@Bot名` は取り除かれます。
 >
 > **0.7.0 で GUI を Rust のみに置き換えました**（egui + eframe、WebView なし、描画は wgpu）。
-> 更新は自前実装で、**v0.5.1 以降は自動更新で 0.7.5 に上がります**（[更新](#更新v051-以降)）。
+> 更新は自前実装で、**v0.5.1 以降は自動更新で 0.7.6 に上がります**（[更新](#更新v051-以降)）。
 > macOS は Dock に出ません（トレイ常駐）。
 >
 > **0.7.1 で Linux GUI の glibc 要件を下げました**（2.43 → 2.39。ビルドを Ubuntu 24.04 に固定）。
@@ -69,9 +69,9 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 
 | OS | GUI の成果物 | 備考 |
 |---|---|---|
-| Windows (x64) | `Baton_0.7.5_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要）。WebView2 は不要 |
-| macOS (Apple Silicon・Intel) | `Baton_0.7.5_universal.dmg` | universal バイナリ。ad-hoc 署名のみ（公証なし）。Dock には出ない |
-| Linux (x86_64) | `Baton_0.7.5_amd64.deb` / `Baton_0.7.5_amd64.AppImage` | **glibc 2.39 以降**（Ubuntu 24.04 / Debian 13 以降）と Vulkan か OpenGL が必要。ホットキーは X11 のみ |
+| Windows (x64) | `Baton_0.7.6_x64-setup.exe` | インストーラ（NSIS / ユーザー領域・管理者権限不要）。WebView2 は不要 |
+| macOS (Apple Silicon・Intel) | `Baton_0.7.6_universal.dmg` | universal バイナリ。ad-hoc 署名のみ（公証なし）。Dock には出ない |
+| Linux (x86_64) | `Baton_0.7.6_amd64.deb` / `Baton_0.7.6_amd64.AppImage` | **glibc 2.39 以降**（Ubuntu 24.04 / Debian 13 以降）と Vulkan か OpenGL が必要。ホットキーは X11 のみ |
 
 - GUI は **WebView を使いません**（Rust + egui）。描画は **wgpu** で、Windows は D3D12
   （GPU が無ければ WARP のソフトウェア描画）、macOS は Metal、Linux は Vulkan（無ければ GL）に自動で切り替わります。
@@ -86,14 +86,14 @@ DS Bot をリレー経由で遠隔操作する **Raycast 風ランチャー**。
 ## 入手
 
 [Releases](https://github.com/Fogrexon/baton/releases/latest) から落とす。
-GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.7.5。
+GUI のファイル名は `Baton_<版>_x64-setup.exe` のように**版番号を含む**。本稿の例は v0.7.6。
 
 | ファイル | 種類 | 用途 |
 |---|---|---|
-| `Baton_0.7.5_x64-setup.exe` | GUI | Windows インストーラ |
-| `Baton_0.7.5_universal.dmg` | GUI | macOS（`Baton.app`） |
-| `Baton_0.7.5_amd64.AppImage` | GUI | Linux ポータブル |
-| `Baton_0.7.5_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
+| `Baton_0.7.6_x64-setup.exe` | GUI | Windows インストーラ |
+| `Baton_0.7.6_universal.dmg` | GUI | macOS（`Baton.app`） |
+| `Baton_0.7.6_amd64.AppImage` | GUI | Linux ポータブル |
+| `Baton_0.7.6_amd64.deb` | GUI | Debian/Ubuntu パッケージ |
 | `baton-windows-x86_64.exe` | CLI | Windows の CLI 単体 |
 | `baton-macos-aarch64` / `baton-macos-x86_64` | CLI | macOS の CLI 単体（arch 別） |
 | `baton-linux-x86_64` | CLI | Linux の CLI 単体 |
@@ -106,14 +106,14 @@ https://github.com/Fogrexon/baton/releases/latest/download/<ファイル名>
 # ハッシュ確認
 sha256sum -c SHA256SUMS --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS                  # macOS
-(Get-FileHash .\Baton_0.7.5_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
+(Get-FileHash .\Baton_0.7.6_x64-setup.exe -Algorithm SHA256).Hash   # Windows PowerShell
 ```
 
 ## インストール
 
 ### Windows
 
-1. `Baton_0.7.5_x64-setup.exe` を実行
+1. `Baton_0.7.6_x64-setup.exe` を実行
 2. SmartScreen の青い画面が出たら **「詳細情報」→「実行」**（署名なしビルドのため）
 3. ウィザードどおり進める。**管理者権限は不要**（ユーザー領域に入る）
 4. スタートメニュー（とデスクトップ）の **Baton** から起動
@@ -122,11 +122,11 @@ shasum -a 256 -c SHA256SUMS                  # macOS
 - **旧 win-dev が入っている場合は、インストーラが先にアンインストールしてから Baton を入れます**
   （[乗り換え](#win-dev-から乗り換える方へ)）
 - ランタイムの追加インストールは不要です（WebView2 も使いません）。
-- サイレント導入（配布スクリプト向け）: `Baton_0.7.5_x64-setup.exe /S`
+- サイレント導入（配布スクリプト向け）: `Baton_0.7.6_x64-setup.exe /S`
 
 ### macOS
 
-1. `Baton_0.7.5_universal.dmg` を開く
+1. `Baton_0.7.6_universal.dmg` を開く
 2. `Baton.app` を **Applications** フォルダへドラッグ
 3. ad-hoc 署名のみで公証（notarization）が無いため、ダウンロードした `.app` は隔離属性を外す:
 
@@ -149,7 +149,7 @@ xattr -dr com.apple.quarantine /Applications/Baton.app
 # 実行時依存（.deb は依存を宣言していないので、無い環境では先に入れる）
 sudo apt install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
 
-sudo apt install ./Baton_0.7.5_amd64.deb
+sudo apt install ./Baton_0.7.6_amd64.deb
 baton-desktop                                # またはアプリ一覧の Baton
 ```
 
@@ -158,8 +158,8 @@ baton-desktop                                # またはアプリ一覧の Baton
 ```sh
 sudo apt install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
 
-chmod +x Baton_0.7.5_amd64.AppImage
-./Baton_0.7.5_amd64.AppImage
+chmod +x Baton_0.7.6_amd64.AppImage
+./Baton_0.7.6_amd64.AppImage
 ```
 
 > **glibc 2.39 以降が必要です**（上記の「動作環境」参照）。Ubuntu 24.04 / Debian 13 で動きます。
@@ -204,7 +204,7 @@ chmod +x baton-linux-x86_64          # macOS は該当 arch のファイル
 | Windows のインストール先 | `%LOCALAPPDATA%\win-dev\` | `%LOCALAPPDATA%\Baton\` |
 | 設定ディレクトリ | `…/win-dev/config.json` | `…/baton/config.json` |
 
-- **Windows**: 新しい `Baton_0.7.5_x64-setup.exe` を実行するだけで OK。
+- **Windows**: 新しい `Baton_0.7.6_x64-setup.exe` を実行するだけで OK。
   インストーラが旧 win-dev を先にアンインストールし（`%LOCALAPPDATA%\win-dev\` を削除）、
   そのあと Baton を入れます。設定ファイルは移行のため残る場合がありますが、初回起動で baton 側へ移されます。
 - **macOS / Linux**: 新しい Baton をインストールして起動してください。初回起動時に設定
@@ -385,7 +385,7 @@ UI とアプリ自身の文言は **日本語 / English / 简体中文** の 3 �
 - **v0.5.1 以降（Tauri 版の 0.6.x を含む）は自動更新で最新に上がります。** 配信形式
   （`latest.json` と署名）は 0.6.x と同じなので、入れ直しは不要です。
 - **v0.7.0 の Linux GUI は起動しない不具合がありました**（glibc 2.43 要求）。0.7.1 で修正済みです。
-  Linux の 0.7.0 は 0.7.1 に上げてください（.deb は `sudo apt install ./Baton_0.7.5_amd64.deb` で入れ直し）。
+  Linux の 0.7.0 は 0.7.1 に上げてください（.deb は `sudo apt install ./Baton_0.7.6_amd64.deb` で入れ直し）。
 
 - **自動**: 起動時と 6 時間ごとに確認します。「更新を自動で確認する」がオンのときは裏でダウンロードし、
   「**Baton v0.7.1 の準備ができました** ［再起動して更新］」と知らせます。
@@ -443,7 +443,7 @@ rm -f ~/.config/autostart/*baton*
 **Linux（AppImage）**
 
 ```sh
-rm Baton_0.7.5_amd64.AppImage
+rm Baton_0.7.6_amd64.AppImage
 rm -rf ~/.config/baton
 rm -f ~/.config/autostart/*baton*
 ```
