@@ -447,6 +447,23 @@ try {
   $checks["console_windows_before"] = $consoleBefore
   $checks["console_windows_after"] = $consoleAfter
 
+  # 撮影の座標がずれていないかを確かめる（クライアント原点と画面の画素）。
+  $wr = New-Object RECT
+  [void][Win32Visual]::GetWindowRect($hwnd, [ref]$wr)
+  $origin = New-Object POINT
+  $origin.X = 0; $origin.Y = 0
+  [void][Win32Visual]::ClientToScreen($hwnd, [ref]$origin)
+  Write-Host ("RECT window={0},{1}-{2},{3} client_origin={4},{5} client={6}x{7}" -f `
+    $wr.Left, $wr.Top, $wr.Right, $wr.Bottom, $origin.X, $origin.Y, $w, $h)
+  $screen = New-Object System.Drawing.Bitmap 1200, 800
+  $sg = [System.Drawing.Graphics]::FromImage($screen)
+  try { $sg.CopyFromScreen(0, 0, 0, 0, (New-Object System.Drawing.Size 1200, 800)) } finally { $sg.Dispose() }
+  foreach ($y in @(($origin.Y + $h - 3)..($origin.Y + $h + 2))) {
+    $c = $screen.GetPixel($origin.X + 400, $y)
+    Write-Host ("SCREEN x={0} y={1} rgb={2},{3},{4}" -f ($origin.X + 400), $y, $c.R, $c.G, $c.B)
+  }
+  $screen.Dispose()
+
   # パネルがクライアント全面を覆っているか（中央行/列の端から端まで非マゼンタ）。
   $panel = Measure-Panel (Join-Path $Out "dark.png") $w $h
   Write-Host ("PANEL dark left={0} right={1} top={2} bottom={3} ({4}x{5} vs {6}x{7})" -f `
