@@ -11,6 +11,7 @@
 
 mod cards;
 mod detail;
+mod layout;
 mod list;
 mod palette;
 mod settings;

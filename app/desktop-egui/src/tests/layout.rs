@@ -1,0 +1,404 @@
+//! ボタンの中の文字の位置（左右・上下の余白）を測る。
+//!
+//! 各画面を描いたあと、AccessKit のボタン矩形と、その中に描かれた文字
+//! （`FullOutput.shapes` の `Shape::Text`）の矩形を比べる。文字がボタンの
+//! 片側へ寄っていれば、左右の余白の差として出る。
+//!
+//! 一覧の行（`[cmd-row:…]`）は「行全体」がボタンで、文字は行の左に寄せる
+//! 決まりなので対象外。ここで見るのは押せるボタン（`Button` / `add_enabled`）。
+
+use egui::accesskit::Role;
+use egui::epaint::Shape;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::support::Fixture;
+
+/// 1 つのボタンの実測値（すべて画面の論理座標）。
+#[derive(Clone, Debug)]
+pub struct ButtonMetric {
+    pub label: String,
+    pub rect: egui::Rect,
+    pub text: Option<egui::Rect>,
+}
+
+impl ButtonMetric {
+    pub fn left(&self) -> f32 {
+        self.text.map_or(0.0, |text| text.left() - self.rect.left())
+    }
+
+    pub fn right(&self) -> f32 {
+        self.text.map_or(0.0, |text| self.rect.right() - text.right())
+    }
+
+    pub fn top(&self) -> f32 {
+        self.text.map_or(0.0, |text| text.top() - self.rect.top())
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.text.map_or(0.0, |text| self.rect.bottom() - text.bottom())
+    }
+
+    pub fn horizontal_gap(&self) -> f32 {
+        (self.left() - self.right()).abs()
+    }
+
+    pub fn vertical_gap(&self) -> f32 {
+        (self.top() - self.bottom()).abs()
+    }
+}
+
+impl std::fmt::Display for ButtonMetric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:>24} rect=({:.1},{:.1})-({:.1},{:.1}) text={} l={:.1} r={:.1} t={:.1} b={:.1}",
+            format!("{:?}", self.label),
+            self.rect.left(),
+            self.rect.top(),
+            self.rect.right(),
+            self.rect.bottom(),
+            match self.text {
+                Some(text) => format!(
+                    "({:.1},{:.1})-({:.1},{:.1})",
+                    text.left(),
+                    text.top(),
+                    text.right(),
+                    text.bottom()
+                ),
+                None => "<none>".to_string(),
+            },
+            self.left(),
+            self.right(),
+            self.top(),
+            self.bottom(),
+        )
+    }
+}
+
+fn collect_texts(shape: &Shape, out: &mut Vec<(String, egui::Rect)>) {
+    match shape {
+        Shape::Text(text) => out.push((
+            text.galley.text().to_string(),
+            egui::Rect::from_min_size(text.pos, text.galley.size()),
+        )),
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_texts(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 描いたフレームに含まれる文字の矩形（文字そのもの、余白は含まない）。
+fn text_rects(fixture: &Fixture) -> Vec<(String, egui::Rect)> {
+    let mut texts = Vec::new();
+    for clipped in &fixture.harness.output().shapes {
+        collect_texts(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+/// 画面に出ているボタンの実測値（一覧の行は除く）。
+pub fn button_metrics(fixture: &Fixture) -> Vec<ButtonMetric> {
+    let texts = text_rects(fixture);
+    let mut metrics = Vec::new();
+    for node in fixture
+        .harness
+        .get_all_by(|node| node.role() == Role::Button)
+    {
+        let label = node.accesskit_node().label().unwrap_or_default();
+        if label.contains("[cmd-row:") {
+            continue;
+        }
+        let rect = node.rect();
+        // ボタンの中に描かれた文字だけを拾う（複数あるときは和を取る）。
+        let mut inside: Option<egui::Rect> = None;
+        for (_, text) in &texts {
+            if rect.expand(1.0).contains_rect(*text) {
+                inside = Some(match inside {
+                    Some(union) => union.union(*text),
+                    None => *text,
+                });
+            }
+        }
+        metrics.push(ButtonMetric {
+            label,
+            rect,
+            text: inside,
+        });
+    }
+    metrics
+}
+
+/// 実測値を表にして返し、ずれているものをまとめる。
+pub fn assert_buttons_centered(fixture: &Fixture, screen: &str) -> Vec<ButtonMetric> {
+    let metrics = button_metrics(fixture);
+    assert!(
+        !metrics.is_empty(),
+        "{screen}: ボタンが 1 つも見つからない（計測できていない）"
+    );
+    let visible = fixture.harness.ctx.content_rect();
+    let mut failures = Vec::new();
+    for metric in &metrics {
+        println!("{screen} {metric}");
+        if !visible.expand(1.0).contains_rect(metric.rect) {
+            // スクロールで隠れているボタンは描かれない（測れない）。数には入れない。
+            continue;
+        }
+        if metric.text.is_none() {
+            failures.push(format!("{screen}: {} の文字が見つからない", metric.label));
+            continue;
+        }
+        if metric.horizontal_gap() > 1.0 {
+            failures.push(format!(
+                "{screen}: {} の左右の余白が非対称 (l={:.1} r={:.1})",
+                metric.label,
+                metric.left(),
+                metric.right()
+            ));
+        }
+        if metric.vertical_gap() > 1.0 {
+            failures.push(format!(
+                "{screen}: {} の上下の余白が非対称 (t={:.1} b={:.1})",
+                metric.label,
+                metric.top(),
+                metric.bottom()
+            ));
+        }
+        if let Some(text) = metric.text {
+            if !metric.rect.expand(0.5).contains_rect(text) {
+                failures.push(format!(
+                    "{screen}: {} の文字がボタンからはみ出している (button={:?} text={:?})",
+                    metric.label, metric.rect, text
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    metrics
+}
+
+// ── 画面ごとの見本 ─────────────────────────────────────────
+
+fn tall(bots: &[&str]) -> Fixture {
+    let mut fixture = Fixture::new_sized(super::support::config(None), 800.0, 1200.0);
+    fixture.set_bots(bots);
+    fixture.model_mut().input = "status".to_string();
+    fixture.refresh();
+    fixture
+}
+
+fn question(multi: bool, custom: bool) -> baton::cards::QuestionCard {
+    baton::cards::QuestionCard {
+        session_id: "sess".to_string(),
+        id: "q-layout".to_string(),
+        bot: "秘書".to_string(),
+        question: "どちらにしますか".to_string(),
+        detail: Some("詳しくはこちら".to_string()),
+        options: vec![
+            baton::cards::OptionItem {
+                label: "はい".to_string(),
+                description: None,
+            },
+            baton::cards::OptionItem {
+                label: "いいえ".to_string(),
+                description: None,
+            },
+        ],
+        multi_select: multi,
+        allow_custom: custom,
+    }
+}
+
+#[test]
+fn the_palette_buttons_are_centered() {
+    let fixture = tall(&["alice", "bob"]);
+    assert_buttons_centered(&fixture, "palette");
+}
+
+#[test]
+fn the_palette_banner_buttons_are_centered() {
+    let mut fixture = tall(&["alice"]);
+    fixture.model_mut().begin_pairing();
+    fixture.model_mut().fail_pairing("接続できません".to_string());
+    fixture.model_mut().sync_update(crate::ui::UpdateView {
+        phase: "ready".to_string(),
+        version: Some("0.7.5".to_string()),
+        ..Default::default()
+    });
+    fixture.refresh();
+    assert_buttons_centered(&fixture, "palette+banners");
+}
+
+#[test]
+fn the_question_buttons_are_centered() {
+    let mut fixture = tall(&["秘書"]);
+    fixture.event(baton::worker::Event::Cards(baton::cards::Cards {
+        questions: vec![question(false, false)],
+        views: Vec::new(),
+    }));
+    fixture.refresh();
+    fixture.click_row("cmd-row:Card:q-layout");
+    assert_buttons_centered(&fixture, "question");
+}
+
+#[test]
+fn the_multi_select_buttons_are_centered() {
+    let mut fixture = tall(&["秘書"]);
+    fixture.event(baton::worker::Event::Cards(baton::cards::Cards {
+        questions: vec![question(true, true)],
+        views: Vec::new(),
+    }));
+    fixture.refresh();
+    fixture.click_row("cmd-row:Card:q-layout");
+    assert_buttons_centered(&fixture, "question-multi");
+}
+
+#[test]
+fn the_settings_buttons_are_centered() {
+    let mut fixture = tall(&["alice", "bob"]);
+    // 「更新」欄まで送る（一番下のボタンも画面に入れて測る）。
+    fixture
+        .model_mut()
+        .open_settings_for_update(&super::support::config(Some("alice")));
+    fixture.model_mut().sync_update(crate::ui::UpdateView {
+        phase: "error".to_string(),
+        version: Some("0.7.5".to_string()),
+        message: "更新を適用できませんでした".to_string(),
+        ..Default::default()
+    });
+    fixture.refresh();
+    assert_buttons_centered(&fixture, "settings");
+}
+
+#[test]
+fn the_reply_buttons_are_centered() {
+    let mut fixture = tall(&["alice"]);
+    fixture.model_mut().push_reply(
+        "alice".to_string(),
+        "こんにちは".to_string(),
+        std::time::UNIX_EPOCH,
+    );
+    fixture.refresh();
+    fixture.click_row("cmd-row:Reply:1");
+    assert_buttons_centered(&fixture, "reply");
+}
+
+// ── 一覧の行（行全体がボタン）──────────────────────────────
+
+/// 行の見本（題名 + 補足 + バッジ）。
+fn rows(fixture: &Fixture) -> Vec<crate::model::Row> {
+    let model = fixture.model();
+    crate::model::rows_for(&crate::model::RowInput {
+        input: &model.input,
+        target: model.target.as_deref(),
+        cards: &model.cards,
+        replies: &model.replies,
+        bots: &model.bots,
+    })
+}
+
+#[test]
+fn the_row_layout_centers_the_text_block() {
+    let rect = egui::Rect::from_min_size(egui::pos2(22.0, 100.0), egui::vec2(756.0, 52.0));
+    let layout = crate::ui::row_layout(rect, 34.0, Some(34.0));
+    // 左は「余白 10 + アバター 28 + 間隔 12」。
+    assert_eq!(
+        layout.text.left() - rect.left(),
+        crate::ui::ROW_PADDING + crate::ui::ROW_AVATAR_RADIUS * 2.0 + crate::ui::ROW_GAP
+    );
+    // 本文の塊は上下中央。
+    let top = layout.text.top() - rect.top();
+    let bottom = rect.bottom() - layout.text.bottom();
+    assert!((top - bottom).abs() < 0.01, "top={top} bottom={bottom}");
+    // バッジは右の余白に寄せ、本文はそこから 8px 空ける。
+    assert_eq!(layout.badge_right, rect.right() - crate::ui::ROW_PADDING);
+    assert_eq!(
+        layout.text.right(),
+        layout.badge_right - 34.0 - crate::ui::ROW_BADGE_GAP
+    );
+    // アバターは左の余白に置き、縦は中央。
+    assert_eq!(
+        layout.avatar_center.x - rect.left(),
+        crate::ui::ROW_PADDING + crate::ui::ROW_AVATAR_RADIUS
+    );
+    assert_eq!(layout.avatar_center.y, rect.center().y);
+    // バッジが無ければ右の余白まで本文に使う。
+    let no_badge = crate::ui::row_layout(rect, 34.0, None);
+    assert_eq!(no_badge.text.right(), rect.right() - crate::ui::ROW_PADDING);
+}
+
+#[test]
+fn the_list_row_text_is_centered_in_the_row() {
+    // 行がすべて画面に入る状態にする（Bot 無し・入力なし = 操作の 4 行）。
+    let mut fixture = Fixture::new_sized(super::support::config(None), 800.0, 560.0);
+    fixture.refresh();
+
+    let texts = text_rects(&fixture);
+    let inset =
+        crate::ui::ROW_PADDING + crate::ui::ROW_AVATAR_RADIUS * 2.0 + crate::ui::ROW_GAP;
+    let mut checked = 0;
+    for row in rows(&fixture) {
+        if row.subtitle.is_empty() {
+            continue;
+        }
+        let key = format!("{} · {} [{}]", row.title, row.subtitle, row.widget_key());
+        let rect = fixture
+            .harness
+            .get_all_by(|node| node.label().as_deref() == Some(key.as_str()))
+            .next()
+            .map(|node| node.rect())
+            .unwrap_or_else(|| panic!("行が見つからない: {key}"));
+        if !fixture.harness.ctx.content_rect().expand(1.0).contains_rect(rect) {
+            // スクロールで隠れている行は描かれない（測れない）。
+            continue;
+        }
+
+        // 行の中に描かれた文字だけを、題名・補足の文字列で引く。
+        let find = |text: &str| {
+            texts
+                .iter()
+                .find(|(label, shape)| label == text && rect.expand(1.0).contains_rect(*shape))
+                .map(|(_, shape)| *shape)
+        };
+        // 一覧の下端（フッターの手前）に掛かっている行は、描かれないので測れない。
+        let (Some(title), Some(subtitle)) = (find(&row.title), find(&row.subtitle)) else {
+            continue;
+        };
+
+        assert!(
+            (title.left() - rect.left() - inset).abs() <= 1.0,
+            "{}: 題名の左余白 {} (期待 {inset})",
+            row.title,
+            title.left() - rect.left()
+        );
+        assert!(
+            (subtitle.left() - title.left()).abs() <= 0.5,
+            "{}: 題名と補足の左端が違う",
+            row.title
+        );
+        let top = title.top() - rect.top();
+        let bottom = rect.bottom() - subtitle.bottom();
+        assert!(
+            (top - bottom).abs() <= 1.0,
+            "{}: 文字の塊が上下中央でない (上 {top} / 下 {bottom})",
+            row.title
+        );
+        assert!(
+            subtitle.top() - title.bottom() <= 1.0,
+            "{}: 題名と補足の間が空きすぎ ({} px)",
+            row.title,
+            subtitle.top() - title.bottom()
+        );
+        for (name, text) in [("題名", title), ("補足", subtitle)] {
+            assert!(
+                rect.expand(0.5).contains_rect(text),
+                "{}: {name} が行からはみ出している ({text:?} / {rect:?})",
+                row.title
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "題名と補足を持つ行が足りない（{checked} 行しか測れない）");
+}

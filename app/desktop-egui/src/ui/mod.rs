@@ -39,6 +39,11 @@ const HEADER_H: f32 = 44.0;
 const INPUT_H: f32 = 56.0;
 const FOOTER_H: f32 = 32.0;
 const ROW_H: f32 = 52.0;
+/// 一覧の行の中の余白。Tauri 版の行（`px-2.5` / `gap-3` / アバター `h-7 w-7`）に合わせる。
+pub(crate) const ROW_PADDING: f32 = 10.0;
+pub(crate) const ROW_GAP: f32 = 12.0;
+pub(crate) const ROW_AVATAR_RADIUS: f32 = 14.0;
+pub(crate) const ROW_BADGE_GAP: f32 = 8.0;
 pub const MIN_HEIGHT: f32 = 360.0;
 pub const MAX_HEIGHT: f32 = 560.0;
 
@@ -1081,7 +1086,8 @@ impl UiModel {
                             pw.muted
                         };
                         ui.horizontal(|ui| {
-                            ui.add_space(4.0);
+                            // 行のアバターの左端（10px）に揃える。
+                            ui.add_space(ROW_PADDING);
                             ui.label(
                                 RichText::new(row.group.heading(card_count))
                                     .size(12.0)
@@ -1140,38 +1146,55 @@ impl UiModel {
             theme::fill_rounded(ui, rect, theme::RADIUS_ROW, palette.row_hover);
         }
 
+        // 題名と補足を 1 つの塊として測り、行の上下中央に置く（Tauri 版の `items-center` と
+        // `leading-snug` 相当）。以前は上から 7px の位置に 8px 空けて積んでいたため、
+        // 塊が下へずれて補足が行の下端に寄っていた。
+        let title_font = FontId::proportional(theme::TEXT_TITLE);
+        let sub_font = FontId::proportional(theme::TEXT_SUB);
+        let title_galley = ui
+            .painter()
+            .layout_no_wrap(row.title.clone(), title_font, palette.text);
+        let subtitle_galley = (!row.subtitle.is_empty()).then(|| {
+            ui.painter()
+                .layout_no_wrap(row.subtitle.clone(), sub_font, palette.muted)
+        });
+        let text_height = title_galley.size().y
+            + subtitle_galley
+                .as_ref()
+                .map_or(0.0, |galley| galley.size().y);
+        let badge = row
+            .badge
+            .as_ref()
+            .map(|badge| (badge, badge_size(ui, badge)));
+        let layout = row_layout(rect, text_height, badge.as_ref().map(|(_, size)| size.x));
+
         // アバター
-        let center = egui::pos2(rect.left() + 20.0, rect.center().y);
-        ui.painter().circle_filled(center, 13.0, palette.accent_bg);
+        ui.painter()
+            .circle_filled(layout.avatar_center, ROW_AVATAR_RADIUS, palette.accent_bg);
         ui.painter().text(
-            center,
+            layout.avatar_center,
             Align2::CENTER_CENTER,
             model::avatar_text(&row.avatar),
-            FontId::proportional(12.0),
+            FontId::proportional(12.5),
             palette.accent,
         );
 
         // バッジ（右）
-        let mut text_right = rect.right() - 10.0;
-        if let Some(badge) = &row.badge {
-            let size = badge_size(ui, badge);
+        if let Some((badge, size)) = badge {
             let badge_rect = Rect::from_min_size(
-                egui::pos2(text_right - size.x, rect.center().y - size.y / 2.0),
+                egui::pos2(layout.badge_right - size.x, rect.center().y - size.y / 2.0),
                 size,
             );
             draw_badge(ui, badge, row.badge_tone, palette, badge_rect);
-            text_right = badge_rect.left() - 8.0;
         }
 
-        let text_rect = Rect::from_min_max(
-            egui::pos2(rect.left() + 42.0, rect.top() + 7.0),
-            egui::pos2(text_right, rect.bottom() - 7.0),
-        );
         let mut child = ui.new_child(
             UiBuilder::new()
-                .max_rect(text_rect)
+                .max_rect(layout.text)
                 .layout(Layout::top_down(Align::LEFT)),
         );
+        // 題名と補足は隙間なく積む（行間はフォントの行送りだけ）。
+        child.spacing_mut().item_spacing.y = 0.0;
         child.add(
             egui::Label::new(
                 RichText::new(&row.title)
@@ -1989,6 +2012,38 @@ impl UiModel {
 }
 
 /* ---------------- 小さな部品 ---------------- */
+
+/// 一覧の行の中の配置（アバター・本文・バッジ）。
+///
+/// アバターは左の余白から `h-7 w-7`（28px）。本文はそこから `gap-3`（12px）空けて始め、
+/// 題名 + 補足の塊を**行の上下中央**に置く。バッジは右の余白（10px）に寄せる。
+/// 数値は `src/tests/layout.rs` で確かめる。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowLayout {
+    pub avatar_center: egui::Pos2,
+    pub text: Rect,
+    /// バッジの右端（バッジが無くても本文の右端の基準になる）。
+    pub badge_right: f32,
+}
+
+pub fn row_layout(rect: Rect, text_height: f32, badge_width: Option<f32>) -> RowLayout {
+    let text_left = rect.left() + ROW_PADDING + ROW_AVATAR_RADIUS * 2.0 + ROW_GAP;
+    let badge_right = rect.right() - ROW_PADDING;
+    let text_right = match badge_width {
+        Some(width) => badge_right - width - ROW_BADGE_GAP,
+        None => badge_right,
+    };
+    let height = text_height.min(rect.height());
+    let top = rect.center().y - height / 2.0;
+    RowLayout {
+        avatar_center: egui::pos2(rect.left() + ROW_PADDING + ROW_AVATAR_RADIUS, rect.center().y),
+        text: Rect::from_min_size(
+            egui::pos2(text_left, top),
+            Vec2::new((text_right - text_left).max(0.0), height),
+        ),
+        badge_right,
+    }
+}
 
 /// ペアリング中の失敗を画面に出す文言へ。
 ///
