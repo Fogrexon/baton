@@ -198,6 +198,29 @@ function Get-Luma([System.Drawing.Color]$c) {
 function Is-Magenta([System.Drawing.Color]$c) {
   return ($c.R -gt 190 -and $c.G -lt 90 -and $c.B -gt 190)
 }
+# スナップショットの中でパネルが占める範囲（マゼンタ＝窓の外か透明な部分を除く）。
+function Measure-Panel([string]$path, [int]$w, [int]$h) {
+  $bmp = [System.Drawing.Bitmap]::FromFile($path)
+  try {
+    $row = [int]($h / 2)
+    $left = 0
+    while ($left -lt $w -and (Is-Magenta $bmp.GetPixel($left, $row))) { $left++ }
+    $right = $w - 1
+    while ($right -ge 0 -and (Is-Magenta $bmp.GetPixel($right, $row))) { $right-- }
+    $col = [int]($w / 2)
+    $top = 0
+    while ($top -lt $h -and (Is-Magenta $bmp.GetPixel($col, $top))) { $top++ }
+    $bottom = $h - 1
+    while ($bottom -ge 0 -and (Is-Magenta $bmp.GetPixel($col, $bottom))) { $bottom-- }
+    return [ordered]@{
+      left = $left; right = $right; top = $top; bottom = $bottom
+      width = ($right - $left + 1); height = ($bottom - $top + 1)
+    }
+  } finally {
+    $bmp.Dispose()
+  }
+}
+
 function Capture-Png([string]$path, [IntPtr]$hwnd) {
   $rect = New-Object RECT
   if (-not [Win32Visual]::GetClientRect($hwnd, [ref]$rect)) { throw "GetClientRect failed (hwnd=$hwnd)" }
@@ -416,28 +439,13 @@ try {
   $checks["console_windows_after"] = $consoleAfter
 
   # パネルがクライアント全面を覆っているか（中央行/列の端から端まで非マゼンタ）。
-  $row = $h / 2
-  $bmp = [System.Drawing.Bitmap]::FromFile((Join-Path $Out "dark.png"))
-  try {
-    $left = 0
-    while ($left -lt $w -and (Is-Magenta $bmp.GetPixel($left, [int]$row))) { $left++ }
-    $right = $w - 1
-    while ($right -ge 0 -and (Is-Magenta $bmp.GetPixel($right, [int]$row))) { $right-- }
-    $checks["panel_width"] = ($right - $left + 1)
-    $col = $w / 2
-    $top = 0
-    while ($top -lt $h -and (Is-Magenta $bmp.GetPixel([int]$col, $top))) { $top++ }
-    $bottom = $h - 1
-    while ($bottom -ge 0 -and (Is-Magenta $bmp.GetPixel([int]$col, $bottom))) { $bottom-- }
-    $checks["panel_height"] = ($bottom - $top + 1)
-    Write-Host ("PANEL left={0} right={1} top={2} bottom={3} ({4}x{5} vs {6}x{7})" -f `
-      $left, $right, $top, $bottom, ($right - $left + 1), ($bottom - $top + 1), $w, $h)
-  } finally {
-    $bmp.Dispose()
-  }
-  $checks["panel_fills_client"] = ($checks["panel_width"] -eq $w -and $checks["panel_height"] -eq $h)
+  $panel = Measure-Panel (Join-Path $Out "dark.png") $w $h
+  Write-Host ("PANEL dark left={0} right={1} top={2} bottom={3} ({4}x{5} vs {6}x{7})" -f `
+    $panel.left, $panel.right, $panel.top, $panel.bottom, $panel.width, $panel.height, $w, $h)
+  $checks["panel"] = $panel
+  $checks["panel_fills_client"] = ($panel.width -eq $w -and $panel.height -eq $h)
   if (-not $checks["panel_fills_client"]) {
-    throw "the panel does not fill the client ($($checks['panel_width'])x$($checks['panel_height']) vs ${w}x${h})"
+    throw "the panel does not fill the client ($($panel.width)x$($panel.height) vs ${w}x${h})"
   }
 
   # 比較用: region を外した状態（v0.7.4 と同じ「矩形の窓＋透明な角」）も撮る。
@@ -446,12 +454,22 @@ try {
   $null = Capture-Png (Join-Path $Out "before-shape.png") $hwnd
   $beforeCorner = Sample-Png (Join-Path $Out "before-shape.png") 2 2
   Write-Host ("SHAPE before(no region) corner2 rgb={0},{1},{2} backdrop={3}" -f $beforeCorner.R, $beforeCorner.G, $beforeCorner.B, (Is-Magenta $beforeCorner))
+  $beforePanel = Measure-Panel (Join-Path $Out "before-shape.png") $w $h
+  Write-Host ("PANEL before-shape left={0} right={1} top={2} bottom={3} ({4}x{5})" -f `
+    $beforePanel.left, $beforePanel.right, $beforePanel.top, $beforePanel.bottom, $beforePanel.width, $beforePanel.height)
   $checks["before_corner2"] = [ordered]@{ r = $beforeCorner.R; g = $beforeCorner.G; b = $beforeCorner.B; backdrop = (Is-Magenta $beforeCorner) }
+  $checks["before_panel"] = $beforePanel
   # 角丸 region を戻す（アプリ側は「設定済み」のままなので、ここで戻さないと以降が矩形になる）。
   $restore = [Win32Visual]::CreateRoundRectRgn(0, 0, $w + 1, $h + 1, $expectRadius * 2, $expectRadius * 2)
   if ($restore -eq [IntPtr]::Zero) { throw "cannot recreate the rounded region" }
   [Win32Visual]::SetWindowRgn($hwnd, $restore, $true) | Out-Null
   if (-not (Has-Region $hwnd)) { throw "the rounded region was not restored after the comparison shot" }
+
+  # アプリ自身が測った窓とパネルの大きさ（app.err の起動ログ）。
+  $appErr = Join-Path $Out "app.err"
+  if (Test-Path $appErr) {
+    Get-Content $appErr | Where-Object { $_ -match "baton: window:" } | ForEach-Object { Write-Host ("APP_LOG: " + $_) }
+  }
 
   # 最大化では領域を外し、戻すと角丸に戻る（画面の端で欠けない）。
   [Win32Visual]::ShowWindow($hwnd, 3) | Out-Null   # SW_MAXIMIZE

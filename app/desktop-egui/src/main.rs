@@ -225,6 +225,8 @@ struct BatonApp {
     config_error: Option<String>,
     /// 自前描画の角丸へ寄せたか（1 回だけ）。
     corners_done: bool,
+    /// 窓とパネルの実サイズをログに出したか（1 回だけ）。
+    logged_panel: bool,
     /// エラーバウンダリが受けた panic（出ていればフォールバック画面）。
     boundary: Option<String>,
     /// 試験用: 次の描画で 1 回だけ panic する（制御チャネル `crash`）。
@@ -344,6 +346,7 @@ impl BatonApp {
             renderer,
             config_error,
             corners_done: false,
+            logged_panel: false,
             boundary: None,
             crash_once: false,
             theme_choice,
@@ -982,6 +985,25 @@ impl eframe::App for BatonApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.logged_panel {
+            self.logged_panel = true;
+            let content = ctx.content_rect();
+            let max = ui.max_rect();
+            let inner = ctx
+                .input(|input| input.viewport().inner_rect)
+                .map(|rect| format!("{}x{}", rect.width(), rect.height()))
+                .unwrap_or_else(|| "<none>".to_string());
+            eprintln!(
+                "baton: window: inner={inner} content={}x{} panel={}x{} at ({}, {}) ppp={}",
+                content.width(),
+                content.height(),
+                max.width(),
+                max.height(),
+                max.left(),
+                max.top(),
+                ctx.pixels_per_point()
+            );
+        }
         if self.boundary.is_some() {
             self.ui_boundary(ui);
             ctx.request_repaint();
