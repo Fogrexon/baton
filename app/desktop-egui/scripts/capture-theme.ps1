@@ -372,6 +372,15 @@ try {
   $lightCenter = Sample-Png (Join-Path $Out "light.png") ([int]($lightSize.width / 2)) ([int]($lightSize.height / 2))
 
   Write-Host ("SHOT_SIZE dark={0}x{1} light={2}x{3}" -f $darkSize.width, $darkSize.height, $lightSize.width, $lightSize.height)
+  foreach ($name in @("dark", "light")) {
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "$name.png"))
+    $b64 = [Convert]::ToBase64String($bytes)
+    Write-Host ("PNG_B64_" + $name.ToUpper() + "_BEGIN")
+    for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+      Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
+    }
+    Write-Host ("PNG_B64_" + $name.ToUpper() + "_END")
+  }
   if ($darkSize.width -ne $lightSize.width -or $darkSize.height -ne $lightSize.height) {
     throw "the window changed size between the two shots ($($darkSize.width)x$($darkSize.height) vs $($lightSize.width)x$($lightSize.height))"
   }
@@ -442,6 +451,10 @@ try {
   $panel = Measure-Panel (Join-Path $Out "dark.png") $w $h
   Write-Host ("PANEL dark left={0} right={1} top={2} bottom={3} ({4}x{5} vs {6}x{7})" -f `
     $panel.left, $panel.right, $panel.top, $panel.bottom, $panel.width, $panel.height, $w, $h)
+  foreach ($y in @(($h - 5)..($h - 1))) {
+    $c = Sample-Png (Join-Path $Out "dark.png") ([int]($w / 2)) $y
+    Write-Host ("PIXEL dark x={0} y={1} rgb={2},{3},{4}" -f [int]($w / 2), $y, $c.R, $c.G, $c.B)
+  }
   $checks["panel"] = $panel
   $checks["panel_fills_client"] = ($panel.width -eq $w -and $panel.height -eq $h)
 
@@ -497,23 +510,13 @@ try {
   $checks["result"] = "PASS"
   $checks | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $Out "capture-result.json") -Encoding utf8
   Write-Host ("RESULT: PASS client={0}x{1} dark_luma={2} light_luma={3}" -f $w, $h, $checks["dark_center_luma"], $checks["light_center_luma"])
-  Write-Host ("PANEL: {0}x{1} (client {2}x{3})" -f $checks["panel_width"], $checks["panel_height"], $w, $h)
+  Write-Host ("PANEL: {0}x{1} (client {2}x{3})" -f $panel.width, $panel.height, $w, $h)
   Write-Host ("SHOT_DARK=" + (Join-Path $Out "dark.png"))
   Write-Host ("SHOT_LIGHT=" + (Join-Path $Out "light.png"))
   # アプリの起動ログ（egui の raw.system_theme とレジストリの実測）を出す。
   $appErr = Join-Path $Out "app.err"
   if (Test-Path $appErr) {
     Get-Content $appErr | Where-Object { $_ -match "system theme" } | ForEach-Object { Write-Host ("APP_LOG: " + $_) }
-  }
-  # 画像そのものをログから取り出せるように base64 で出す（60k 文字ずつ）。
-  foreach ($name in @("dark", "light")) {
-    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "$name.png"))
-    $b64 = [Convert]::ToBase64String($bytes)
-    Write-Host ("PNG_B64_" + $name.ToUpper() + "_BEGIN")
-    for ($i = 0; $i -lt $b64.Length; $i += 60000) {
-      Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
-    }
-    Write-Host ("PNG_B64_" + $name.ToUpper() + "_END")
   }
   exit 0
 } catch {
