@@ -1,4 +1,4 @@
-# Windows: egui 0.7.1 → egui 0.7.2 を **egui 版クライアント自身の更新経路**（NSIS /P）で
+# Windows: egui 0.7.1 → egui 0.7.2 を **egui 版クライアント自身の更新経路**（NSIS /S）で
 # 受け取れるか。
 #
 #   powershell -File e2e/phase0/egui-update-windows.ps1 -FeedDir <latest.json と NSIS> \
@@ -7,7 +7,7 @@
 # 前提: 0.7.1 の NSIS が既にインストールされている（phase0-update の Windows job の続き）。
 # 見るもの:
 #   - 0.7.1 が latest.json（windows-x86_64）を読み、署名を検証して NSIS を起動できるか
-#   - インストーラ（passive）の後に登録版と exe が 0.7.2 になるか
+#   - インストーラ（silent）の後に登録版と exe が 0.7.2 になるか
 #   - 0.7.2 が起動して egui 0.7.2 として応答するか（制御チャネル）
 #   - 設定と鍵（config.json）の sha256 が前後で一致するか
 param(
@@ -291,17 +291,39 @@ try {
   Show "stage: requesting download"
   $null = Control "download" $null
   # 3. 適用後の exe が本当に新版か（終了コードや登録版ではなく実物で）待つ。
+  #
+  # インストーラが動いている間にインストール先の exe を実行すると、そのプロセスが
+  # ファイルを掴んでインストーラの書き込みと衝突する（NSIS はダイアログを出し、
+  # 非対話セッションでは誰も閉じられず 180 秒のタイムアウト → ロールバック）。
+  # 適用中は exe に触らず、インストーラのプロセスが消えてから確かめる。
   $probeVersion = ""
   $deadline = (Get-Date).AddSeconds(240)
+  $installerSeenAt = $null
+  $installerGoneAt = $null
   while ((Get-Date) -lt $deadline) {
     $state = State
     if ($null -ne $state -and $null -ne $state.update -and $state.update.phase -eq "error") {
       Fail ("更新の適用に失敗した: " + $state.update.message)
     }
-    $exeNow = AppExe
-    if ($null -ne $exeNow) {
-      $probeVersion = Probe-Version $exeNow
-      if ($probeVersion -eq $NewVersion) { break }
+    $installing = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -like "baton-update*" -and $_.ProcessName -notlike "baton-update-worker*"
+      })
+    if ($installing.Count -gt 0) {
+      if ($null -eq $installerSeenAt) {
+        $installerSeenAt = Get-Date
+        Show ("installer: pid=$($installing[0].Id) name=$($installing[0].ProcessName)")
+      }
+      $installerGoneAt = $null
+    } else {
+      if ($null -ne $installerSeenAt -and $null -eq $installerGoneAt) {
+        $installerGoneAt = Get-Date
+        Show ("installer finished in {0:N1}s" -f ($installerGoneAt - $installerSeenAt).TotalSeconds)
+      }
+      $exeNow = AppExe
+      if ($null -ne $exeNow) {
+        $probeVersion = Probe-Version $exeNow
+        if ($probeVersion -eq $NewVersion) { break }
+      }
     }
     Start-Sleep -Milliseconds 700
   }

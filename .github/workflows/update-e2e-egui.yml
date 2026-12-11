@@ -5,7 +5,7 @@ name: update-e2e-egui
 # 既存の `update-e2e.mjs`（Tauri + WebDriver 前提）の置き換えではなく、egui 版の
 # 更新経路（NSIS / app.tar.gz / AppImage）を制御チャネル（BATON_E2E）で確かめる。
 #
-#   - Windows: egui の自己更新（NSIS /P → 登録版が新しくなり、起動して新版になる）
+#   - Windows: egui の自己更新（NSIS /S → 登録版が新しくなり、起動して新版になる）
 #   - macOS:   egui の自己更新（Baton.app.tar.gz の差し替え → 起動して新版になる）
 #   - Linux:   egui の自己更新（$APPIMAGE の差し替え → 起動して新版になる）
 #

@@ -556,7 +556,7 @@ fn apply_linux(bytes: &[u8]) -> Result<(), String> {
 ///
 /// 手順:
 ///   1. いまの exe を同じディレクトリへ退避（失敗したら更新しない）
-///   2. インストーラを /P で起動
+///   2. インストーラを /S（完全サイレント）で起動
 ///   3. 自分自身のコピーを temp から `--finish-update` で起動（インストーラの完了待ち・
 ///      検証・ロールバック・再起動を担当）
 ///   4. このプロセスは終了（インストーラが exe を置き換えられるようにする）
@@ -574,8 +574,12 @@ fn apply_windows(bytes: &[u8], version: &str) -> Result<(), String> {
     let directory = std::env::temp_dir();
     let installer = directory.join(format!("baton-update-{}.exe", std::process::id()));
     std::fs::write(&installer, bytes).map_err(|error| format!("installer: {error}"))?;
+    // /P（passive）は進捗窓を出す代わりに、非対話セッションでダイアログが出ると
+    // 誰も閉じられず 180 秒待っても終わらない（v0.7.3 / v0.7.5 で再発）。
+    // /S は窓もダイアログも出さず、旧プロセスが残っていれば自分で落として進む。
+    // 成否は終了コードではなく、入った exe の検証（サイズ・PE・--update-probe）で見る。
     let child = Command::new(&installer)
-        .arg("/P")
+        .arg("/S")
         .spawn()
         .map_err(|error| format!("run installer: {error}"))?;
     let installer_pid = child.id();
