@@ -49,7 +49,9 @@ public class Win32Visual {
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+  [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
   [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int w, int h);
   [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
   [DllImport("gdi32.dll")] public static extern bool PtInRegion(IntPtr rgn, int x, int y);
   [DllImport("gdi32.dll")] public static extern int GetRgnBox(IntPtr rgn, out RECT rect);
@@ -437,6 +439,19 @@ try {
   if (-not $checks["panel_fills_client"]) {
     throw "the panel does not fill the client ($($checks['panel_width'])x$($checks['panel_height']) vs ${w}x${h})"
   }
+
+  # 比較用: region を外した状態（v0.7.4 と同じ「矩形の窓＋透明な角」）も撮る。
+  [Win32Visual]::SetWindowRgn($hwnd, [IntPtr]::Zero, $true) | Out-Null
+  Start-Sleep -Milliseconds 700
+  $null = Capture-Png (Join-Path $Out "before-shape.png") $hwnd
+  $beforeCorner = Sample-Png (Join-Path $Out "before-shape.png") 2 2
+  Write-Host ("SHAPE before(no region) corner2 rgb={0},{1},{2} backdrop={3}" -f $beforeCorner.R, $beforeCorner.G, $beforeCorner.B, (Is-Magenta $beforeCorner))
+  $checks["before_corner2"] = [ordered]@{ r = $beforeCorner.R; g = $beforeCorner.G; b = $beforeCorner.B; backdrop = (Is-Magenta $beforeCorner) }
+  # 角丸 region を戻す（アプリ側は「設定済み」のままなので、ここで戻さないと以降が矩形になる）。
+  $restore = [Win32Visual]::CreateRoundRectRgn(0, 0, $w + 1, $h + 1, $expectRadius * 2, $expectRadius * 2)
+  if ($restore -eq [IntPtr]::Zero) { throw "cannot recreate the rounded region" }
+  [Win32Visual]::SetWindowRgn($hwnd, $restore, $true) | Out-Null
+  if (-not (Has-Region $hwnd)) { throw "the rounded region was not restored after the comparison shot" }
 
   # 最大化では領域を外し、戻すと角丸に戻る（画面の端で欠けない）。
   [Win32Visual]::ShowWindow($hwnd, 3) | Out-Null   # SW_MAXIMIZE
