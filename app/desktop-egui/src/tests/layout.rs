@@ -91,7 +91,7 @@ fn collect_texts(shape: &Shape, out: &mut Vec<(String, egui::Rect)>) {
 }
 
 /// 描いたフレームに含まれる文字の矩形（文字そのもの、余白は含まない）。
-fn text_rects(fixture: &Fixture) -> Vec<(String, egui::Rect)> {
+pub(crate) fn text_rects(fixture: &Fixture) -> Vec<(String, egui::Rect)> {
     let mut texts = Vec::new();
     for clipped in &fixture.harness.output().shapes {
         collect_texts(&clipped.shape, &mut texts);
@@ -557,4 +557,182 @@ fn the_settings_chip_fits_and_uses_an_available_glyph() {
         chip.right() <= rect.right() - crate::ui::ROW_PADDING,
         "チップが行の右端で切れている (chip={chip:?} row={rect:?})"
     );
+}
+
+// ── 文字の縦位置（全テキスト × それを包む枠）─────────────────
+
+/// 画面の全テキストについて「文字の galley の縦中心 − 枠の縦中心」を測る。
+///
+/// 枠は AccessKit のノード（ボタン・入力欄・行・スイッチ）から取り、文字は描かれた
+/// `Shape::Text` から取る。同じ枠に複数の文字が入っているとき（行の題名と補足など）は
+/// まとまりの中心で比べる。行の中のアバターとチップは、行の中心に置く決まりなので
+/// 個別に比べる。
+fn vertical_offsets(fixture: &Fixture) -> Vec<(String, f32)> {
+    let texts = text_rects(fixture);
+    let mut boxes: Vec<egui::Rect> = fixture
+        .harness
+        .get_all_by(|node| node.bounding_box().is_some())
+        .map(|node| node.rect())
+        .filter(|rect| rect.width() > 8.0 && rect.height() > 8.0)
+        .collect();
+    // トーストはノードを持たないので、枠を計算して足す。
+    if let Some((_, toast)) = texts
+        .iter()
+        .find(|(text, _)| text.contains("失敗") || text.contains("failed"))
+        .map(|(text, rect)| (text.clone(), *rect))
+    {
+        boxes.push(egui::Rect::from_min_max(
+            egui::pos2(toast.left() - 12.0, toast.top() - 7.0),
+            egui::pos2(toast.right() + 12.0, toast.bottom() + 7.0),
+        ));
+    }
+
+    let mut result = Vec::new();
+    // 文字ごとに、それを包む最小の枠を探す。
+    let mut groups: Vec<(egui::Rect, Vec<(String, egui::Rect)>)> = Vec::new();
+    for (text, rect) in &texts {
+        if rect.width() <= 0.5 || rect.height() <= 0.5 {
+            continue;
+        }
+        let center = rect.center();
+        let owner = boxes
+            .iter()
+            .filter(|b| b.contains(center))
+            .min_by(|a, b| {
+                (a.width() * a.height())
+                    .partial_cmp(&(b.width() * b.height()))
+                    .unwrap()
+            })
+            .copied();
+        let Some(owner) = owner else { continue };
+        match groups.iter_mut().find(|(b, _)| *b == owner) {
+            Some((_, list)) => list.push((text.clone(), *rect)),
+            None => groups.push((owner, vec![(text.clone(), *rect)])),
+        }
+    }
+
+    for (owner, list) in groups {
+        // 行の中のアバター・チップは、行の中心に置く決まり。
+        let is_row = owner.height() > 40.0 && owner.height() < 70.0;
+        if is_row && list.len() > 1 {
+            let mut block: Vec<(String, egui::Rect)> = Vec::new();
+            for (text, rect) in list {
+                let left_zone = rect.left() < owner.left() + 40.0;
+                let right_zone = rect.right() > owner.right() - 70.0;
+                if left_zone || right_zone {
+                    result.push((
+                        format!("{text} (行の中の付属)"),
+                        rect.center().y - owner.center().y,
+                    ));
+                } else {
+                    block.push((text, rect));
+                }
+            }
+            if !block.is_empty() {
+                let top = block
+                    .iter()
+                    .map(|(_, r)| r.top())
+                    .fold(f32::INFINITY, f32::min);
+                let bottom = block
+                    .iter()
+                    .map(|(_, r)| r.bottom())
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let names: Vec<String> = block.iter().map(|(t, _)| t.clone()).collect();
+                result.push((
+                    format!("{} (行の文字のまとまり)", names.join(" / ")),
+                    (top + bottom) / 2.0 - owner.center().y,
+                ));
+            }
+            continue;
+        }
+        for (text, rect) in list {
+            result.push((text, rect.center().y - owner.center().y));
+        }
+    }
+    result.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap());
+    result
+}
+
+fn assert_all_texts_centered(fixture: &Fixture, screen: &str) {
+    let offsets = vertical_offsets(fixture);
+    assert!(
+        offsets.len() >= 3,
+        "{screen}: 測れた文字が少なすぎる ({} 件)",
+        offsets.len()
+    );
+    let worst = offsets
+        .iter()
+        .map(|(_, diff)| diff.abs())
+        .fold(0.0_f32, f32::max);
+    let bad: Vec<String> = offsets
+        .iter()
+        .filter(|(_, diff)| diff.abs() > 1.0)
+        .map(|(text, diff)| format!("{text:?} {diff:+.1}px"))
+        .collect();
+    eprintln!("{screen}: {} 件, 最大 {worst:.1}px", offsets.len());
+    for (text, diff) in offsets.iter().take(6) {
+        eprintln!("    {text:?} {diff:+.1}px");
+    }
+    assert!(
+        bad.is_empty(),
+        "{screen}: 縦中心が 1px を超えてずれている: {}",
+        bad.join(" / ")
+    );
+}
+
+#[test]
+fn every_text_is_vertically_centered() {
+    baton::lang::set_override(Some(baton::lang::Lang::Ja));
+    let mut fixture = Fixture::with_bots(&["alice", "bob"]);
+    assert_all_texts_centered(&fixture, "palette/bots");
+
+    // 入力中 + @ の候補 + 更新バナー + エラー表示
+    fixture.model_mut().input = "@".to_string();
+    fixture.model_mut().sync_update(crate::ui::UpdateView {
+        phase: "ready".to_string(),
+        version: Some("0.7.7".to_string()),
+        ..Default::default()
+    });
+    fixture.model_mut().toast(
+        "接続に失敗しました: the private key is invalid",
+        super::support::NOW,
+    );
+    fixture.refresh();
+    assert_all_texts_centered(&fixture, "palette/typing+banner+error");
+
+    // 未ペアリング（空の一覧）
+    let mut empty = Fixture::new(super::support::config(None));
+    assert_all_texts_centered(&empty, "palette/empty");
+
+    // 質問カード（単一選択）と自由記述
+    let mut cards = Fixture::with_bots(&["秘書"]);
+    cards.event(baton::worker::Event::Cards(baton::cards::Cards {
+        questions: vec![question(true, true)],
+        views: Vec::new(),
+    }));
+    cards.refresh();
+    cards.click_row("cmd-row:Card:q-layout");
+    assert_all_texts_centered(&cards, "question/custom");
+
+    // 設定画面
+    let mut settings = Fixture::with_bots(&["alice"]);
+    settings
+        .model_mut()
+        .open_settings_with(&super::support::config(Some("alice")));
+    settings.refresh();
+    assert_all_texts_centered(&settings, "settings");
+
+    // 言語を変えても崩れない
+    for lang in [baton::lang::Lang::En, baton::lang::Lang::Zh] {
+        baton::lang::set_override(Some(lang));
+        let mut f = Fixture::with_bots(&["alice"]);
+        f.refresh();
+        assert_all_texts_centered(&f, "palette/lang");
+        let mut s = Fixture::with_bots(&["alice"]);
+        s.model_mut()
+            .open_settings_with(&super::support::config(Some("alice")));
+        s.refresh();
+        assert_all_texts_centered(&s, "settings/lang");
+    }
+    baton::lang::set_override(Some(baton::lang::Lang::Ja));
 }

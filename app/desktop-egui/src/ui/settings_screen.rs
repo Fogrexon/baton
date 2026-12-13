@@ -358,6 +358,8 @@ fn toggle_row(
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
+            // 背景は本文の全幅に広げる（中身の幅に縮めない）。
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 let mut title_id = None;
                 ui.vertical(|ui| {
@@ -397,6 +399,7 @@ fn info_box(model: &UiModel, ui: &mut Ui) {
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             let host = match &model.host {
                 Some(name) if !name.is_empty() => name.clone(),
                 Some(_) => i18n::t("settings.host.connected").to_string(),

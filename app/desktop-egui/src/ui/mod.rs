@@ -1026,14 +1026,29 @@ impl UiModel {
                 &[("target", self.target.as_deref().unwrap_or(""))],
             )
         };
+        // 文字の行高 + 上下の余白 = 入力欄の高さ。固定の 28px に押し込むと、
+        // 行送りのほうが高くて文字が上にずれる（実測で帯の中心より 7px 上）。
+        let font = FontId::proportional(theme::TEXT_INPUT);
+        let margin_y = 4.0;
+        let field_height = child.ctx().fonts_mut(|fonts| fonts.row_height(&font)) + margin_y * 2.0;
+        let field = Rect::from_center_size(
+            field_rect.center(),
+            Vec2::new(field_rect.width(), field_height),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(field)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
         let response = child.add_sized(
-            [child.available_width(), 28.0],
+            [field.width(), field_height],
             TextEdit::singleline(&mut self.input)
                 .id(input_id)
                 .hint_text(placeholder)
-                .font(FontId::proportional(theme::TEXT_INPUT))
+                .font(font)
                 .frame(egui::Frame::NONE)
-                .margin(Vec2::new(2.0, 4.0)),
+                .margin(Vec2::new(2.0, margin_y))
+                .vertical_align(Align::Center),
         );
         // 入力欄の名前（読み上げと `egui_kittest` の両方で使う）。
         response.widget_info(|| {
@@ -1493,7 +1508,8 @@ impl UiModel {
                     .hint_text(i18n::t("detail.custom.placeholder"))
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)
-                    .font(FontId::proportional(14.0)),
+                    .font(FontId::proportional(14.0))
+                    .vertical_align(Align::Center),
             )
             .labelled_by(label.id);
         }
@@ -1558,7 +1574,8 @@ impl UiModel {
                                 .hint_text(field.placeholder.clone().unwrap_or_default())
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY)
-                                .font(FontId::proportional(14.0)),
+                                .font(FontId::proportional(14.0))
+                                .vertical_align(Align::Center),
                         )
                         .labelled_by(label.id);
                     if response.changed() {
@@ -1576,7 +1593,8 @@ impl UiModel {
                             TextEdit::singleline(&mut value)
                                 .hint_text(field.placeholder.clone().unwrap_or_default())
                                 .desired_width(f32::INFINITY)
-                                .font(FontId::proportional(14.0)),
+                                .font(FontId::proportional(14.0))
+                                .vertical_align(Align::Center),
                         )
                         .labelled_by(label.id);
                     if response.changed() {
@@ -1971,37 +1989,34 @@ impl UiModel {
         }
         let screen = ctx.content_rect();
         let text = toast.message.clone();
+        // 背景（danger）と文字（on_danger）は 6:1 前後。以前は暗い赤地に通常の
+        // 文字色で、ライトでは 1.3:1 しか出ていなかった。
         let galley = ctx.fonts_mut(|fonts| {
             fonts.layout_no_wrap(
                 text.clone(),
                 FontId::proportional(12.5),
-                self.palette.text,
+                self.palette.toast_fg,
             )
         });
         let size = Vec2::new(galley.size().x + 24.0, 32.0);
+        // ヘッダー（パネル上端 + 余白 + 44px）に重ねず、その下に出す。
+        let top = theme::panel_rect(screen).top()
+            + theme::PANEL_PADDING
+            + HEADER_H
+            + 8.0;
         let rect = Rect::from_center_size(
-            egui::pos2(screen.center().x, screen.top() + 18.0 + size.y / 2.0),
+            egui::pos2(screen.center().x, top + size.y / 2.0),
             size,
         );
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             egui::Id::new("toast"),
         ));
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(9),
-            Color32::from_rgba_unmultiplied(0x30, 0x18, 0x18, 240),
-        );
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, self.palette.danger),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, CornerRadius::same(9), self.palette.toast_bg);
         painter.galley(
             egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
             galley,
-            self.palette.text,
+            self.palette.toast_fg,
         );
         ctx.request_repaint();
     }

@@ -53,6 +53,10 @@ pub struct Palette {
     pub warn: Color32,
     pub good: Color32,
     pub danger: Color32,
+    /// エラー表示（トースト）の背景と、その上に載せる文字色。
+    /// 文字と背景のコントラストは WCAG AA（4.5:1）以上。
+    pub toast_bg: Color32,
+    pub toast_fg: Color32,
     pub row_hover: Color32,
     pub row_selected: Color32,
     pub dark: bool,
@@ -71,6 +75,9 @@ impl Palette {
             warn: Color32::from_rgb(0xf0, 0xb4, 0x3c),
             good: Color32::from_rgb(0x4a, 0xde, 0x80),
             danger: Color32::from_rgb(0xf8, 0x71, 0x71),
+            // 暗い面では明るい赤地に暗い文字（白だと 2.1:1 しか出ない）。
+            toast_bg: Color32::from_rgb(0xf8, 0x71, 0x71),
+            toast_fg: Color32::from_rgb(0x2b, 0x14, 0x14),
             row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 12),
             row_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
             dark: true,
@@ -89,6 +96,9 @@ impl Palette {
             warn: Color32::from_rgb(0xb4, 0x6d, 0x00),
             good: Color32::from_rgb(0x15, 0x80, 0x3d),
             danger: Color32::from_rgb(0xb9, 0x1c, 0x1c),
+            // 明るい面では濃い赤地に白文字（6.1:1）。
+            toast_bg: Color32::from_rgb(0xb9, 0x1c, 0x1c),
+            toast_fg: Color32::from_rgb(0xff, 0xff, 0xff),
             row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 8),
             row_selected: Color32::from_rgba_unmultiplied(0, 0, 0, 16),
             dark: false,

@@ -118,6 +118,7 @@ impl UiModel {
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(i18n::t("update.title"))

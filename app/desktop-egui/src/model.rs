@@ -309,13 +309,20 @@ pub fn rows_for(state: &RowInput) -> Vec<Row> {
         ),
         ("quit", "app.action.quit.title", "app.action.quit.sub"),
     ] {
+        // アバターは題名の頭文字（記号の「•」は小さな点にしか見えず、円の上に寄る）。
+        let title = i18n::t(title_key).to_string();
+        let avatar = title
+            .chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
         rows.push(Row {
             kind: RowKind::Action,
             id: id.to_string(),
             group: Group::Actions,
-            title: i18n::t(title_key).to_string(),
+            title,
             subtitle: i18n::t(sub_key).to_string(),
-            avatar: "•".to_string(),
+            avatar,
             badge: (id == "settings").then(settings_shortcut),
             badge_tone: Tone::Muted,
             persist_target: false,

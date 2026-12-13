@@ -93,13 +93,25 @@ pub fn install(ctx: &egui::Context) -> FontReport {
     if loaded.faces.is_empty() {
         return loaded.report;
     }
+    // OS のフォントは行送りの上が広く、文字のインクが枠の中心より ~0.18em 上に出る
+    // （Yu Gothic UI / Noto Sans CJK で実測）。字を少し下げて、ボタン・入力欄・行・
+    // チップ・アバターのどこでも視覚的に中央へ来るようにする。
+    const INK_SHIFT: f32 = 0.18;
     let mut fonts = egui::FontDefinitions::default();
     let mut names = Vec::new();
     for (index, (_name, bytes)) in loaded.faces.into_iter().enumerate() {
         let key = format!("cjk-{index}");
         fonts
             .font_data
-            .insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+            .insert(
+                key.clone(),
+                Arc::new(
+                    egui::FontData::from_owned(bytes).tweak(egui::FontTweak {
+                        y_offset_factor: INK_SHIFT,
+                        ..Default::default()
+                    }),
+                ),
+            );
         names.push(key);
     }
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
