@@ -2,11 +2,11 @@
 
 Windows 向け [Scoop](https://scoop.sh/) manifest。このリポジトリ内で管理し、外部 bucket へは PR しない。
 
-- 対象: **v0.7.6 の NSIS インストーラ** `Baton_0.7.6_x64-setup.exe`（GUI 同梱）
+- 対象: **v0.7.7 の NSIS インストーラ** `Baton_0.7.7_x64-setup.exe`（GUI 同梱）
 - 0.4.3 までの `win-dev.json`（旧名）は削除した。**今後は `baton.json` を使う**
 - 版の追従: `checkver` が GitHub Release を見て、`autoupdate` が `Baton_$version_x64-setup.exe` を追う
 - インストール/アンインストールは NSIS の**サイレント**（`/S`）を使う
-- ハッシュは Release の `SHA256SUMS` と一致（v0.7.6 で実測確認）
+- ハッシュは Release の `SHA256SUMS` と一致（v0.7.7 で実測確認）
 
 ## 使い方
 
@@ -32,10 +32,10 @@ scoop update baton        # checkver/autoupdate が効く
 
 ```json
 {
-  "version": "0.7.6",
+  "version": "0.7.7",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Fogrexon/baton/releases/download/v0.7.6/Baton_0.7.6_x64-setup.exe",
+      "url": "https://github.com/Fogrexon/baton/releases/download/v0.7.7/Baton_0.7.7_x64-setup.exe",
       "hash": "7b812ba22599491d481436670f1c021444b01198573d854d8447f1b71c43af54"
     }
   },
@@ -79,14 +79,14 @@ scoop update baton        # checkver/autoupdate が効く
 - **WebView2（〜v0.6.3 の Tauri 版のみ）**: 未導入の環境ではインストーラが
   `MicrosoftEdgeWebview2Setup.exe` を取りに行った。**0.7.0 以降の egui 版は WebView2 不要**
 
-## 検証済み（2026-12-07 / v0.7.6）
+## 検証済み（2026-12-07 / v0.7.7）
 
 - JSON 妥当性: `jq -e . baton.json` が成功
-- `url` の実在: `curl -sSIL` が 200、`size=4452805`
+- `url` の実在: `curl -sSIL` が 200、`size=4454739`
 - `hash`: 実ファイルの `sha256sum` が
-  `15fdc12b81b7f185d84d0fff0cde8bf6f99cf6cf725ca2ffb4506a2b599e6a73` で一致
-  （Release `v0.7.6` の `SHA256SUMS` とも一致）
-- `version` と `gh api releases/latest` のタグ（`v0.7.6`）が一致
+  `5e8d3178674cb1ba8b6e9ebde63ac88c763d5c626702c95e1b055c4b354e3244` で一致
+  （Release `v0.7.7` の `SHA256SUMS` とも一致）
+- `version` と `gh api releases/latest` のタグ（`v0.7.7`）が一致
 - v0.6.3 までの NSIS は v0.5.1 から変更なし（当時の `tauri.conf.json` の差分は `version` だけ）。
   旧版 → 新版 → 削除の実走は、使い捨て Pod（Debian + wine 10.0 / wine32）で v0.5.0 に実施:
   - v0.4.3（win-dev）を `/S` 導入 → `%LOCALAPPDATA%\win-dev` と `Uninstall\win-dev` を確認
