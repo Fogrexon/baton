@@ -96,7 +96,7 @@ pub fn install(ctx: &egui::Context) -> FontReport {
     // OS のフォントは行送りの上が広く、文字のインクが枠の中心より ~0.18em 上に出る
     // （Yu Gothic UI / Noto Sans CJK で実測）。字を少し下げて、ボタン・入力欄・行・
     // チップ・アバターのどこでも視覚的に中央へ来るようにする。
-    const INK_SHIFT: f32 = 0.18;
+    const INK_SHIFT: f32 = 0.30;
     let mut fonts = egui::FontDefinitions::default();
     let mut names = Vec::new();
     for (index, (_name, bytes)) in loaded.faces.into_iter().enumerate() {
