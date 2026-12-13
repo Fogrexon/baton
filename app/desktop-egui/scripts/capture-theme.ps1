@@ -550,6 +550,28 @@ try {
     throw "the panel does not fill the client ($($panel.width)x$($panel.height) vs ${w}x${h})"
   }
 
+  # 設定画面（Ctrl+, で開く）も撮る。行・スイッチ・フッターの文字の縦位置の証拠。
+  # 送れない環境でも撮影全体は止めない（ログにだけ残す）。
+  try {
+    [Win32Visual]::SetForegroundWindow($hwnd) | Out-Null
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait("^,")
+    Start-Sleep -Milliseconds 1000
+    $settingsSize = Capture-Png (Join-Path $Out "settings.png") $hwnd
+    Write-Host ("SETTINGS_SHOT={0}x{1}" -f $settingsSize.width, $settingsSize.height)
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "settings.png"))
+    $b64 = [Convert]::ToBase64String($bytes)
+    Write-Host "PNG_B64_SETTINGS_BEGIN"
+    for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+      Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
+    }
+    Write-Host "PNG_B64_SETTINGS_END"
+    [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+    Start-Sleep -Milliseconds 400
+  } catch {
+    Write-Host ("SETTINGS_SHOT_FAILED=" + $_.Exception.Message)
+  }
+
   $checks["result"] = "PASS"
   $checks | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $Out "capture-result.json") -Encoding utf8
   Write-Host ("RESULT: PASS client={0}x{1} dark_luma={2} light_luma={3}" -f $w, $h, $checks["dark_center_luma"], $checks["light_center_luma"])
