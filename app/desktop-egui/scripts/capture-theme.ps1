@@ -566,6 +566,21 @@ try {
       Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
     }
     Write-Host "PNG_B64_SETTINGS_END"
+    # 一覧の下（スイッチ行・更新欄・host 情報）まで送って撮る。
+    for ($i = 0; $i -lt 4; $i++) {
+      [System.Windows.Forms.SendKeys]::SendWait("{PGDN}")
+      Start-Sleep -Milliseconds 200
+    }
+    Start-Sleep -Milliseconds 600
+    $bottomSize = Capture-Png (Join-Path $Out "settings-bottom.png") $hwnd
+    Write-Host ("SETTINGS_BOTTOM_SHOT={0}x{1}" -f $bottomSize.width, $bottomSize.height)
+    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "settings-bottom.png"))
+    $b64 = [Convert]::ToBase64String($bytes)
+    Write-Host "PNG_B64_SETTINGS_BOTTOM_BEGIN"
+    for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+      Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
+    }
+    Write-Host "PNG_B64_SETTINGS_BOTTOM_END"
     [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
     Start-Sleep -Milliseconds 400
   } catch {
