@@ -49,6 +49,8 @@ const ROW_GAP_Y: f32 = 8.0;
 /// 一覧の見出し 1 つぶんの高さ（見出しの上の余白 6 + 見出し + 行間）。
 const GROUP_HEADING_H: f32 = 30.0;
 /// 右寄せの基準。パネル本文の右端からこの分だけ内側に揃える（全画面で同じ x）。
+/// エラー表示の行の高さ（更新バナーと同じ帯）。
+pub(crate) const TOAST_H: f32 = 32.0;
 pub(crate) const RIGHT_GUTTER: f32 = 10.0;
 
 /// 右寄せの基準になる x（パネル本文の右端 - 10px）。
@@ -812,6 +814,15 @@ impl UiModel {
                 top += UPDATE_BANNER_H;
                 rect
             });
+        // エラーは浮かせず、入力欄の下に 1 行として流し込む（一覧はその分下がる）。
+        let error_banner = self.toast.is_some().then(|| {
+            let rect = Rect::from_min_size(
+                egui::pos2(full.left(), top),
+                Vec2::new(full.width(), TOAST_H),
+            );
+            top += TOAST_H;
+            rect
+        });
         let list = Rect::from_min_max(
             egui::pos2(full.left(), top),
             egui::pos2(full.right(), footer.top()),
@@ -824,6 +835,9 @@ impl UiModel {
         }
         if let Some(rect) = update_banner {
             self.ui_update_banner(ui, rect, actions);
+        }
+        if let Some(rect) = error_banner {
+            self.ui_error_banner(ui, rect, now);
         }
         let rows = self.ui_list(ui, list, actions, now);
         self.ui_footer(ui, footer, &rows);
@@ -1979,46 +1993,43 @@ impl UiModel {
 
     /* ---------------- トースト ---------------- */
 
-    fn draw_toast(&mut self, ctx: &egui::Context, now: f64) {
-        let Some(toast) = self.toast.clone() else {
-            return;
-        };
+    /// エラーを 1 行の帯として描く（入力欄と一覧の間。一覧はこの分だけ下がる）。
+    fn ui_error_banner(&mut self, ui: &mut Ui, rect: Rect, now: f64) {
+        let Some(toast) = self.toast.clone() else { return };
         if now > toast.until {
             self.toast = None;
             return;
         }
-        let screen = ctx.content_rect();
-        let text = toast.message.clone();
-        // 背景（danger）と文字（on_danger）は 6:1 前後。以前は暗い赤地に通常の
-        // 文字色で、ライトでは 1.3:1 しか出ていなかった。
-        let galley = ctx.fonts_mut(|fonts| {
-            fonts.layout_no_wrap(
-                text.clone(),
-                FontId::proportional(12.5),
-                self.palette.toast_fg,
-            )
-        });
-        let size = Vec2::new(galley.size().x + 24.0, 32.0);
-        // ヘッダーにも一覧の文字にも重ねない（入力帯の上に出す）。
-        let top = theme::panel_rect(screen).top()
-            + theme::PANEL_PADDING
-            + HEADER_H
-            + 8.0;
-        let rect = Rect::from_center_size(
-            egui::pos2(screen.center().x, top + size.y / 2.0),
-            size,
-        );
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Tooltip,
-            egui::Id::new("toast"),
-        ));
-        painter.rect_filled(rect, CornerRadius::same(9), self.palette.toast_bg);
-        painter.galley(
-            egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            self.palette.toast_fg,
-        );
-        ctx.request_repaint();
+        let palette = self.palette;
+        let inner = rect.shrink2(Vec2::new(0.0, 4.0));
+        egui::Frame::NONE
+            .fill(palette.toast_bg)
+            .corner_radius(CornerRadius::same(9))
+            .show(ui.new_child(
+                UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(Layout::left_to_right(Align::Center)),
+            ), |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&toast.message)
+                            .size(12.5)
+                            .color(palette.toast_fg),
+                    )
+                    .truncate(),
+                );
+            });
+    }
+
+    /// 期限が切れたら消す（描画は一覧の上に流し込む `ui_error_banner` が行う）。
+    fn draw_toast(&mut self, _ctx: &egui::Context, now: f64) {
+        if let Some(toast) = &self.toast {
+            if now > toast.until {
+                self.toast = None;
+            }
+        }
     }
 
     /* ---------------- ウィンドウの高さ ---------------- */
@@ -2053,7 +2064,9 @@ impl UiModel {
                 } else {
                     estimate
                 };
-                let banners = self.pairing_banner_height().unwrap_or(0.0)
+                let error = if self.toast.is_some() { TOAST_H } else { 0.0 };
+                let banners = error
+                    + self.pairing_banner_height().unwrap_or(0.0)
                     + if self.update.ready() {
                         UPDATE_BANNER_H
                     } else {
