@@ -736,3 +736,4 @@ fn every_text_is_vertically_centered() {
     }
     baton::lang::set_override(Some(baton::lang::Lang::Ja));
 }
+

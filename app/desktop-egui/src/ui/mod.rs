@@ -1999,10 +1999,11 @@ impl UiModel {
             )
         });
         let size = Vec2::new(galley.size().x + 24.0, 32.0);
-        // ヘッダー（パネル上端 + 余白 + 44px）に重ねず、その下に出す。
+        // ヘッダーにも入力欄にも重ねない（パネル上端 + 余白 + ヘッダー + 入力欄の下）。
         let top = theme::panel_rect(screen).top()
             + theme::PANEL_PADDING
             + HEADER_H
+            + INPUT_H
             + 8.0;
         let rect = Rect::from_center_size(
             egui::pos2(screen.center().x, top + size.y / 2.0),
