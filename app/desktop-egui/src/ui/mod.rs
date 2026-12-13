@@ -2011,14 +2011,15 @@ impl UiModel {
         }
         let palette = self.palette;
         let inner = rect.shrink2(Vec2::new(0.0, 4.0));
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
         egui::Frame::NONE
             .fill(palette.toast_bg)
             .corner_radius(CornerRadius::same(9))
-            .show(ui.new_child(
-                UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(Layout::left_to_right(Align::Center)),
-            ), |ui| {
+            .show(&mut child, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.add_space(10.0);
                 ui.add(

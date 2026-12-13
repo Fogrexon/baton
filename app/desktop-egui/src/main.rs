@@ -566,6 +566,10 @@ impl BatonApp {
                 "settings" => actions.push(UiAction::OpenSettings),
                 "update" => actions.push(UiAction::OpenUpdate),
                 "scrollupdate" => self.ui.scroll_to_update = 4,
+                // 試験用: エラー帯を出す（実画面の撮影で、帯の有り無しを撮り分けるため）。
+                "toast" => self
+                    .ui
+                    .toast(request.arg.clone().unwrap_or_default(), now),
                 "check" => self.updater.check(),
                 "download" => self.updater.download(),
                 "cancel" => self.updater.cancel(),

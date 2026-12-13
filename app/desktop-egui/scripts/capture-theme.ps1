@@ -266,6 +266,58 @@ function Wait-Theme([string]$path, [string]$direction, [IntPtr]$hwnd, [int]$time
   return $null
 }
 
+# 窓の高さが `quietSec` 秒のあいだ変わらなくなるまで待つ。エラー帯（4 秒で消える）が
+# 出ている間は窓が帯の分だけ伸びるので、帯が引くまで待ってから「帯なし」を撮る。
+function Wait-Stable([IntPtr]$hwnd, [double]$quietSec = 5.0, [int]$timeoutSec = 40) {
+  $deadline = (Get-Date).AddSeconds($timeoutSec)
+  $last = -1
+  $since = Get-Date
+  while ((Get-Date) -lt $deadline) {
+    $rect = New-Object RECT
+    [void][Win32Visual]::GetClientRect($hwnd, [ref]$rect)
+    $height = $rect.Bottom - $rect.Top
+    if ($height -ne $last) {
+      $last = $height
+      $since = Get-Date
+    } elseif (((Get-Date) - $since).TotalSeconds -ge $quietSec) {
+      return $height
+    }
+    [System.Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 150
+  }
+  Write-Host ("WAIT_STABLE timed out (height still changing, last={0})" -f $last)
+  return $last
+}
+
+# 試験用の制御チャネル（BATON_E2E=1 の localhost:41791）へ 1 コマンド送る。
+function Send-Control([string]$cmd, [string]$arg = "") {
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $client.Connect("127.0.0.1", 41791)
+    $stream = $client.GetStream()
+    $json = (@{ cmd = $cmd; arg = $arg } | ConvertTo-Json -Compress) + "`n"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+    return $reader.ReadLine()
+  } finally {
+    $client.Close()
+  }
+}
+
+# 撮った PNG をログへ base64 で出す（`gh run view --log` から復元する）。
+function Emit-Png([string]$name) {
+  $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Out "$name.png"))
+  $b64 = [Convert]::ToBase64String($bytes)
+  $tag = $name.ToUpper().Replace("-", "_")
+  Write-Host ("PNG_B64_" + $tag + "_BEGIN")
+  for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+    Write-Host $b64.Substring($i, [Math]::Min(60000, $b64.Length - $i))
+  }
+  Write-Host ("PNG_B64_" + $tag + "_END")
+}
+
 # 画面全体をマゼンタで覆う（角丸の外側が透明＝窓の外ならここが見える）。
 # 別プロセスのジョブで Application.Run まで回す（メッセージループが無いと描かれない）。
 $backdropJob = Start-Job -ScriptBlock {
@@ -368,15 +420,15 @@ try {
 
   $darkLuma = Wait-Theme (Join-Path $Out "dark.png") "dark" $hwnd 15
   if ($null -eq $darkLuma) { throw "the app did not start in the dark theme" }
-  # 窓のサイズが落ち着いてから撮り直す（遷移中の 1px を掴まない）。
-  Start-Sleep -Milliseconds 400
+  # 窓のサイズが落ち着いてから撮り直す（遷移中の 1px と、起動直後のエラー帯を掴まない）。
+  $null = Wait-Stable $hwnd 5.0 40
   $darkSize = Capture-Png (Join-Path $Out "dark.png") $hwnd
 
   Set-Theme 1
   $lightLuma = Wait-Theme (Join-Path $Out "light.png") "light" $hwnd 20
   if ($null -eq $lightLuma) { throw "the app did not follow the light theme" }
-  # 安定した画像を 1 枚撮り直す。
-  Start-Sleep -Milliseconds 400
+  # 安定した画像を 1 枚撮り直す（エラー帯が引いてから）。
+  $null = Wait-Stable $hwnd 5.0 40
   $lightSize = Capture-Png (Join-Path $Out "light.png") $hwnd
   $lightCenter = Sample-Png (Join-Path $Out "light.png") ([int]($lightSize.width / 2)) ([int]($lightSize.height / 2))
 
@@ -548,6 +600,47 @@ try {
 
   if (-not $checks["panel_fills_client"]) {
     throw "the panel does not fill the client ($($panel.width)x$($panel.height) vs ${w}x${h})"
+  }
+
+  # メイン画面の「エラー帯なし / あり」をライト・ダークで撮る。
+  # 帯は入力欄の下の 1 行（一覧がその分下がり、窓も伸びる）。出したあと帯が引いて窓が
+  # 元の高さへ戻り、角丸の region も付いたままであることも見る。
+  $errorText = "接続に失敗しました: the private key is invalid"
+  foreach ($mode in @(@{ name = "dark"; value = 0 }, @{ name = "light"; value = 1 })) {
+    $name = $mode.name
+    Set-Theme $mode.value
+    $null = Wait-Theme (Join-Path $Out "main-$name.png") $name $hwnd 20
+    $plainClient = Wait-Stable $hwnd 5.0 40
+    $plain = Capture-Png (Join-Path $Out "main-$name.png") $hwnd
+    Emit-Png "main-$name"
+    $reply = Send-Control "toast" $errorText
+    Write-Host ("CONTROL toast -> {0}" -f $reply)
+    Start-Sleep -Milliseconds 1200
+    $withError = Capture-Png (Join-Path $Out "main-error-$name.png") $hwnd
+    Emit-Png "main-error-$name"
+    Write-Host ("ERROR_BANNER {0}: plain={1}x{2} with_error={3}x{4}" -f `
+      $name, $plain.width, $plain.height, $withError.width, $withError.height)
+    if ($withError.height -le $plain.height) {
+      throw "$name`: the window did not grow for the error banner ($($plain.height) -> $($withError.height))"
+    }
+    # 伸びた窓でも下の角が丸い（region が新しい大きさに付き直っている）。
+    $bottomCorner = Sample-Png (Join-Path $Out "main-error-$name.png") 2 ($withError.height - 3)
+    Write-Host ("ERROR_BANNER {0}: bottom-left corner rgb={1},{2},{3} backdrop={4}" -f `
+      $name, $bottomCorner.R, $bottomCorner.G, $bottomCorner.B, (Is-Magenta $bottomCorner))
+    $checks["error_banner_$name"] = [ordered]@{
+      plain_height = $plain.height
+      with_error_height = $withError.height
+      bottom_corner_backdrop = (Is-Magenta $bottomCorner)
+    }
+    if ($script:backdropVisible -and -not (Is-Magenta $bottomCorner)) {
+      throw "$name`: the bottom corner of the grown window is not rounded"
+    }
+    # 帯が引いて、窓が元の高さへ戻るまで待つ。
+    $settled = Wait-Stable $hwnd 5.0 40
+    Write-Host ("ERROR_BANNER {0}: settled client height={1} (plain {2})" -f $name, $settled, $plainClient)
+    if ($settled -ne $plainClient) {
+      throw "$name`: the window did not return to its plain height after the banner went away ($settled vs $plainClient)"
+    }
   }
 
   # 設定画面（Ctrl+, で開く）も撮る。行・スイッチ・フッターの文字の縦位置の証拠。

@@ -15,6 +15,7 @@ mod layout;
 mod list;
 mod palette;
 mod settings;
+mod shot;
 mod support;
 mod target;
 mod window;
