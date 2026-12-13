@@ -737,3 +737,54 @@ fn every_text_is_vertically_centered() {
     baton::lang::set_override(Some(baton::lang::Lang::Ja));
 }
 
+
+/// エラー帯が、ヘッダー・入力帯・一覧の見出し・どの行とも交差しないこと。
+/// 更新バナーと同時に出ても同じ（帯は縦に積まれる）。
+#[test]
+fn the_error_banner_does_not_overlap_anything() {
+    let mut fixture = Fixture::with_bots(&["alice", "bob"]);
+    fixture.model_mut().sync_update(crate::ui::UpdateView {
+        phase: "ready".to_string(),
+        version: Some("0.7.7".to_string()),
+        ..Default::default()
+    });
+    fixture.model_mut().toast(
+        "接続に失敗しました: the private key is invalid",
+        super::support::NOW,
+    );
+    fixture.refresh();
+
+    let toast = fixture
+        .model()
+        .toast_rect_for_test()
+        .expect("エラー帯の矩形が取れない");
+    // ヘッダー・入力帯は固定の帯（パネル内側の上から 44 + 56）。
+    let panel = crate::theme::panel_inner(fixture.harness.ctx.content_rect());
+    let header = egui::Rect::from_min_size(panel.min, egui::vec2(panel.width(), crate::ui::HEADER_H));
+    let input = egui::Rect::from_min_size(
+        egui::pos2(panel.left(), header.bottom()),
+        egui::vec2(panel.width(), crate::ui::INPUT_H),
+    );
+    for (name, rect) in [("header", header), ("input", input)] {
+        assert!(!toast.intersects(rect), "エラー帯が {name} と交差している");
+    }
+    // 一覧の見出しと行（コマンド行）とも交差しない。
+    let rows = fixture
+        .harness
+        .get_all_by(|node| {
+            node.role() == Role::Button
+                && node.label().as_deref().is_some_and(|l| l.contains("[cmd-row:"))
+        })
+        .map(|node| node.rect())
+        .collect::<Vec<_>>();
+    for rect in &rows {
+        assert!(!toast.intersects(*rect), "エラー帯が行 {rect:?} と交差している");
+    }
+    // 見出し（一覧の先頭の文字）とも交差しない。
+    for (text, rect) in text_rects(&fixture) {
+        if text == "操作" {
+            assert!(!toast.intersects(rect), "エラー帯が見出しと交差している");
+        }
+    }
+    assert!(toast.height() > 0.0 && toast.top() >= input.bottom(), "エラー帯が入力帯の下に無い");
+}

@@ -266,6 +266,8 @@ pub struct UiModel {
     pub window_height: f32,
     /// 一覧の中身の実測高さ（前フレーム）。窓の高さをこれに合わせる。
     pub list_content: f32,
+    /// エラー帯の矩形（前フレーム。テストと重なり検査のため）。
+    pub toast_rect: Option<Rect>,
     toast: Option<Toast>,
     md: CommonMarkCache,
     focus_input: bool,
@@ -314,6 +316,7 @@ impl UiModel {
             config_path,
             window_height: 0.0,
             list_content: 0.0,
+            toast_rect: None,
             toast: None,
             md: CommonMarkCache::default(),
             focus_input: true,
@@ -823,6 +826,7 @@ impl UiModel {
             top += TOAST_H;
             rect
         });
+        self.toast_rect = error_banner;
         let list = Rect::from_min_max(
             egui::pos2(full.left(), top),
             egui::pos2(full.right(), footer.top()),
@@ -1992,6 +1996,11 @@ impl UiModel {
     }
 
     /* ---------------- トースト ---------------- */
+
+    /// テスト用: エラー帯の矩形（無ければ None）。
+    pub fn toast_rect_for_test(&self) -> Option<Rect> {
+        self.toast_rect
+    }
 
     /// エラーを 1 行の帯として描く（入力欄と一覧の間。一覧はこの分だけ下がる）。
     fn ui_error_banner(&mut self, ui: &mut Ui, rect: Rect, now: f64) {
