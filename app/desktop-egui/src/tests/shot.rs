@@ -269,7 +269,7 @@ fn wide_rects(output: &egui::FullOutput, palette: Palette) -> Vec<egui::Rect> {
 
 fn settings_shot(name: &str, palette: Palette) {
     const WIDTH: usize = 800;
-    const HEIGHT: usize = 1000;
+    const HEIGHT: usize = 1200;
     let config = config(None);
     let mut fixture = Fixture::new_sized(config.clone(), WIDTH as f32, HEIGHT as f32);
     fixture.set_bots(&["alice", "bob"]);
