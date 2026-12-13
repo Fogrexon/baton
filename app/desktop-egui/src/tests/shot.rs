@@ -16,7 +16,7 @@ use base64::Engine;
 use egui::accesskit::Role;
 use egui::epaint::{Primitive, Shape, Vertex};
 use egui::TextureId;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 use crate::theme::Palette;
 
@@ -38,21 +38,25 @@ struct Canvas {
 struct Textures(HashMap<TextureId, Texture>);
 
 impl Textures {
-    fn apply(&mut self, set: &[(TextureId, egui::epaint::ImageDelta)]) {
+    fn apply<'a>(
+        &mut self,
+        set: impl IntoIterator<Item = (&'a TextureId, &'a egui::epaint::ImageDelta)>,
+    ) {
         for (id, delta) in set {
             let image = match &delta.image {
                 egui::ImageData::Color(image) => image,
                 #[allow(unreachable_patterns)]
                 _ => continue,
             };
-            let [w, h] = image.size;
+            let [w, h] = image.resolution();
+            let source = image.pixels();
             match delta.pos {
                 None => {
                     self.0.insert(
                         *id,
                         Texture {
                             size: [w, h],
-                            pixels: image.pixels.clone(),
+                            pixels: source.to_vec(),
                         },
                     );
                 }
@@ -63,7 +67,7 @@ impl Textures {
                                 let (dx, dy) = (x + col, y + row);
                                 if dx < texture.size[0] && dy < texture.size[1] {
                                     texture.pixels[dy * texture.size[0] + dx] =
-                                        image.pixels[row * w + col];
+                                        source[row * w + col];
                                 }
                             }
                         }
@@ -168,12 +172,14 @@ fn draw_triangle(
 }
 
 /// 数フレーム回し、図形をテッセレートして塗った絵（RGBA）。
-fn render(fixture: &mut Fixture, textures: &mut Textures, width: usize, height: usize) -> Vec<u8> {
-    let ctx = fixture.harness.ctx.clone();
-    let (shapes, ppp) = {
-        let output = fixture.harness.output();
-        (output.shapes.clone(), output.pixels_per_point)
-    };
+fn render(
+    ctx: &egui::Context,
+    output: &egui::FullOutput,
+    textures: &mut Textures,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
+    let (shapes, ppp) = (output.shapes.clone(), output.pixels_per_point);
     let primitives = ctx.tessellate(shapes, ppp);
     let mut canvas = Canvas {
         width,
@@ -244,7 +250,7 @@ fn save_and_log(name: &str, width: usize, height: usize, rgba: Vec<u8>) {
 }
 
 /// 本文の全幅に広がるはずの帯（スイッチ行・更新欄・情報欄）の矩形。
-fn wide_rects(fixture: &Fixture, palette: Palette) -> Vec<egui::Rect> {
+fn wide_rects(output: &egui::FullOutput, palette: Palette) -> Vec<egui::Rect> {
     fn walk(shape: &Shape, fill: egui::Color32, out: &mut Vec<egui::Rect>) {
         match shape {
             Shape::Rect(rect) if rect.fill == fill && rect.rect.width() > 300.0 => {
@@ -255,7 +261,7 @@ fn wide_rects(fixture: &Fixture, palette: Palette) -> Vec<egui::Rect> {
         }
     }
     let mut out = Vec::new();
-    for clipped in &fixture.harness.output().shapes {
+    for clipped in &output.shapes {
         walk(&clipped.shape, palette.row_hover, &mut out);
     }
     out
@@ -274,18 +280,46 @@ fn settings_shot(name: &str, palette: Palette) {
         model.device = Some("d-visual".to_string());
     }
     fixture.model_mut().open_settings_with(&config);
-    // フォントを入れ直すと、次のフレームで文字の絵（アトラス）が丸ごと出てくる。
-    crate::fonts::install(&fixture.harness.ctx);
-    let mut textures = Textures::default();
+    // 窓（ハーネス）には先に数フレーム回して、AccessKit の木を最新にしておく。
     for _ in 0..6 {
         fixture.harness.step();
-        textures.apply(&fixture.harness.output().textures_delta.set);
     }
-    let rgba = render(&mut fixture, &mut textures, WIDTH, HEIGHT);
+    // ハーネスは出力のテクスチャ差分を自分で食べてしまう（`output()` には残らない）。
+    // 絵にするぶんは、新しい `Context` をこちらで回して、出力を直接受け取る
+    // （最初のフレームで、文字の絵＝アトラスと白点が丸ごと出てくる）。
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx);
+    let mut textures = Textures::default();
+    let mut last = None;
+    for frame in 0..6 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH as f32, HEIGHT as f32),
+            )),
+            time: Some(1.0 + frame as f64 * 0.1),
+            predicted_dt: 0.1,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = fixture.model_mut().show(ui, super::support::NOW);
+        });
+        textures.apply(
+            output
+                .textures_delta
+                .set
+                .iter()
+                .flat_map(|(id, deltas)| deltas.iter().map(move |delta| (id, delta))),
+        );
+        output.textures_delta.clear();
+        last = Some(output);
+    }
+    let output = last.expect("at least one frame");
+    let rgba = render(&ctx, &output, &mut textures, WIDTH, HEIGHT);
     save_and_log(name, WIDTH, HEIGHT, rgba);
 
     // 数値でも確かめる: 帯は本文の全幅、スイッチは同じ行の枠の中。
-    let rects = wide_rects(&fixture, palette);
+    let rects = wide_rects(&output, palette);
     let panel = crate::theme::panel_inner(fixture.harness.ctx.content_rect());
     // スイッチ 3 + 更新欄 + 情報欄。
     assert!(
@@ -316,7 +350,6 @@ fn settings_shot(name: &str, palette: Palette) {
             "スイッチ {switch:?} が行の枠の外にある: {rects:?}"
         );
     }
-    baton::lang::set_override(Some(baton::lang::Lang::Ja));
 }
 
 #[test]

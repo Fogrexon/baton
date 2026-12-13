@@ -16,6 +16,6 @@ mod list;
 mod palette;
 mod settings;
 mod shot;
-mod support;
+pub(crate) mod support;
 mod target;
 mod window;

@@ -1,7 +1,8 @@
 //! 試験の土台（ハーネス・入力・クリック・状態の取り出し）。
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use baton::config::Config;
@@ -22,7 +23,41 @@ pub fn config(default_bot: Option<&str>) -> Config {
     config
 }
 
+/// 言語の上書きはプロセス全体で 1 つしかない。試験は並列に走るので、言語を見る試験
+/// （`Fixture` を含む）は同時に 1 本だけにする。同じスレッドでの二重取得は許す。
+static LANG: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static HELD: Cell<usize> = const { Cell::new(0) };
+    static GUARD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
+pub struct LangLock;
+
+pub fn lang_lock() -> LangLock {
+    HELD.with(|held| {
+        if held.get() == 0 {
+            let guard = LANG.lock().unwrap_or_else(PoisonError::into_inner);
+            GUARD.with(|slot| *slot.borrow_mut() = Some(guard));
+        }
+        held.set(held.get() + 1);
+    });
+    LangLock
+}
+
+impl Drop for LangLock {
+    fn drop(&mut self) {
+        HELD.with(|held| {
+            held.set(held.get() - 1);
+            if held.get() == 0 {
+                GUARD.with(|slot| slot.borrow_mut().take());
+            }
+        });
+    }
+}
+
 pub struct Fixture {
+    _lang: LangLock,
     pub harness: Harness<'static, ()>,
     model: Rc<RefCell<UiModel>>,
     actions: Rc<RefCell<Vec<UiAction>>>,
@@ -36,6 +71,7 @@ impl Fixture {
     /// 画面の大きさを決めて始める（設定は縦に長いので、スクロールせずに見たいとき用）。
     pub fn new_sized(config: Config, width: f32, height: f32) -> Self {
         // 文言は日本語に固定する（3 言語の切り替えは settings の試験で見る）。
+        let lang = lang_lock();
         baton::lang::set_override(Some(baton::lang::Lang::Ja));
         let model = Rc::new(RefCell::new(UiModel::new(
             VERSION,
@@ -55,6 +91,7 @@ impl Fixture {
                 sink.borrow_mut().extend(emitted);
             });
         let mut fixture = Self {
+            _lang: lang,
             harness,
             model,
             actions,

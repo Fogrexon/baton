@@ -682,6 +682,7 @@ fn assert_all_texts_centered(fixture: &Fixture, screen: &str) {
 
 #[test]
 fn every_text_is_vertically_centered() {
+    let _lang = super::support::lang_lock();
     baton::lang::set_override(Some(baton::lang::Lang::Ja));
     let mut fixture = Fixture::with_bots(&["alice", "bob"]);
     assert_all_texts_centered(&fixture, "palette/bots");

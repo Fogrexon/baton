@@ -1181,6 +1181,7 @@ mod tests {
     #[test]
     fn elapsed_time_is_readable_in_three_languages() {
         use baton::lang::{set_override, Lang};
+        let _lang = crate::tests::support::lang_lock();
         let at = SystemTime::now();
         let later = at + Duration::from_secs(90);
         set_override(Some(Lang::Ja));

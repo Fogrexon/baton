@@ -413,6 +413,7 @@ mod tests {
 
     #[test]
     fn status_text_follows_the_phase_in_three_languages() {
+        let _lang = crate::tests::support::lang_lock();
         set_override(Some(Lang::Ja));
         let mut available = view("available");
         available.version = Some("0.7.0".into());
@@ -441,6 +442,7 @@ mod tests {
 
     #[test]
     fn a_ready_update_says_it_is_ready() {
+        let _lang = crate::tests::support::lang_lock();
         set_override(Some(Lang::Ja));
         let mut ready = view("ready");
         ready.message = i18n::tf("app.update.ready", &[("version", "0.7.0")]);
